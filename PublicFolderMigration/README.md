@@ -162,7 +162,7 @@ Large or corrupt items can cause EWS `Copy()` to fail with **"Fehler beim Versch
 **Raise or lower the threshold** as needed:
 ```powershell
 # Allow items up to 20 MB
-.\Migrate-PublicFolders.ps1 -PublicFolderPath '\Wartungskalender' -MaxItemSize 20MB
+.\Migrate-PublicFolders.ps1 -PublicFolderPath '\Projects' -MaxItemSize 20MB
 ```
 
 After the run, review which items were skipped:
@@ -260,10 +260,9 @@ Usually caused by items that are too large or corrupt for EWS `Copy()`.
 
 ## Known Limitations
 
-1. **Domain Controller:** Store provisioning delays common (unsupported config)
-2. **TLS bypass:** Trust-all policy enabled for lab/test (not production safe)
-3. **PS 5.1 edge cases:** Path segment scalar coercion fixed with explicit casting
-4. **No hierarchy-only:** Parent folders must be migrated first
+1. **Exchange on a domain controller:** mailbox store provisioning is often delayed (configuration not supported by Microsoft); the script retries access, a re-run continues with the existing mailbox
+2. **TLS bypass:** certificate validation is disabled (trust-all policy) so that self-signed or internal certificates work – not suitable where strict certificate validation is required
+3. **No hierarchy-only:** Parent folders must be migrated first
 
 ## License
 

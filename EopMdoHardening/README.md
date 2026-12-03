@@ -22,7 +22,7 @@ Checkliste, Guide und beide Skripte verwenden **dieselben IDs**. Steht im Audit-
 .\Invoke-EopAudit.ps1 -CustomerName "Kunde" -ExportJson
 
 # Noch nicht verbunden — das Skript meldet sich selbst an:
-.\Invoke-EopAudit.ps1 -CustomerName "Kunde" -UserPrincipalName admin@kunde.onmicrosoft.com -ExportJson
+.\Invoke-EopAudit.ps1 -CustomerName "Kunde" -UserPrincipalName admin@contoso.onmicrosoft.com -ExportJson
 
 # Tenantwechsel im selben Fenster:
 .\Invoke-EopAudit.ps1 -CustomerName "Kunde2" -ForceNewConnection

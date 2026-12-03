@@ -12,11 +12,11 @@ Exchange Online wird von Microsoft nicht mehr unterstützt.
 ## Starten
 
 ```powershell
-.\Populate-TestMailbox.ps1 -TargetMailbox test.user@firma.de
-.\Populate-TestMailbox.ps1 -TargetMailbox test@firma.de -NumDaysBack 30 -MsgsPerDay 20 -MsgSize 5MB
-.\Populate-TestMailbox.ps1 -TargetMailbox test@firma.de -Remove
-.\Populate-TestMailbox.ps1 -TargetMailbox test@firma.de -Online -TenantId <GUID> -ClientId <GUID>
-.\Populate-TestMailbox.ps1 -TargetMailbox ich@firma.de -Delegated
+.\Populate-TestMailbox.ps1 -TargetMailbox test.user@contoso.com
+.\Populate-TestMailbox.ps1 -TargetMailbox test@contoso.com -NumDaysBack 30 -MsgsPerDay 20 -MsgSize 5MB
+.\Populate-TestMailbox.ps1 -TargetMailbox test@contoso.com -Remove
+.\Populate-TestMailbox.ps1 -TargetMailbox test@contoso.com -Online -TenantId <GUID> -ClientId <GUID>
+.\Populate-TestMailbox.ps1 -TargetMailbox user@contoso.com -Delegated
 ```
 
 | Parameter | |
@@ -55,10 +55,9 @@ MAPI-Eigenschaften, die EWS und Graph gleichermaßen setzen können:
 Das letzte ist nicht optional: ohne gelöschtes `MSGFLAG_UNSENT` zeigt Outlook die Nachricht als
 unversandten Entwurf ohne Zeitstempel.
 
-Dass **Graph** diese Eigenschaften tatsächlich übernimmt und nicht stillschweigend überschreibt,
-ist am 13.11.2026 gegen einen echten Tenant gemessen: angeforderte Zeitpunkte 11.–13.11. kamen
-als `receivedDateTime` genau so zurück. Gegenprobe im selben Postfach: eine Nachricht ohne diese
-Eigenschaften trug den Zeitpunkt des Anlegens.
+Auch **Graph** übernimmt diese Eigenschaften und überschreibt sie nicht: Die angeforderten
+Zeitpunkte erscheinen als `receivedDateTime`. Eine Nachricht ohne diese Eigenschaften trägt
+dagegen den Zeitpunkt des Anlegens.
 
 Die Anlage besteht aus **Zufallsdaten**, nicht aus Nullbytes. Eine Datei voller Nullen wird beim
 Transport und in der Datenbank weggedrückt – für einen Größentest käme dann eine falsche Zahl

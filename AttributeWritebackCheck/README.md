@@ -82,5 +82,5 @@ Online genügen.
 
 `tests\Test-WritebackLogik.ps1` prüft Zuordnung und Urteil mit Attrappen statt Exchange und AD:
 alle drei Schlüssel, der Warnfall vor jeder Adressabweichung, Typabweichung on-prem nur als Hinweis,
-Vorschau-Modus, und dass nicht zugeordnete Postfächer nie GRÜN ergeben. Der letzte Punkt stammt aus
-dem ersten Einsatz: Dort ergab 1 bewertetes von 1261 Postfächern noch GRÜN.
+Vorschau-Modus, und dass nicht zugeordnete Postfächer nie GRÜN ergeben – sonst könnte ein Lauf, in
+dem nur ein Bruchteil der Postfächer bewertet wurde, als Erfolg erscheinen.

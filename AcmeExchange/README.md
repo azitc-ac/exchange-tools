@@ -256,7 +256,7 @@ The script rewrites those references on every renewal.
 
 ### Why Import-/Enable-ExchangeCertificate and not Import-PfxCertificate
 
-Measured on Exchange 2019 CU15 (see the analysis notes in the repo):
+Observed behaviour on Exchange 2019 CU15:
 
 * `Import-ExchangeCertificate` honours the key provider stored in the PFX; a PFX without
   Microsoft provider attributes (Posh-ACME, OpenSSL, certbot) lands in the legacy CSP

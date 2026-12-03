@@ -48,11 +48,10 @@ Mehrwertige Felder stehen in einer Zelle, getrennt durch `§`. Das Zeichen wird 
 seinem Zeichencode gebaut, damit die Datei selbst reines ASCII bleibt und eine falsche Kodierung
 beim Kopieren nichts kaputt macht.
 
-## Herkunft
+## Versionsstand
 
-Aus einer langen Reihe gewachsen (v2.1 bis v3.2 bzw. v2.2 bis v3.1, verteilt über mehrere Server
-und OneDrive). Hier liegen die jeweils jüngsten Stände: on-prem v3.2 vom 28.05.2026, online v3.1
-vom 10.09.2026. Alle älteren Fassungen sind damit abgelöst.
+Beide Skripte nennen beim Start ihren internen Stand (on-prem v3.2, online v3.1). Die
+Release-Version des Pakets steht in `$script:Version` der on-prem-Fassung.
 
 ## Voraussetzungen
 

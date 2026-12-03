@@ -51,14 +51,14 @@ lässt sie bearbeiten:
   machen, dann die alte löschen
 
 Gespeichert wird die vollständige Sammlung in einem Zug (`Set-MailContact -EmailAddresses`).
-Das setzt zugleich die primäre Adresse, weshalb dafür kein `-WindowsEmailAddress` mehr nötig ist.
+Das setzt zugleich die primäre Adresse, ein separates `-WindowsEmailAddress` ist dafür nicht nötig.
 
 ## Hintergrund
 
 `Set-MailContact` kennt in Exchange Online keinen Parameter `-PrimarySmtpAddress`. Das Skript setzt
-die primäre Adresse über `-WindowsEmailAddress`; bei Empfängern ohne Adressrichtlinie (in Exchange
-Online also immer) zieht Exchange `PrimarySmtpAddress` mit. Die bisherige primäre Adresse bleibt
-als Zusatzadresse (`smtp:`) erhalten.
+die primäre Adresse deshalb über die vollständige `EmailAddresses`-Sammlung mit genau einem groß
+geschriebenen `SMTP:`-Eintrag; Exchange zieht `PrimarySmtpAddress` daraus mit. Die bisherige
+primäre Adresse bleibt als Zusatzadresse (`smtp:`) erhalten.
 
 `ExternalEmailAddress` ist das Zustellziel, `EmailAddresses` sind die Adressen, unter denen
 Exchange den Kontakt erkennt. Eine geänderte externe Adresse landet deshalb nicht von selbst in

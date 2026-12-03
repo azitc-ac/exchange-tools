@@ -59,15 +59,15 @@ Dateien würde dort springen. Zwei Dinge sparen den Großteil der Zeit:
 
 Gemessen auf einem Exchange-Server (Windows Server 2025, 32 Kerne):
 
-| Datenbestand | vorher | jetzt |
-|---|---|---|
-| 366 MB Message Tracking, erste Abfrage | 11,4 s | 0,9 s |
-| dieselben Daten, alle vier Abfragen | 44,1 s | 1,0 s |
-| 74 MB SMTP-Receive, 217 Dateien | 5,6 s | 0,6 s |
-| 220 MB IIS, beide Auswertungen | 12,1 s | 0,8 s |
+| Datenbestand | Dauer |
+|---|---|
+| 366 MB Message Tracking, erste Abfrage | 0,9 s |
+| dieselben Daten, alle vier Abfragen | 1,0 s |
+| 74 MB SMTP-Receive, 217 Dateien | 0,6 s |
+| 220 MB IIS, beide Auswertungen | 0,8 s |
 
-Die Ergebnisse sind dieselben wie vorher – nachgeprüft über alle Sichten. Bei gleichem Zählwert
-entscheidet jetzt der Name über die Reihenfolge, damit eine Auswertung zweimal dasselbe liefert.
+Bei gleichem Zählwert entscheidet der Name über die Reihenfolge, damit eine Auswertung zweimal
+dasselbe liefert.
 
 ## Test
 
