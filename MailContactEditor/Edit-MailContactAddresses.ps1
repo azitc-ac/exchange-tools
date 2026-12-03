@@ -265,7 +265,7 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
 
     $form.Controls.Add((New-Object System.Windows.Forms.Label -Property @{
                 Text = 'EmailAddresses:'; Location = New-Object System.Drawing.Point(12, $y); AutoSize = $true }))
-    $y += 23   # Labelhöhe 21 plus Luft; bei 20 ueberlappte die Liste das Label um 1 px
+    $y += 23   # Labelhöhe 21 plus Luft, damit die Liste das Label nicht überlappt
 
     $lv = New-Object System.Windows.Forms.ListView -Property @{
         Location      = New-Object System.Drawing.Point(12, $y)
@@ -442,7 +442,7 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
 
     # Fenstergroesse aus dem Inhalt ableiten statt sie zu raten: mit
     # AutoScaleMode='Font' skaliert WinForms die Form, nicht aber fest
-    # positionierte Controls - eine gesetzte ClientSize liess je nach
+    # positionierte Controls - eine fest gesetzte ClientSize laesst je nach
     # Bildschirmskalierung einen breiten leeren Streifen rechts und unten stehen.
     # So bleibt ringsum derselbe Rand, unabhaengig von DPI und Schriftgroesse.
     $rand   = 12

@@ -1775,9 +1775,9 @@ $chkUseCurrentUser.Add_CheckedChanged({
 })
 
 # Config file path (same directory as this script - or as the EXE, when built with ps2exe).
-# In a ps2exe build BOTH $PSScriptRoot and $MyInvocation.MyCommand.Path are empty, so the
-# two-step version failed with "Cannot bind argument to parameter 'Path' because it is null"
-# before the window ever appeared. The process image path is the only reliable source there.
+# In a ps2exe build BOTH $PSScriptRoot and $MyInvocation.MyCommand.Path are empty; relying on
+# them alone would stop the tool with "Cannot bind argument to parameter 'Path' because it is
+# null" before the window appears. The process image path is the only reliable source there.
 $_scriptDir =
     if ($PSScriptRoot) { $PSScriptRoot }
     elseif ($MyInvocation.MyCommand.Path) { Split-Path $MyInvocation.MyCommand.Path -Parent }

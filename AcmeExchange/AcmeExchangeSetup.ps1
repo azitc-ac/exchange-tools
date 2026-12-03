@@ -12,7 +12,7 @@
     one-time / manual path. UI language (de/en) switches at runtime and is stored in config.
 
 .NOTES
-    Run elevated. Part of the Exchange-ACME-Cert bundle; keep it next to
+    Run elevated. Part of the AcmeExchange bundle; keep it next to
     Invoke-AcmeExchangeCert.ps1 and the lib\ folder. License: MIT.
 #>
 [CmdletBinding()]

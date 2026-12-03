@@ -303,7 +303,7 @@ function Resolve-Ptr {
 function Resolve-PtrBatch {
     <#
         Rückwärtsnamen parallel (Runspaces, auch unter 5.1). Nacheinander wartet jede Adresse ohne PTR
-        ihren Timeout ab - gemessen 24 s für 19 Quellen. Ergebnis landet in $script:PtrCache wie bei
+        ihren Timeout ab - bei vielen Quellen summiert sich das auf viele Sekunden. Ergebnis landet in $script:PtrCache wie bei
         Resolve-Ptr. -Resolver nur für Tests: Skriptblock mit param($ip), gibt den Namen oder '' zurück.
     #>
     param([string[]]$Ips, [int]$Threads = 16, [scriptblock]$Resolver)
@@ -714,7 +714,7 @@ td.dkim{overflow-wrap:anywhere;min-width:8em}td.auff{min-width:7em}
     [void]$sb.Append('<h2>Übersicht je Domain</h2><div class="cards">')
     foreach ($d in $Domains) {
         $cls = if ($d.PassPct -ge 98) { 'ok' } elseif ($d.PassPct -ge 90) { 'warn' } else { 'bad' }
-        # Menge und Policy getrennt: "40 Mails · p=quarantine" las sich wie "40 Mails in Quarantäne".
+        # Menge und Policy getrennt, sonst liest sich "40 Mails · p=quarantine" wie "40 Mails in Quarantäne".
         $hart = [int]$d.Quarantined + [int]$d.Rejected
         $hartCls = if ($hart -gt 0) { 'bad' } else { 'mut' }
         [void]$sb.Append("<div class='card'><span class='mut'>$(& $e $d.Domain)</span><b class='$cls'>$($d.PassPct) % Pass</b>$($d.Count) Mails ausgewertet<br><span class='$hartCls'>davon $hart in Quarantäne/abgewiesen</span><br>Policy: p=$(& $e $d.Policy)$(if ($d.Pct -and $d.Pct -ne '100') { ", pct=$(& $e $d.Pct)" })<br><span class='mut'>$(& $fmtDate $d.From) – $(& $fmtDate $d.To) · $($d.Reports) Reports · $($d.Sources) Quellen</span><br><span class='mut'>Berichtet von: $(& $e $d.Reporters)</span></div>")
@@ -950,7 +950,7 @@ function Get-GraphTokenDeviceCode {
     <#
         Anmeldung per Gerätecode über REST mit der Microsoft-Graph-Kommandozeilen-App (-UseDeviceCode).
         Für Rechner ohne Browser. Bewusst ohne Graph-Modul: Connect-MgGraph scheitert in Hosts ohne
-        Konsole am Listener-Fehler (gemessen 20.11.2026).
+        Konsole am Listener-Fehler.
     #>
     param([string]$Scope, [string]$Tenant = 'organizations')
     $client = $script:GraphClientId
@@ -981,8 +981,8 @@ function Get-GraphPages {
     <#
         Alle Seiten einer Graph-Liste. Mit -DateField werden ältere Einträge ÜBERSPRUNGEN, nicht
         als Abbruchsignal genommen: Die Unterhaltungen einer Gruppe kommen nicht verlässlich nach
-        Datum sortiert (gemessen 20.11.2026 - ein Abbruch beim ersten älteren Thread verlor
-        die Mehrzahl der Reports).
+        Datum sortiert - ein Abbruch beim ersten älteren Thread könnte die Mehrzahl der Reports
+        verlieren.
     #>
     param([string]$Uri, [string]$Token, [datetime]$SkipBefore, [string]$DateField)
     while ($Uri) {
@@ -1005,10 +1005,10 @@ function Get-GroupReportAttachments {
     Write-Host 'Lese Unterhaltungen und Anhänge ... (bei vielen Reports einige Minuten)' -ForegroundColor Gray
     $akt = 'Gruppenpostfach lesen'
     Show-Progress -Activity $akt -Status 'Unterhaltungen auflisten' -Force
-    # Erst beim Server nach Datum filtern: große Gruppen haben Hunderte alter Unterhaltungen (gemessen
-    # 741 Threads, 55 s nur fürs Auflisten). /threads nahm $filter nicht an (Lauf 24.11.2026);
-    # /conversations unterstützt laut Learn $select und $filter. Abgelehnt oder leer -> wie bisher
-    # alle Threads holen. Die Datumsprüfung hier unten gilt in beiden Fällen.
+    # Erst beim Server nach Datum filtern: große Gruppen haben Hunderte alter Unterhaltungen, deren
+    # Auflisten allein schon spürbar dauert. /threads nimmt $filter nicht an; /conversations
+    # unterstützt laut Learn $select und $filter. Abgelehnt oder leer -> alle Threads holen.
+    # Die Datumsprüfung hier unten gilt in beiden Fällen.
     $base = "https://graph.microsoft.com/v1.0/groups/$gid/threads?`$select=id,topic,lastDeliveredDateTime,hasAttachments&`$top=50"
     $sinceIso = $Since.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     $all = @(); $serverFilter = $false; $sw = [Diagnostics.Stopwatch]::StartNew()

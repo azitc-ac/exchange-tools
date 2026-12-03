@@ -1,7 +1,7 @@
 ﻿<#
     Orchestration script for Public Folder migration (on-prem, WIA)
     Refactor: 2026-01
-    Requires: PSmig-Functions.Refactored.ps1 in same directory
+    Requires: PFmig-Functions.ps1 in same directory
     Notes:
       - PS 5.1 compatible, supports -WhatIf / -Confirm
       - OGV for PF/OU selection retained
@@ -120,7 +120,7 @@ if (-not $PublicFolderPath) {
             $ouDn = $OUforMBX
         }
         if ($PSCmdlet.ShouldProcess(("Mailbox '{0}'" -f $TargetMailboxName),("Create in OU '{0}'" -f $ouDn))) {
-            #New-Mailbox -Name $TargetMailboxName -OrganizationalUnit $ouDn -Shared -Database "Postfachspeicher01_MGH" | Out-Null
+            #New-Mailbox -Name $TargetMailboxName -OrganizationalUnit $ouDn -Shared -Database "DB01" | Out-Null
             New-Mailbox -Name $TargetMailboxName -OrganizationalUnit $ouDn -Shared | Out-Null
         }
 
@@ -343,7 +343,7 @@ if (-not $PublicFolderPath) {
         }
 
         # Mail-enabled PF?
-        Write-Verbose "Collecting mail addresses..."  # Already in English
+        Write-Verbose "Collecting mail addresses..."
         try {
             $mailpf = Get-MailPublicFolder -Identity $fullPath -ErrorAction Stop
         } catch {

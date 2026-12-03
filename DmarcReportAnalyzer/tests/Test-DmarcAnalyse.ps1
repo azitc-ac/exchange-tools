@@ -222,7 +222,7 @@ T 'Auffällig vor Zeitraum'       ($vh -match '<th>Auffällig</th><th>Zeitraum</
 T 'Einzelheiten: Signaturen mit + wie in der Tabelle' (($vh -match '<li>[^<]*DKIM contoso\.com=pass \+ contoso\.com=fail') -and ($vh -notmatch '<li>[^<]*=pass; ')) $true
 T 'Einzelheiten brechen um, statt die Tabelle zu verbreitern' ($vh -match 'tr\.det li,tr\.det p\{white-space:normal;overflow-wrap:anywhere\}') $true
 T 'Einzelheiten-Kasten an sichtbare Breite gebunden' ($vh -match 'tr\.det details\{[^}]*max-width:min\(100%,calc\(100vw - 56px\)\);position:sticky;left:0\}') $true
-# Langer Rückwärtsname (Exchange Online) schob die Tabelle rechts über den Rand (24.11.2026, 1.2.3).
+# Ein langer Rückwärtsname (Exchange Online) darf die Tabelle nicht rechts über den Rand schieben.
 $vs = @(Get-DmarcSources -Rows $vr); $vs[0].Ptr = 'mail-norwayeastazlp170130007.outbound.protection.outlook.com'
 $vh2 = New-DmarcHtmlReport -Domains $vd -Sources $vs -Recommendations @() -Rows $vr -Title 'T' -Origin 'T'
 T 'Quelle: Hostname bricht nach Punkten um' ($vh2 -match "<span class='mut'>mail-norwayeastazlp170130007\.<wbr>outbound\.<wbr>protection\.<wbr>outlook\.<wbr>com</span>") $true
@@ -301,8 +301,8 @@ T 'Trace-Zeile mit Betreff'      ($th -match 'b@contoso\.com → y@gmail\.com &#
 Remove-Item Function:\Get-MessageTraceV2
 
 Write-Output "`n######## Graph-Seiten: unsortiert, ältere nur überspringen ########"
-# Attrappe für Invoke-Graph: zwei Seiten, die Daten NICHT absteigend sortiert (wie bei
-# Gruppen-Unterhaltungen am 20.11.2026 beobachtet).
+# Attrappe für Invoke-Graph: zwei Seiten, die Daten NICHT absteigend sortiert (Gruppen-Unterhaltungen
+# kommen von Graph nicht verlässlich nach Datum sortiert).
 $script:Seiten = @{
     'p1' = [pscustomobject]@{ value = @([pscustomobject]@{ id = 'a'; d = '2026-11-19T10:00:00Z' }, [pscustomobject]@{ id = 'alt'; d = '2026-09-01T10:00:00Z' }); '@odata.nextLink' = 'p2' }
     'p2' = [pscustomobject]@{ value = @([pscustomobject]@{ id = 'b'; d = '2026-11-18T10:00:00Z' }) }

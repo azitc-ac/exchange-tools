@@ -3,14 +3,14 @@
     Prüft, dass -MsgSize auch beim Start über -File richtig umgerechnet wird.
 
 .DESCRIPTION
-    Entstanden aus einem Fehler beim ersten Testlauf: der Parameter war als [int64]
-    deklariert, und "5MB" kam über
+    Bei einem Aufruf über
 
         powershell.exe -File .\Populate-TestMailbox.ps1 -MsgSize 5MB
 
-    als Text an - PowerShell wertet Argumente hinter -File nicht aus. Die Bindung
-    scheiterte, bevor überhaupt etwas passierte. In der Shell aufgerufen fiel das nicht
-    auf, weil dort 5MB zu 5242880 ausgewertet wird. Beide Wege müssen funktionieren.
+    kommt "5MB" als Text an - PowerShell wertet Argumente hinter -File nicht aus. Ein als
+    [int64] deklarierter Parameter scheitert dann an der Bindung, bevor überhaupt etwas
+    passiert. In der Shell aufgerufen fällt das nicht auf, weil dort 5MB zu 5242880
+    ausgewertet wird. Beide Wege müssen funktionieren.
 
     Geprüft wird am echten Skript, nicht an einer nachgebauten Kopie: der Lauf bricht
     beim Verbindungsversuch ab, aber die Verbose-Zeile mit der errechneten Bytezahl

@@ -52,7 +52,7 @@ Check 'Invoke-Renewal migrates existing accounts (Initialize-PAAccountSafe befor
     $i.Count -ge 1 -and $s.Count -ge 1 -and $i[-1].Extent.StartOffset -lt $s[0].Extent.StartOffset }
 
 # Set-PAOrder -PluginArgs REPLACES all args of the plugin (Posh-ACME Export-PluginArgs). Passing only
-# the non-secret args from config wiped the stored API secret on the first unattended renewal.
+# the non-secret args from config would wipe the stored API secret on the first unattended renewal.
 $mf = $ast.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq 'Merge-PluginArgs' }, $false) | Select-Object -First 1
 Check 'Merge-PluginArgs exists' { $null -ne $mf }
 if ($mf) {

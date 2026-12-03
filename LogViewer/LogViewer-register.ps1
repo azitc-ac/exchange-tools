@@ -40,7 +40,7 @@ if (-not (Test-Path $ps1)) { throw "LogViewer.ps1 nicht gefunden in $root" }
 # Ausgeführt wird immer das Skript - eine mit ps2exe erzeugte EXE beendet sich bei dieser
 # Aufgabe nicht zuverlässig. Eingetragen wird trotzdem die EXE, sofern sie vorhanden ist.
 $target = if (Test-Path $exe) { $exe } else { $ps1 }
-# Bei -File zerlegt PowerShell ein Array in einzelne Argumente; das zweite landete dadurch beim
+# Bei -File zerlegt PowerShell ein Array in einzelne Argumente; das zweite landet dadurch beim
 # Parameter Mode. Deshalb als eine kommaseparierte Zeichenkette übergeben.
 $extArg = $Extensions -join ','
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ps1 $action -Extensions $extArg -TargetPath $target

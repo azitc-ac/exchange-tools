@@ -87,7 +87,7 @@ T 'grün Exit 0'            (Get-OverallVerdict -Finding $ok -SearchedServers 1)
 T 'Hinweis bleibt grün'    (Get-OverallVerdict -Finding ($ok + (F 'TYPE-MISMATCH-OnPrem' 'INFO')) -SearchedServers 1).Verdict 'GREEN'
 T 'Adresse gelb'           (Get-OverallVerdict -Finding ($ok + (F 'ADDRESS-DIFF' 'WARN')) -SearchedServers 1).ExitCode 1
 T 'Warnfall rot'           (Get-OverallVerdict -Finding ($ok + (F 'ADDRESS-DIFF' 'WARN') + (F 'TYPE-WRONG-Cloud' 'FAIL')) -SearchedServers 1).ExitCode 2
-# Entstanden aus dem ersten Einsatz: 1 von 1261 bewertet ergab GRÜN.
+# Nicht zugeordnete Postfächer dürfen nie GRÜN ergeben, auch wenn die bewerteten alle passen.
 T 'nicht zugeordnet: unvollständig' (Get-OverallVerdict -Finding ($ok + (F 'NOT-IN-AD' 'NOMATCH')) -SearchedServers 1).Verdict 'INCOMPLETE'
 T 'unvollständig Exit 3'   (Get-OverallVerdict -Finding ($ok + (F 'NOT-IN-AD' 'NOMATCH')) -SearchedServers 1).ExitCode 3
 T 'kein AD: nicht bewertbar' (Get-OverallVerdict -Finding $ok -SearchedServers 0).Verdict 'NOT EVALUABLE'

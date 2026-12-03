@@ -1,5 +1,5 @@
 <#
-    ExchangeOnlineDocumention_v3.1.ps1
+    Get-ExchangeOnlineDocumentation.ps1 (v3.1)
     Purpose: Export a structured Exchange Online documentation set (CSV/TXT) in one run.
 
     Style:
@@ -17,25 +17,20 @@
       - If no active Exchange Online session is found, Connect-ExchangeOnline -ShowBanner:$false is invoked.
 
     Changes vs. v3.0
-      1. FIX ManagementObjectAmbiguousException ("... is not a unique recipient"):
-         every per-mailbox cmdlet call now uses ExchangeGuid (mailbox scope) or
+      1. Avoids ManagementObjectAmbiguousException ("... is not a unique recipient"):
+         every per-mailbox cmdlet call uses ExchangeGuid (mailbox scope) or
          PrimarySmtpAddress (recipient scope) instead of Identity/Name, which
          resolve to the display name and are ambiguous as soon as two objects
          share it.
-      2. FIX silent data loss: the script functions Get-EXOMailboxStatistics /
-         Get-EXOArchiveMailboxStatistics shadowed the EXO cmdlet of the same name
-         and called themselves recursively. The parameter binding error was
-         swallowed by the surrounding try/catch, so the statistics CSVs stayed
-         empty. Renamed to Export-*.
-      3. FIX SendAs export: it used $u.Name, which was never requested via
-         -Properties and was therefore always $null -> empty SendAs CSV.
-      4. FIX folder permissions: the old helper used "break" instead of
-         "continue" (the first skipped folder aborted the whole mailbox), split
-         the folder identity on the first backslash only (nested paths were
-         truncated) and contained a no-op .replace("","/"). Replaced by the
-         on-prem v3.2 logic that builds "smtp:\relative\path".
-      5. Errors are no longer silently swallowed - every failed object is written
-         to <Tenant>_Errors.csv.
+      2. Statistics export functions are named Export-* so they do not shadow
+         the EXO cmdlet Get-EXOMailboxStatistics.
+      3. SendAs export binds through PrimarySmtpAddress, which is always part
+         of the requested property set.
+      4. Folder permissions use the on-prem v3.2 logic that builds
+         "smtp:\relative\path": skipped system folders do not abort the
+         mailbox and nested paths are kept intact.
+      5. Every failed object is written to <Tenant>_Errors.csv instead of
+         being skipped silently.
       6. Ported from on-prem v3.2: richer mailbox properties, multi-value fields
          joined with a real separator, ConvertTo-FlatObject for wide objects,
          List[T] instead of += (O(n^2)), numeric guard in the size summary,
@@ -648,7 +643,7 @@ function Get-EXOFolderPermissionsForMailbox {
         $topFolder    = $relativePart.Split('\')[0]
 
         # "continue", not "break" - a single skipped system folder must not abort
-        # the whole mailbox (that was the v3.0 bug).
+        # the whole mailbox.
         if ($skip -contains $topFolder) { continue }
 
         $folderPath = if ($special -contains $topFolder) { "$($smtp):\" } else { "$($smtp):\$relativePart" }
@@ -725,10 +720,9 @@ function Get-EXOMailboxFolderPermissions {
 # PART 3: Mailbox Statistics + Public Folders
 # =============================
 
-# NOTE: deliberately named Export-* and not Get-EXOMailboxStatistics. In v3.0 the
-# script function shadowed the EXO cmdlet of the same name, so the call inside the
-# function recursed into itself, failed parameter binding and was swallowed by the
-# try/catch - the statistics CSV came out empty for every mailbox.
+# NOTE: deliberately named Export-* and not Get-EXOMailboxStatistics. A script
+# function of that name would shadow the EXO cmdlet, so the call inside the
+# function would recurse into itself instead of reaching the cmdlet.
 function Export-EXOMailboxStatistics {
     param(
         [Parameter(Mandatory=$true)][string]$ExportPath,

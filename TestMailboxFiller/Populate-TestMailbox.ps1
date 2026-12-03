@@ -20,15 +20,15 @@
     gegen Exchange Server.
 
 .EXAMPLE
-    .\Populate-TestMailbox.ps1 -TargetMailbox test.user@firma.de
+    .\Populate-TestMailbox.ps1 -TargetMailbox test.user@contoso.com
     Exchange Server, Autodiscover, aktuelle Windows-Anmeldung, 120 Tage x 5 Nachrichten.
 
 .EXAMPLE
-    .\Populate-TestMailbox.ps1 -TargetMailbox test@firma.de -NumDaysBack 30 -MsgsPerDay 20 -MsgSize 5MB
+    .\Populate-TestMailbox.ps1 -TargetMailbox test@contoso.com -NumDaysBack 30 -MsgsPerDay 20 -MsgSize 5MB
     Rund 3 GB in 30 Tagen - genug, um ein 2-GB-Kontingent zu überschreiten.
 
 .EXAMPLE
-    .\Populate-TestMailbox.ps1 -TargetMailbox test@firma.de -Online -TenantId <GUID> -ClientId <GUID>
+    .\Populate-TestMailbox.ps1 -TargetMailbox test@contoso.com -Online -TenantId <GUID> -ClientId <GUID>
     Exchange Online. Das Secret wird abgefragt, nicht im Skript hinterlegt.
 #>
 [CmdletBinding(DefaultParameterSetName = 'OnPrem')]
@@ -108,7 +108,7 @@ if ($groesse -lt 1) { throw "MsgSize '$MsgSize' ergibt $groesse Bytes." }
 $betreffPraefix = 'Date / Time Test Day #'
 
 # Derselbe Praefix, fertig fuer einen OData-$filter in einer URL. Beide Graph-Zweige
-# benutzen DIESE eine Fassung - vorher hatte jeder seine eigene, und beide waren falsch.
+# benutzen DIESE eine Fassung, damit die Maskierung nur an einer Stelle steht.
 # Das abschliessende '#' muss prozentkodiert sein, sonst liest Graph es als Beginn des
 # URL-Fragments, wirft den Rest weg und meldet einen unterminierten String im Filter.
 # Reihenfolge zaehlt: erst die OData-Maskierung (' verdoppeln), dann prozentkodieren.
@@ -423,7 +423,7 @@ $erzeugt = 0
 $abstand = [int](600 / [Math]::Max($MsgsPerDay, 1))   # Nachrichten über den Arbeitstag verteilen
 
 # Der Modustext haengt am Parametersatz, nicht an einzelnen Schaltern: eine Abfrage auf
-# $Online allein hat den delegierten Lauf als "EWS" ausgegeben. Ein kuenftiger vierter
+# $Online allein wuerde den delegierten Lauf als "EWS" ausgeben. Ein kuenftiger vierter
 # Modus faellt hier auf, statt still einen falschen Namen zu erben.
 $modus = switch ($PSCmdlet.ParameterSetName) {
     'OnPrem'    { 'EWS' }

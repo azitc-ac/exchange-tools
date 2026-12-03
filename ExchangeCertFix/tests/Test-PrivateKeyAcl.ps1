@@ -1,7 +1,7 @@
 ﻿# Prüft Test-PrivateKeyAcl aus Repair-ExchangeSmtpCertificate.ps1 gegen echte Dateien:
-# eine mit Leserecht für NETWORK SERVICE, eine ohne, eine mit Deny. Hintergrund: Bis 1.0.0
-# warf die Prüfung bei JEDEM Lauf (ungültiger Typausdruck), der Fehler wurde abgefangen und
-# als "kein Leserecht" gemeldet - das Werkzeug hätte jedes Zertifikat als defekt eingestuft.
+# eine mit Leserecht für NETWORK SERVICE, eine ohne, eine mit Deny. Zusätzlich wird geprüft,
+# dass die Prüfung selbst ohne Warnung durchläuft: Ein abgefangener Fehler würde sonst als
+# "kein Leserecht" gemeldet, und das Werkzeug stufte jedes Zertifikat als defekt ein.
 $ErrorActionPreference = 'Stop'
 $hier = if ($PSScriptRoot) { $PSScriptRoot }
         elseif ($MyInvocation.MyCommand.Path) { Split-Path $MyInvocation.MyCommand.Path -Parent }

@@ -49,7 +49,7 @@
 
 .PARAMETER ProtectedUsers
     Zu schuetzende Benutzer im Format "Anzeigename;E-Mail-Adresse".
-    Beispiel: @("Max Mustermann;max@kunde.de","Erika Beispiel;erika@kunde.de")
+    Beispiel: @("Max Mustermann;max@contoso.com","Erika Beispiel;erika@contoso.com")
 
 .PARAMETER ProtectedDomains
     Zu schuetzende Fremd-Domaenen, z. B. @("hausbank.de","steuerberater.de")
@@ -79,7 +79,7 @@
     Vorschau. Es wird nichts geaendert.
 
 .EXAMPLE
-    .\Invoke-EopHardening.ps1 -Execute -ProtectedUsers @("Max Mustermann;max.mustermann@kunde.de")
+    .\Invoke-EopHardening.ps1 -Execute -ProtectedUsers @("Max Mustermann;max.mustermann@contoso.com")
 
 .EXAMPLE
     .\Invoke-EopHardening.ps1 -Execute -BaselineProfile Strict -SkipSections ASF,ExternalTag
@@ -664,7 +664,7 @@ if (-not (Test-SectionSkipped 'Impersonation')) {
                 }
         } else {
             Write-Log '   IMP-03 uebersprungen: keine -ProtectedUsers angegeben.' 'DarkYellow'
-            Write-Log '   Format: -ProtectedUsers @("Max Mustermann;max@kunde.de")' 'DarkGray'
+            Write-Log '   Format: -ProtectedUsers @("Max Mustermann;max@contoso.com")' 'DarkGray'
         }
 
         Invoke-Change -Id 'IMP-05' -Description 'Mailbox Intelligence inklusive eigener Aktion' `
@@ -803,7 +803,7 @@ if (-not (Test-SectionSkipped 'Quarantine')) {
     Write-Log '   Hinweis QUA-04: Branding und eigene Absenderadresse werden nicht automatisch gesetzt,' 'DarkYellow'
     Write-Log '   weil sie ein konfiguriertes M365-Organisationsdesign und eine gueltige interne' 'DarkYellow'
     Write-Log '   Absenderadresse voraussetzen. Manuell:' 'DarkYellow'
-    Write-Log '   Get-QuarantinePolicy -QuarantinePolicyType GlobalQuarantinePolicy | Set-QuarantinePolicy -OrganizationBrandingEnabled $true -EndUserSpamNotificationCustomFromAddress "quarantaene@kunde.de"' 'DarkGray'
+    Write-Log '   Get-QuarantinePolicy -QuarantinePolicyType GlobalQuarantinePolicy | Set-QuarantinePolicy -OrganizationBrandingEnabled $true -EndUserSpamNotificationCustomFromAddress "quarantaene@contoso.com"' 'DarkGray'
 }
 
 # ===================================================================================

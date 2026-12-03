@@ -22,12 +22,12 @@ function T($name, $ist, $soll) {
 }
 
 Write-Output "`n######## Zerlegen ########"
-$p = ConvertFrom-ProxyAddress 'SMTP:max@kunde.de'
+$p = ConvertFrom-ProxyAddress 'SMTP:max@contoso.com'
 T 'SMTP gross -> primaer'        $p.IsPrimary $true
 T 'SMTP gross -> ist SMTP'       $p.IsSmtp    $true
-T 'SMTP gross -> Adresse'        $p.Address   'max@kunde.de'
+T 'SMTP gross -> Adresse'        $p.Address   'max@contoso.com'
 
-$p = ConvertFrom-ProxyAddress 'smtp:zweit@kunde.de'
+$p = ConvertFrom-ProxyAddress 'smtp:zweit@contoso.com'
 T 'smtp klein -> nicht primaer'  $p.IsPrimary $false
 T 'smtp klein -> ist SMTP'       $p.IsSmtp    $true
 
@@ -36,21 +36,21 @@ T 'X500 -> kein SMTP'            $p.IsSmtp    $false
 T 'X500 -> nicht primaer'        $p.IsPrimary $false
 T 'X500 -> Praefix erhalten'     $p.Prefix    'X500'
 
-$p = ConvertFrom-ProxyAddress 'SIP:max@kunde.de'
+$p = ConvertFrom-ProxyAddress 'SIP:max@contoso.com'
 T 'SIP -> kein SMTP'             $p.IsSmtp    $false
 T 'SIP -> Praefix erhalten'      $p.Prefix    'SIP'
 
-$p = ConvertFrom-ProxyAddress 'ohnepraefix@kunde.de'
+$p = ConvertFrom-ProxyAddress 'ohnepraefix@contoso.com'
 T 'ohne Praefix -> smtp'         $p.IsSmtp    $true
 T 'ohne Praefix -> sekundaer'    $p.IsPrimary $false
 
 Write-Output "`n######## Hin und zurueck - nichts darf sich veraendern ########"
 $proben = @(
-    'SMTP:max@kunde.de'
-    'smtp:m.mustermann@kunde.de'
-    'smtp:max@partner.de'
+    'SMTP:max@contoso.com'
+    'smtp:m.mustermann@contoso.com'
+    'smtp:max@fabrikam.com'
     'X500:/o=ExchangeLabs/ou=Exchange Administrative Group/cn=Recipients/cn=7f2a'
-    'SIP:max@kunde.de'
+    'SIP:max@contoso.com'
 )
 foreach ($roh in $proben) {
     $zurueck = ConvertTo-ProxyAddress (ConvertFrom-ProxyAddress $roh)
@@ -61,13 +61,13 @@ Write-Output "`n######## Primaer umschalten ########"
 $liste = $proben | ForEach-Object { ConvertFrom-ProxyAddress $_ }
 # zweite SMTP-Adresse zur primaeren machen, wie es der Knopf 'Als primaer' tut
 foreach ($a in $liste) { if ($a.IsSmtp) { $a.IsPrimary = $false } }
-($liste | Where-Object { $_.Address -eq 'm.mustermann@kunde.de' }).IsPrimary = $true
+($liste | Where-Object { $_.Address -eq 'm.mustermann@contoso.com' }).IsPrimary = $true
 $neu = @($liste | ForEach-Object { ConvertTo-ProxyAddress $_ })
 T 'genau eine grosse SMTP'       (@($neu | Where-Object { $_ -cmatch '^SMTP:' }).Count) 1
-T 'neue primaere stimmt'         ($neu | Where-Object { $_ -cmatch '^SMTP:' }) 'SMTP:m.mustermann@kunde.de'
-T 'alte primaere ist sekundaer'  ($neu -contains 'smtp:max@kunde.de') $true
+T 'neue primaere stimmt'         ($neu | Where-Object { $_ -cmatch '^SMTP:' }) 'SMTP:m.mustermann@contoso.com'
+T 'alte primaere ist sekundaer'  ($neu -contains 'smtp:max@contoso.com') $true
 T 'X500 unveraendert dabei'      ($neu -contains 'X500:/o=ExchangeLabs/ou=Exchange Administrative Group/cn=Recipients/cn=7f2a') $true
-T 'SIP unveraendert dabei'       ($neu -contains 'SIP:max@kunde.de') $true
+T 'SIP unveraendert dabei'       ($neu -contains 'SIP:max@contoso.com') $true
 T 'Anzahl unveraendert'          $neu.Count 5
 
 Write-Output "`n######## Adressen pruefen ########"

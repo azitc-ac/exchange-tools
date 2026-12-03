@@ -224,11 +224,11 @@ Check 'not deployed -> installs once, remembers the subject, archives the PFX, m
     }
     $bad.Count -eq 0
 }
-# Archiving compares the file's directory with the configured drop folder. That broke
-# when one side carried an 8.3 short name - a build agent's TEMP is
+# Archiving compares the file's directory with the configured drop folder. That fails
+# when one side carries an 8.3 short name - a build agent's TEMP is
 # C:\Users\RUNNER~1\... - because Resolve-Path normalises "..", casing and drive-relative
-# paths but leaves a short name short. The PFX then stayed in the drop folder with its
-# private key, in silence. New folders rarely get short names any more, but the ones
+# paths but leaves a short name short. The PFX would then stay in the drop folder with its
+# private key, without any log entry. New folders rarely get short names any more, but the ones
 # Windows created long ago still do, which makes the case testable anywhere.
 Check 'short path and long path compare equal' {
     if (-not (Test-Path 'C:\PROGRA~1')) { return $true }   # no short name here, nothing to prove

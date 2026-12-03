@@ -4,8 +4,8 @@
 
 .DESCRIPTION
     Move-Item on a folder is not atomic under Windows PowerShell 5.1: with a file open inside
-    (FileShare Read, no Delete) it throws, but has already moved part of the files. Teardown then
-    left the state folder (account keys, orders) split across two folders. Move-FolderAside uses
+    (FileShare Read, no Delete) it throws, but has already moved part of the files. Teardown would
+    then leave the state folder (account keys, orders) split across two folders. Move-FolderAside uses
     [IO.Directory]::Move, which fails completely in the same situation.
 
     A working directory inside the folder does NOT reproduce this - it takes an open file.

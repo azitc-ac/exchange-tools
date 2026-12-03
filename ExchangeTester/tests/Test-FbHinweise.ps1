@@ -3,9 +3,9 @@
     Prueft die Deutung im Free/Busy-Test: Richtung A (On-Prem -> EXO) verweist auf
     die Dedicated Hybrid App, Richtung B behaelt die Hinweise zu Partner-App/LinkedAccount.
 .DESCRIPTION
-    Anlass: Richtung A schickte bei Fehlern zu LinkedAccount und Partner-App. Die gehoeren
-    zur Gegenrichtung; On-Prem -> EXO holt das Token seit 31.10.2025 nur noch ueber die
-    Dedicated Hybrid App (HCW legt sie an, schaltet sie aber nicht ein).
+    Hinweise zu LinkedAccount und Partner-App gehoeren zur Richtung B und duerfen in
+    Richtung A nicht erscheinen: On-Prem -> EXO holt das Token seit 31.10.2025 nur noch
+    ueber die Dedicated Hybrid App (HCW legt sie an, schaltet sie aber nicht ein).
     Laedt ExchangeTester.ps1 ohne Launcher-Schleife wie Test-FbLogTab.ps1.
 .PARAMETER Source
     Anderes Skript pruefen (fuer Gegenproben mit eingebautem Fehler).

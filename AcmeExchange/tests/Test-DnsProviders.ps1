@@ -10,7 +10,7 @@
       - every mandatory Add-DnsTxt parameter (besides RecordName/TxtValue) has a field,
       - Secure matches the parameter type (SecureString <=> Secure = $true),
       - the README provider table names it.
-    A typo in a field key otherwise only shows up as a failed order on the customer's server.
+    A typo in a field key otherwise only shows up as a failed order on the target server.
 
 .EXAMPLE
     .\tests\Test-DnsProviders.ps1

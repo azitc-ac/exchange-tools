@@ -9,7 +9,7 @@
 .EXAMPLE
     powershell.exe -STA -ExecutionPolicy Bypass -File .\tests\Test-FbLogTab.ps1
 #>
-# Laedt den ExchangeTester ohne Launcher-Schleife und prueft den neuen Log-Tab.
+# Laedt den ExchangeTester ohne Launcher-Schleife und prueft den Log-Tab.
 $ErrorActionPreference = 'Stop'
 $root = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path $MyInvocation.MyCommand.Path -Parent }
 $src  = Join-Path (Split-Path $root -Parent) 'ExchangeTester.ps1'

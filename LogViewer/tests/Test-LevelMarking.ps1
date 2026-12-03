@@ -5,8 +5,8 @@
 .DESCRIPTION
     Die Option "Warnungen/Fehler markieren" färbt Zeilen in Formaten ohne Typspalte.
     Welche Zeile gelb und welche rot wird, hängt allein an zwei Ausdrücken im
-    Hauptskript - die werden hier mit echten Protokollzeilen geprüft, nicht mit
-    ausgedachten.
+    Hauptskript - die werden hier mit Protokollzeilen in den Formaten geprüft, wie
+    sie gängige Werkzeuge tatsächlich schreiben.
 
     Zwei Dinge sollen dabei halten: dass die üblichen Schreibweisen erkannt werden
     (auch das *ERROR* des Hybrid Configuration Wizard), und dass harmlose Wörter mit

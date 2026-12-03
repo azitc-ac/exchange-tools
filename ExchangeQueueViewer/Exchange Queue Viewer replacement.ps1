@@ -1,6 +1,6 @@
-﻿# Voraussetzungen. Bis hierher rief das Skript Get-Queue und Get-Message auf, ohne zu
-# prüfen, ob die Exchange-Verwaltungsshell überhaupt geladen ist - außerhalb der EMS
-# brach es mit "Get-Queue wird nicht erkannt" ab. Der Block zwischen den Markern stammt
+﻿# Voraussetzungen. Vor dem ersten Get-Queue/Get-Message wird geprüft, ob die
+# Exchange-Verwaltungsshell geladen ist - sonst bräche das Skript außerhalb der EMS
+# mit "Get-Queue wird nicht erkannt" ab. Der Block zwischen den Markern stammt
 # aus build/Prolog.OnPrem.ps1 und wird von build/Sync-Prolog.ps1 gepflegt.
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
 $script:Version = '1.0.1'
@@ -914,10 +914,9 @@ function Open-QueueViewerDialog {
 }
 
 # Das Snap-in laedt der Prolog ganz oben - samt Pruefung, ob die benoetigten Cmdlets
-# nach dem Laden wirklich da sind. Hier stand frueher eine zweite, aeltere Ladelogik;
-# sie war wirkungslos (der Prolog hatte laengst geladen) und ihr Write-Host erzeugte in
-# der mit -noConsole gebauten EXE bei JEDEM Start den Dialog
-# "Exchange snapin already loaded" - ps2exe leitet Write-Host dort auf eine MessageBox um.
-# In einem Werkzeug mit Oberflaeche darf auf dem Startpfad deshalb kein Write-Host stehen.
+# nach dem Laden wirklich da sind; eine zweite Ladelogik ist hier nicht noetig.
+# Auf dem Startpfad steht bewusst kein Write-Host: ps2exe leitet ihn in der mit
+# -noConsole gebauten EXE auf eine MessageBox um, der Anwender saehe sonst bei jedem
+# Start einen Dialog.
 
 Open-QueueViewerDialog

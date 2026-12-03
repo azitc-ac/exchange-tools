@@ -6,12 +6,11 @@
 .DESCRIPTION
     Das Lesen, Zerlegen, Filtern und Suchen erledigt ein eingebetteter .NET-Kern (LogCore), nicht
     PowerShell. Grund: pro Zeile ein PowerShell-Funktionsaufruf samt Regex und PSCustomObject
-    kostete rund 180 Mikrosekunden - bei 300.000 Zeilen also knapp eine Minute. Derselbe Ablauf in
+    kostet rund 180 Mikrosekunden - bei 300.000 Zeilen also knapp eine Minute. Derselbe Ablauf in
     C# braucht dafür ein bis zwei Sekunden.
 
-    Ebenfalls neu: Nachladen bei Live-Updates geschieht ab dem zuletzt gelesenen Byte-Offset,
-    auch im CSV-Modus. Vorher wurde dort bei jeder Dateiänderung die komplette Datei neu
-    eingelesen - alle 500 ms.
+    Live-Updates laden ab dem zuletzt gelesenen Byte-Offset nach, auch im CSV-Modus. So wird bei
+    einer Dateiänderung nur das Neue gelesen statt alle 500 ms die komplette Datei.
 
 .PARAMETER Path
     Pfad zur Datei (optional - ohne Angabe erscheint der Öffnen-Dialog).
@@ -606,8 +605,8 @@ public static class LogCore
 
 // Fenstersymbol-Aufrufe. Stehen bewusst HIER und nicht in einem zweiten Add-Type:
 // jeder Add-Type-Aufruf startet einen eigenen Compilerdurchlauf, dessen Fixkosten
-// die Codemenge weit ueberwiegen. Gemessen am 13.11.2026: zwei getrennte Aufrufe
-// 420 ms, zusammengelegt 254 ms - rund 165 ms des Starts allein dafuer.
+// die Codemenge weit ueberwiegen. Ein zweiter Aufruf verlaengert den Start um
+// rund 165 ms.
 namespace Native
 {
     public class WinIcon
@@ -653,7 +652,7 @@ function Set-GridRowCount {
 
       Grund (gemessen): Das DataGridView entfernt im VirtualMode jede wegfallende Zeile einzeln.
       Von 2.000.000 auf 400.000 direkt dauert das rund 173 Sekunden, über 0 nur 0,14 Sekunden.
-      Genau das ließ die Anwendung nach einem Filterlauf scheinbar endlos hängen.
+      Ohne den Zwischenschritt hinge die Anwendung nach einem Filterlauf scheinbar endlos.
     #>
     param([int]$Count)
     if ($Count -lt $grid.RowCount) { $grid.RowCount = 0 }
@@ -670,7 +669,7 @@ function Set-CurrentRows {
     # ein stehengebliebener Puffer würde die Farben verschieben.
     if ($null -ne $script:LevelCache) { $script:LevelCache.Clear() }
 }
-# Aus demselben Grund gibt es keine Get-Rows-Funktion mehr: Ein Rückgabewert würde bei jedem
+# Aus demselben Grund gibt es keine Get-Rows-Funktion: Ein Rückgabewert würde bei jedem
 # Aufruf die komplette Liste kopieren. Überall wird direkt $script:CurrentRows verwendet.
 
 # ── Modus erkennen ───────────────────────────────────────────────────────────
@@ -1212,7 +1211,7 @@ $script:LevelCache = @{}
 $grid.Add_CellFormatting({
     # ACHTUNG: switch setzt $_ auf den geprüften Wert. Das Ereignisargument muss deshalb vorher
     # festgehalten werden - sonst zeigt $_ im switch-Zweig auf die Typnummer und der Zugriff auf
-    # CellStyle schlägt fehl (genau daran scheiterte die Einfärbung bisher unbemerkt).
+    # CellStyle schlägt fehl, ohne dass eine Fehlermeldung erscheint.
     $e = $_
     $r = $e.RowIndex
     if ($r -lt 0) { return }

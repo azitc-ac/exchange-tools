@@ -63,7 +63,7 @@ function Load-EWSManagedAPI {
 function Handle-SSL {
     [CmdletBinding()]
     param()
-    # Keep original: trust-all TLS (for lab/compat) – security risk in prod
+    # Trust-all TLS policy (accepts self-signed/internal certificates) – security risk in production
     $Provider = New-Object Microsoft.CSharp.CSharpCodeProvider
     $Params = New-Object System.CodeDom.Compiler.CompilerParameters
     $Params.GenerateExecutable = $False
@@ -410,7 +410,7 @@ function Get-PublicFolderContentRoutingHeader {
         $stream.Write($bytes,0,$bytes.Length)
         $stream.Close()
 
-        $req.AllowAutoRedirect = $true   # Bugfix (dein Original hatte $truee)
+        $req.AllowAutoRedirect = $true   # follow Autodiscover redirects
 
         $resp = $req.GetResponse().GetResponseStream()
         $sr   = New-Object System.IO.StreamReader($resp)
@@ -637,7 +637,7 @@ function Create-Folder {
 
 function Get-PublicFolderItems {
     <#
-      Refactored version: Copies items from PF path to target mailbox folder.
+      Copies items from PF path to target mailbox folder.
       - No global variables required
       - Supports ShouldProcess
       - CSV de-dup uses Item.Id.UniqueId

@@ -1167,8 +1167,8 @@ function Move-ImportedPfx {
     param($File)
     $s = Get-PfxSettings
     if (-not $s.ArchiveAfterImport) {
-        # Used to return in silence. If archiving is off, say so - otherwise a PFX
-        # that quietly stays in the drop folder looks like a bug somewhere else.
+        # Log it: without this line, a PFX that stays in the drop folder because archiving
+        # is switched off would look like a failure somewhere else.
         Write-Log "PFX not archived: ArchiveAfterImport is off." INFO
         return
     }
@@ -1184,7 +1184,7 @@ function Move-ImportedPfx {
         return
     }
     if ($fileDir.TrimEnd('\') -ine $dropDir.TrimEnd('\')) {
-        # -PfxPath from elsewhere: leave it alone. Say so instead of returning in silence.
+        # -PfxPath from elsewhere: leave the file where it is and log that decision.
         Write-Log "PFX left in place: '$fileDir' is not the drop folder '$dropDir'." INFO
         return
     }

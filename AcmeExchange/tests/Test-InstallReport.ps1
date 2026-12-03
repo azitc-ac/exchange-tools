@@ -6,7 +6,7 @@
 .DESCRIPTION
     A function that returns an empty array returns $null, and one element comes back as a scalar.
     Under StrictMode in Windows PowerShell 5.1 both throw on .Count. A run without connector
-    changes (the normal case) therefore failed AFTER the certificate was installed - exit code 1,
+    changes (the normal case) would therefore fail AFTER the certificate was installed - exit code 1,
     error mail instead of the success mail.
 
 .EXAMPLE
