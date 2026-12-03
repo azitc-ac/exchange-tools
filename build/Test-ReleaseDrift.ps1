@@ -1,6 +1,6 @@
 ﻿# Prüft die Erkennung "Version ohne Release" (build\Get-ReleaseDrift.ps1) und die beiden
-# Workflow-Stellen, an denen sie hängt. Hintergrund: Am 18.11.2026 hatten sieben Werkzeuge
-# eine Version ohne Release - die EXE auf GitHub war älter als das Skript.
+# Workflow-Stellen, an denen sie hängt. Ohne diese Erkennung kann eine neue Version im
+# Skript stehen, während die EXE auf GitHub noch älter ist.
 [CmdletBinding()]
 param([string]$Repo)
 if (-not $Repo) {

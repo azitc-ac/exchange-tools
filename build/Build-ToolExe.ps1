@@ -3,9 +3,9 @@
     Baut die EXE eines Werkzeugs aus seinem Hauptskript - für alle Werkzeuge derselbe Weg.
 
 .DESCRIPTION
-    Vorher hatte jedes Werkzeug mit EXE sein eigenes, fast gleiches Build-Skript, und
-    die übrigen hatten gar keins. Dieses Skript ist der gemeinsame Weg; was ein Werkzeug
-    unterscheidet, steht in seiner release.psd1:
+    Alle Werkzeuge mit EXE werden über dieses eine Skript gebaut, damit kein Werkzeug
+    einen eigenen, abweichenden Bauweg hat. Was ein Werkzeug unterscheidet, steht in
+    seiner release.psd1:
 
         Exe          Dateiname der EXE (fehlt er, wird keine gebaut)
         Title        Fenster-/Dateititel

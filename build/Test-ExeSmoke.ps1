@@ -3,13 +3,14 @@
     Startet jede gebaute EXE und prüft, ob wirklich ein Fenster erscheint.
 
 .DESCRIPTION
-    Entstanden aus einem Fehler: Sieben EXE-Werkzeuge wurden gebaut, veröffentlicht
-    und nie gestartet. Der ExchangeTester brach beim Start mit
+    Ein erfolgreicher Build sagt nichts darüber, ob die EXE auch startet. Typischer
+    Fall: In einer ps2exe-EXE sind sowohl $PSScriptRoot als auch
+    $MyInvocation.MyCommand.Path leer; ein Werkzeug, das sich darauf verlässt, bricht
+    beim Start mit
 
         Das Argument kann nicht an den Parameter "Path" gebunden werden, da es NULL ist.
 
-    ab, weil in einer ps2exe-EXE sowohl $PSScriptRoot als auch
-    $MyInvocation.MyCommand.Path leer sind. Ein erfolgreicher Build sagt darüber nichts.
+    ab, obwohl der Build grün war.
 
     Geprüft wird nicht "der Prozess lebt" - ein hängender Prozess lebt auch -, sondern
     ob ein sichtbares Fenster auftaucht. Dafür reicht MainWindowHandle nicht: Ein
@@ -158,11 +159,10 @@ foreach ($w in $werkzeuge) {
     else {
         $pass++; Write-Output ("  OK   {0,-22} Fenster nach {1}s: '{2}'" -f $w.Name, $sek, $fenster[0])
 
-        # Kein unerwarteter Dialog beim Start. Entstanden aus einem Fehler, den dieser
-        # Test zuvor durchgewunken hat: Der ExchangeQueueViewer zeigte bei JEDEM Start
-        # "Exchange snapin already loaded", weil ps2exe in einer mit -noConsole gebauten
-        # EXE jedes Write-Host auf eine MessageBox umleitet. Der Test sah ein Fenster mit
-        # passendem Titel und meldete OK - die Klasse verraet den Unterschied: #32770 ist
+        # Kein unerwarteter Dialog beim Start. ps2exe leitet in einer mit -noConsole
+        # gebauten EXE jedes Write-Host auf eine MessageBox um; ein Write-Host auf dem
+        # Startpfad erzeugt so bei jedem Start einen Dialog. Am Titel ist das nicht zu
+        # erkennen, er passt oft - die Klasse verraet den Unterschied: #32770 ist
         # ein Dialog, die eigentliche Oberflaeche hat eine WinForms- oder WPF-Klasse.
         # Werkzeuge, die bewusst mit einem Dialog beginnen, setzen SmokeAllowDialog.
         $dialoge = @($klassen | Where-Object { ($_ -split "`t")[0] -eq '#32770' })

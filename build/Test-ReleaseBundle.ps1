@@ -4,9 +4,9 @@
     Release-Notizen. Ohne ps2exe lauffaehig (laeuft auch mit -SkipBuild).
 
 .DESCRIPTION
-    Anlass: Beim ExchangeTester-Release gab es nur die EXE. Wer das Skript wollte,
-    landete beim "Source code"-Archiv von GitHub - dem ganzen Sammelrepo - und die
-    Notizen schickten ihn auch noch dorthin ("aus dem Quellordner").
+    Ein Release, das nur die EXE enthaelt, laesst den Anwender, der das Skript will,
+    beim "Source code"-Archiv von GitHub landen - dem ganzen Sammelrepo. Darum bekommt
+    jedes Werkzeug ein eigenes ZIP, und die Notizen verweisen darauf.
     Geprueft werden die Skripte, die der Workflow selbst aufruft:
     build/New-ReleaseBundle.ps1 und build/Get-ReleaseNotes.ps1.
 #>

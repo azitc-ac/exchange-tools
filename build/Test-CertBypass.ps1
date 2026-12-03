@@ -6,8 +6,8 @@
     [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
     (oder ::CertificatePolicy = TrustAll) gilt für jede Anfrage im ganzen Prozess,
     auch für Anmeldungen bei Microsoft. Genau diese Zeile steht außerdem in fast
-    jedem bekannten Angriffsskript - EDR-Produkte wie CrowdStrike Falcon haben den
-    ExchangeTester mit "This script contains malicious content" geblockt (16.11.2026).
+    jedem bekannten Angriffsskript - EDR-Produkte stufen Skripte, die sie enthalten,
+    deshalb als schädlich ein und blockieren sie beim Anwender.
 
     Richtig ist die Ausnahme pro Anfrage:
         if ($ignoreCert) { $req.ServerCertificateValidationCallback = $acceptAnyCert }

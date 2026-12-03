@@ -3,14 +3,9 @@
     Prüft, dass die READMEs keine Dateien nennen, die es nicht (mehr) gibt.
 
 .DESCRIPTION
-    Entstanden aus einem Fehler: Beim Zusammenführen der Einzel-Build-Skripte auf
-    build\Build-ToolExe.ps1 wurden die alten gelöscht, die READMEs aber nicht nachgezogen.
-    LogViewer\README.md nannte weiter
-
-        .\Build-LogViewerExe.ps1
-
-    und AcmeExchange\README.md ein `build-exe.ps1`. Beide gab es nicht mehr. Aufgefallen ist
-    es erst einem Nutzer, der nach einem git pull danach suchte.
+    Wird ein Skript umbenannt oder entfernt, bleibt der Verweis in einem README leicht
+    stehen. Der Anwender sucht dann nach einem git pull vergeblich nach einer Datei,
+    die es nicht mehr gibt.
 
     Geprüft wird jede .ps1-Erwähnung in den READMEs. Gesucht wird an drei Stellen, weil
     READMEs aus verschiedenen Blickwinkeln schreiben: im Werkzeugordner selbst, im
@@ -119,8 +114,7 @@ foreach ($f in $Fremd) {
 
 Write-Output "`n######## 2. Wer das Bauen beschreibt, sagt auch woher die EXE sonst kommt ########"
 # Die EXE liegt nie im Repository (.gitignore: *.exe). Ein README, das nur erklaert wie man
-# baut, laesst den Leser nach einem git pull vergeblich nach der Datei suchen - genau so ist
-# dieser Test entstanden.
+# baut, laesst den Leser nach einem git pull vergeblich nach der Datei suchen.
 foreach ($r in ($readmes | Where-Object { $_.FullName -notmatch 'readme-rueckbau' })) {
     $kurz = $r.FullName.Replace("$Repo\", '')
     $txt  = [IO.File]::ReadAllText($r.FullName, [Text.Encoding]::UTF8)

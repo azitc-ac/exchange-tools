@@ -53,7 +53,7 @@ foreach ($l in $leer) {
 # Dasselbe Problem eine Ebene höher: GitHub Actions schreibt den Inhalt eines
 # "run: |"-Blocks als .ps1 OHNE BOM auf den Runner. Windows PowerShell 5.1 liest
 # die dann in der ANSI-Codepage - aus "ausführen" wird "ausfÃ¼hren", sichtbar in
-# Release-Notes und Fehlermeldungen. Genau so ist das erste Release erschienen.
+# Release-Notes und Fehlermeldungen.
 # Umlaute in YAML-Kommentaren und name:-Feldern sind unkritisch (die liest GitHub
 # selbst als UTF-8); geprüft wird nur, was PowerShell ausführt.
 $wfOrdner = Join-Path $Repo '.github\workflows'

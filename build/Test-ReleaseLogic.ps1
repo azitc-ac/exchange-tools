@@ -43,9 +43,9 @@ Check 'RUECKBAU: unbekannter Ordner'           { Split-ReleaseTag 'GibtsNicht/v1
 Check 'RUECKBAU: Ordner ohne release.psd1'     { Split-ReleaseTag 'build/v1.0.0' }               $true
 
 Write-Output "`n######## B. Jedes Werkzeug ist release-faehig ########"
-# Nicht mehr drei fest verdrahtete Namen: geprüft wird jeder Werkzeugordner. Wer
+# Keine fest verdrahtete Namensliste: geprüft wird jeder Werkzeugordner. Wer
 # keine release.psd1 hat, faellt hier auf - sonst bliebe er stillschweigend ohne
-# Release, so wie neun von zwoelf es monatelang waren.
+# Release.
 $werkzeuge = @(Get-ChildItem . -Directory |
                Where-Object { $_.Name -notmatch '^\.|^build$|^dist$' } |
                Sort-Object Name)
@@ -73,7 +73,7 @@ Write-Output "`n######## B2. EXE-tauglicher Pfad-Fallback ########"
 # In einer mit ps2exe gebauten EXE sind $PSScriptRoot UND $MyInvocation.MyCommand.Path
 # leer. Wer daraus einen Pfad ableitet, bekommt beim Start
 # "Cannot bind argument to parameter 'Path' because it is null" - und zwar bevor ein
-# Fenster erscheint. Genau so ist ExchangeTester.exe ausgeliefert worden.
+# Fenster erscheint.
 # Einziger verlaesslicher Weg dort: der Prozesspfad.
 foreach ($w in $werkzeuge) {
     $t = $w.Name
@@ -149,9 +149,9 @@ $files = Get-ChildItem dist -File
 if ($files) { $pass++; Write-Output "  OK   dist enthält: $(($files.Name) -join ', ')" }
 else { $fail++; Write-Output '  FEHL dist ist leer' }
 
-# Die Übergabe der Assets an gh - hier ist der erste Release-Lauf gescheitert.
+# Die Übergabe der Assets an gh.
 # Bei genau EINER Datei liefert .FullName einen String, und @string splattet
-# zeichenweise: gh bekam 'D' statt 'D:\...\MailContactEditor.exe' und meldete
+# zeichenweise: gh bekäme 'D' statt 'D:\...\MailContactEditor.exe' und meldete
 # "no matches found for `D`". @(...) erzwingt das Array.
 $assets = @((Get-ChildItem dist -File).FullName)
 $sammler = { param([Parameter(ValueFromRemainingArguments)]$rest) $rest }
@@ -169,8 +169,8 @@ Write-Output "`n######## E. Bundle-Zweig (AcmeExchange, ZIP) ########"
 $tool = 'AcmeExchange'
 $meta = Import-PowerShellDataFile "$tool/release.psd1"
 $ver = Get-ToolVersion -Path "$tool/$($meta.Main)"
-# Dasselbe Skript wie der Workflow - frueher stand hier eine eigene Kopie der Logik
-# mit anderer Ausschlussliste.
+# Dasselbe Skript wie der Workflow - keine eigene Kopie der Logik, damit die
+# Ausschlussliste nicht auseinanderlaufen kann.
 $zip = & ./build/New-ReleaseBundle.ps1 -Tool $tool -Version $ver -OutDir dist
 
 # Das ZIP muss das Nötige enthalten und das UnNötige nicht.
