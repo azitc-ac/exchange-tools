@@ -271,7 +271,7 @@ Usually caused by items that are too large or corrupt for EWS `Copy()`.
 ## Authors
 
 - **Glen Scales** – Original EWS migration scripts
-- **Alexander Zarenko** – Refactor 2026-01: robustness, English translation, documentation
+- **Alexander Zarenko** – robustness, English translation, documentation
 
 ---
 
