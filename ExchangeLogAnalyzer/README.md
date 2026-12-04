@@ -22,6 +22,29 @@ auch auf einer Kopie der Protokolle abseits des Servers.
 | Mails per Day | MessageTracking | Nachrichten je Tag |
 | Top 20 Recipients / Senders | MessageTracking | häufigste Empfänger bzw. Absender |
 | IIS Hits by IP / by User | IIS-W3C-Protokolle | Zugriffe je Adresse bzw. Konto |
+| MAPI/HTTP, EAS, OWA Hits per Day | IIS-W3C-Protokolle | je Protokoll: Treffer, Konten und anonyme Treffer je Tag |
+| MAPI/HTTP, EAS, OWA Hits by User | IIS-W3C-Protokolle | je Protokoll: Treffer je Konto im Zeitraum, aktive Tage, zuletzt gesehen |
+
+**Abfragen je Protokoll** zeigen, wer Outlook (MAPI/HTTP, `/mapi/`), ActiveSync
+(`/Microsoft-Server-ActiveSync`) oder OWA (`/owa`) noch nutzt, zum Beispiel vor einer Migration
+oder vor dem Abschalten eines Protokolls. Den Zeitraum legt der Zeitraumfilter fest. Damit die
+Zahlen stimmen, wird Folgendes weggelassen:
+
+- **Backend-Zugriffe (Port 444):** Jede Anfrage steht einmal im Frontend-Protokoll (Port 443,
+  `W3SVC1`) und noch einmal im Backend (`W3SVC2`). Gezählt wird nur das Frontend.
+- **Exchange-eigene Tests:** Konten `HealthMailbox…` und der User-Agent `AMProbe/…`. Auf einem
+  Server mit wenig Benutzern ist das der größte Teil aller Zugriffe.
+- **Anonyme Zugriffe** zählen nicht als Treffer. Sie stehen in der Tagesansicht in einer eigenen
+  Spalte. Dazu gehören die 401-Aufforderungen vor jeder Anmeldung, Prüfungen eines Load Balancers
+  und OWA-Seiten vor dem Login.
+
+Outlook Mobile über die Cloud (User-Agent `OutlookServiceMrsAgent`) steht im IIS-Protokoll mit
+der **SID** statt mit dem Kontonamen. Die Auswertung je Konto übersetzt die SID, wenn das möglich
+ist, und zeigt dann `DOMÄNE\konto (S-1-5-…)`. Ohne Domänenzugriff, also auf einer Kopie der
+Protokolle außerhalb der Domäne, bleibt die SID stehen.
+
+Hinweis: Schreibt das IIS-Protokoll bei Modern Auth (OAuth) keinen Kontonamen, landen diese
+Zugriffe unter „Anonymous“. Ob das bei Hybrid Modern Auth so ist, ist nicht geprüft.
 
 **SMTP-Receive Hits** beantwortet die Frage, wer über einen Connector tatsächlich einliefert –
 etwa vor dem Abschalten eines Relay-Connectors. Die Trennung nach EHLO und HELO zeigt nebenbei,
@@ -78,7 +101,8 @@ powershell.exe -STA -ExecutionPolicy Bypass -File .\tests\Test-AnalyzerCore.ps1
 Legt kleine Protokolldateien mit von Hand nachgerechneten Werten an und lässt den echten Code
 darauf laufen: alle vier Tracking-Sichten, die beiden Tücken des Formats (ein Betreff mit Komma
 verschiebt jedes Feld dahinter; ein Eintrag kann mehrere Empfänger tragen), EHLO/HELO samt
-Connector-Filter, IIS nach Adresse und Konto, Zeitraumfilter und das Verhalten des
+Connector-Filter, IIS nach Adresse und Konto, IIS je Protokoll (samt Backend-, Monitoring- und
+Anonym-Filter), Zeitraumfilter und das Verhalten des
 Zwischenspeichers vor und nach einer Dateiänderung.
 
 ## Voraussetzungen

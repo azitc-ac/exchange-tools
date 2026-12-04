@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.0.0'
+$script:Version = '1.1.0'
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, System.Data
 [System.Windows.Forms.Application]::EnableVisualStyles()
@@ -39,6 +39,24 @@ public class TrackViews {
 public class IisViews {
     public Dictionary<string,long[]> Ip   = new Dictionary<string,long[]>(1024);        // [0]=Hits [1]=2xx [2]=3xx [3]=4xx [4]=5xx
     public Dictionary<string,long[]> User = new Dictionary<string,long[]>(1024);        // dito
+
+    // Je Protokoll (Index: 0=MAPI/HTTP, 1=EAS, 2=OWA), nur Frontend, ohne Monitoring:
+    //   ProtoDay      Datum -> [0]=Treffer mit Konto [1]=anonym [2]=2xx [3]=3xx [4]=4xx [5]=5xx (Status der Treffer mit Konto)
+    //   ProtoDayUsers Datum -> Konten an diesem Tag
+    //   ProtoUser     Konto -> [0]=Treffer [1]=2xx [2]=3xx [3]=4xx [4]=5xx
+    //   ProtoUserDays Konto -> Tage mit Treffern (Anzahl und letzter Tag)
+    public Dictionary<string,long[]>[]           ProtoDay      = NewDicts<long[]>();
+    public Dictionary<string,HashSet<string>>[]  ProtoDayUsers = NewDicts<HashSet<string>>();
+    public Dictionary<string,long[]>[]           ProtoUser     = NewDicts<long[]>();
+    public Dictionary<string,HashSet<string>>[]  ProtoUserDays = NewDicts<HashSet<string>>();
+
+    public const int ProtoCount = 3;
+    static Dictionary<string,T>[] NewDicts<T>()
+    {
+        var a = new Dictionary<string,T>[ProtoCount];
+        for (int i = 0; i < ProtoCount; i++) a[i] = new Dictionary<string,T>(256, StringComparer.OrdinalIgnoreCase);
+        return a;
+    }
 }
 
 public class AnalyzerCore
@@ -333,7 +351,7 @@ public class AnalyzerCore
     {
         var v = new IisViews();
         bool useFrom = !string.IsNullOrEmpty(dateFrom), useTo = !string.IsNullOrEmpty(dateTo);
-        int iDate = 0, iUser = 7, iIp = 8, iStatus = 11;
+        int iDate = 0, iUser = 7, iIp = 8, iStatus = 11, iStem = 4, iPort = 6, iUa = 9;
 
         using (var sr = new ProgressReader(path))
         {
@@ -354,6 +372,9 @@ public class AnalyzerCore
                                 case "cs-username": iUser   = i; break;
                                 case "c-ip":        iIp     = i; break;
                                 case "sc-status":   iStatus = i; break;
+                                case "cs-uri-stem": iStem   = i; break;
+                                case "s-port":      iPort   = i; break;
+                                case "cs(User-Agent)": iUa  = i; break;
                             }
                         }
                     }
@@ -392,9 +413,65 @@ public class AnalyzerCore
                     Bump(v.User, parts[iUser], 5, 0, 1);
                     if (bucket > 0) Bump(v.User, parts[iUser], 5, bucket, 1);
                 }
+
+                // ---- Protokollsichten (MAPI/HTTP, EAS, OWA)
+                int proto = parts.Length > iStem ? ProtoOf(parts[iStem]) : -1;
+                if (proto < 0) continue;
+                // Port 444 = Website "Exchange Back End": dieselbe Anfrage steht schon im
+                // Frontend-Protokoll (443) und wuerde sonst doppelt zaehlen.
+                if (parts.Length > iPort && parts[iPort] == "444") continue;
+                string user = parts.Length > iUser ? parts[iUser] : "-";
+                bool anon = user.Length == 0 || user == "-";
+                // Verfuegbarkeitstests von Exchange selbst: Konten HealthMailbox*, Agent AMProbe/...
+                if (!anon && user.IndexOf("HealthMailbox", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                if (parts.Length > iUa && parts[iUa].StartsWith("AMProbe", StringComparison.OrdinalIgnoreCase)) continue;
+
+                string day = parts.Length > iDate ? parts[iDate] : "";
+                if (day.Length > 10) day = day.Substring(0, 10);
+                if (day.Length == 0) continue;
+
+                if (anon) { Bump(v.ProtoDay[proto], day, 6, 1, 1); continue; }
+
+                Bump(v.ProtoDay[proto], day, 6, 0, 1);
+                if (bucket > 0) Bump(v.ProtoDay[proto], day, 6, bucket + 1, 1);
+                AddToSet(v.ProtoDayUsers[proto], day, user);
+
+                Bump(v.ProtoUser[proto], user, 5, 0, 1);
+                if (bucket > 0) Bump(v.ProtoUser[proto], user, 5, bucket, 1);
+                AddToSet(v.ProtoUserDays[proto], user, day);
             }
         }
         return v;
+    }
+
+    // 0 = MAPI/HTTP, 1 = EAS, 2 = OWA, -1 = sonst. Nur ganze Pfadsegmente: "/owa" und
+    // "/owa/...", nicht "/owaxyz".
+    public static int ProtoOf(string stem)
+    {
+        if (SegmentStart(stem, "/mapi")) return 0;
+        if (SegmentStart(stem, "/Microsoft-Server-ActiveSync")) return 1;
+        if (SegmentStart(stem, "/owa")) return 2;
+        return -1;
+    }
+    static bool SegmentStart(string s, string prefix)
+    {
+        if (!s.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+        return s.Length == prefix.Length || s[prefix.Length] == '/';
+    }
+    static void AddToSet(Dictionary<string,HashSet<string>> d, string key, string val)
+    {
+        HashSet<string> h;
+        if (!d.TryGetValue(key, out h)) { h = new HashSet<string>(StringComparer.OrdinalIgnoreCase); d[key] = h; }
+        h.Add(val);
+    }
+    static void MergeSets(Dictionary<string,HashSet<string>> dst, Dictionary<string,HashSet<string>> src)
+    {
+        foreach (var kv in src)
+        {
+            HashSet<string> h;
+            if (dst.TryGetValue(kv.Key, out h)) h.UnionWith(kv.Value);
+            else dst[kv.Key] = new HashSet<string>(kv.Value, StringComparer.OrdinalIgnoreCase);
+        }
     }
 
     public static Task<IisViews> ParseIisAsync(string[] paths, string dateFrom, string dateTo, int threads)
@@ -410,7 +487,15 @@ public class AnalyzerCore
                 Interlocked.Increment(ref Done);
             });
             var all = new IisViews();
-            foreach (var p in partials) { MergeInto(all.Ip, p.Ip); MergeInto(all.User, p.User); }
+            foreach (var p in partials)
+            {
+                MergeInto(all.Ip, p.Ip); MergeInto(all.User, p.User);
+                for (int k = 0; k < IisViews.ProtoCount; k++)
+                {
+                    MergeInto(all.ProtoDay[k],  p.ProtoDay[k]);  MergeSets(all.ProtoDayUsers[k], p.ProtoDayUsers[k]);
+                    MergeInto(all.ProtoUser[k], p.ProtoUser[k]); MergeSets(all.ProtoUserDays[k], p.ProtoUserDays[k]);
+                }
+            }
             return all;
         });
     }
@@ -657,6 +742,35 @@ function Invoke-IisLogQuery {
     $views = Get-CachedViews -Family 'Iis' -Files $Files -UI $UI -Extra "$DateFrom|$DateTo" `
         -Starter { param($f) [AnalyzerCore]::ParseIisAsync($f, $DateFrom, $DateTo, $cpuN) }
 
+    $q = Get-QueryDef -Mode $Mode
+    if ($null -ne $q.Proto) {
+        $p = $q.Proto
+        if ($q.View -eq 'Day') {
+            $out = foreach ($kv in $views.ProtoDay[$p].GetEnumerator()) {
+                $users = $views.ProtoDayUsers[$p][$kv.Key]
+                [PSCustomObject]@{
+                    Date  = $kv.Key
+                    Hits  = $kv.Value[0]
+                    Users = if ($users) { $users.Count } else { 0 }
+                    Anon  = $kv.Value[1]
+                    S2xx  = $kv.Value[2]; S3xx = $kv.Value[3]; S4xx = $kv.Value[4]; S5xx = $kv.Value[5]
+                }
+            }
+            return @($out | Sort-Object Date -Descending)
+        }
+        $out = foreach ($kv in $views.ProtoUser[$p].GetEnumerator()) {
+            $days = @($views.ProtoUserDays[$p][$kv.Key] | Sort-Object)
+            [PSCustomObject]@{
+                User     = Resolve-LogUser $kv.Key
+                Hits     = $kv.Value[0]
+                Days     = $days.Count
+                LastSeen = if ($days.Count) { $days[-1] } else { '' }
+                S2xx     = $kv.Value[1]; S3xx = $kv.Value[2]; S4xx = $kv.Value[3]; S5xx = $kv.Value[4]
+            }
+        }
+        return @($out | Sort-Object @{ Expression = { [long]$_.Hits }; Descending = $true }, User)
+    }
+
     $merged = if ($Mode -eq 'IisUser') { $views.User } else { $views.Ip }
     if ($null -eq $merged -or $merged.Count -eq 0) { return @() }
 
@@ -672,6 +786,46 @@ function Invoke-IisLogQuery {
         }
     }
     return @($out | Sort-Object @{ Expression = { [long]$_.Hits }; Descending = $true }, $keyName)
+}
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  ABFRAGEN  — einzige Liste: Reihenfolge = Eintraege im Auswahlfeld
+#  Family entscheidet ueber Parser, Verzeichnisvorgabe und Dateinamenfilter.
+# ══════════════════════════════════════════════════════════════════════════════
+$script:Queries = @(
+    @{ Name = 'SMTP-Receive Hits';      Mode = 'SmtpReceive'; Family = 'Smtp'  }
+    @{ Name = 'Server Statistics';      Mode = 'Server';      Family = 'Track' }
+    @{ Name = 'Mails per Day';          Mode = 'Day';         Family = 'Track' }
+    @{ Name = 'Top 20 Recipients';      Mode = 'Recipient';   Family = 'Track' }
+    @{ Name = 'Top 20 Senders';         Mode = 'Sender';      Family = 'Track' }
+    @{ Name = 'IIS Hits by IP';         Mode = 'IisIp';       Family = 'Iis'   }
+    @{ Name = 'IIS Hits by User';       Mode = 'IisUser';     Family = 'Iis'   }
+    @{ Name = 'MAPI/HTTP Hits per Day'; Mode = 'MapiDay';     Family = 'Iis'; Proto = 0; View = 'Day'  }
+    @{ Name = 'EAS Hits per Day';       Mode = 'EasDay';      Family = 'Iis'; Proto = 1; View = 'Day'  }
+    @{ Name = 'OWA Hits per Day';       Mode = 'OwaDay';      Family = 'Iis'; Proto = 2; View = 'Day'  }
+    @{ Name = 'MAPI/HTTP Hits by User'; Mode = 'MapiUser';    Family = 'Iis'; Proto = 0; View = 'User' }
+    @{ Name = 'EAS Hits by User';       Mode = 'EasUser';     Family = 'Iis'; Proto = 1; View = 'User' }
+    @{ Name = 'OWA Hits by User';       Mode = 'OwaUser';     Family = 'Iis'; Proto = 2; View = 'User' }
+)
+# Outlook Mobile ueber die Cloud (User-Agent OutlookServiceMrsAgent) steht im IIS-Protokoll mit
+# der SID statt mit dem Namen. Wo die SID aufloesbar ist, wird sie
+# als "Name (SID)" angezeigt, sonst bleibt sie stehen.
+$script:SidCache = @{}
+function Resolve-LogUser {
+    param([string]$User)
+    if ($User -notmatch '^S-1-5-[\d-]+$') { return $User }
+    if (-not $script:SidCache.ContainsKey($User)) {
+        $name = $null
+        try { $name = ([Security.Principal.SecurityIdentifier]$User).Translate([Security.Principal.NTAccount]).Value } catch { }
+        $script:SidCache[$User] = if ($name) { "$name ($User)" } else { $User }
+    }
+    return $script:SidCache[$User]
+}
+
+function Get-QueryDef {
+    param([string]$Mode, [int]$Index = -1)
+    if ($Index -ge 0) { return $script:Queries[$Index] }
+    return $script:Queries | Where-Object { $_.Mode -eq $Mode } | Select-Object -First 1
 }
 
 function Set-Progress {
@@ -691,7 +845,30 @@ function Set-GridColumns {
 
     $fntB = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
 
-    $cols = switch ($Mode) {
+    $q = Get-QueryDef -Mode $Mode
+    $view = if ($null -ne $q.Proto) { "Proto$($q.View)" } else { $Mode }
+
+    $cols = switch ($view) {
+        'ProtoDay' { @(
+            @{ N='Date';       H='Date';               W=16; R=$false }
+            @{ N='Hits';       H='Hits (auth.)';       W=14; R=$true  }
+            @{ N='Users';      H='Users';              W=11; R=$true  }
+            @{ N='Anon';       H='Anonymous';          W=13; R=$true  }
+            @{ N='S2xx';       H='2xx';                W=11; R=$true  }
+            @{ N='S3xx';       H='3xx';                W=11; R=$true  }
+            @{ N='S4xx';       H='4xx';                W=11; R=$true  }
+            @{ N='S5xx';       H='5xx';                W=11; R=$true  }
+        )}
+        'ProtoUser' { @(
+            @{ N='User';       H='User';               W=30; R=$false }
+            @{ N='Hits';       H='Hits';               W=12; R=$true  }
+            @{ N='Days';       H='Days';               W=9;  R=$true  }
+            @{ N='LastSeen';   H='Last Seen';          W=14; R=$false }
+            @{ N='S2xx';       H='2xx';                W=9;  R=$true  }
+            @{ N='S3xx';       H='3xx';                W=9;  R=$true  }
+            @{ N='S4xx';       H='4xx';                W=9;  R=$true  }
+            @{ N='S5xx';       H='5xx';                W=9;  R=$true  }
+        )}
         'SmtpReceive' { @(
             @{ N='IP';         H='IP Address';        W=18; R=$false }
             @{ N='Name';       H='Hostname (rDNS)';   W=48; R=$false }
@@ -845,10 +1022,10 @@ function Find-IisLogDirs {
 function Set-DefaultDirs {
     param($UI, [string]$Mode)
     $UI.DirList.Items.Clear()
-    $dirs = switch ($Mode) {
-        'SmtpReceive'         { Find-ExchangeSmtpReceiveDirs }
-        { $_ -in 'IisIp','IisUser' } { Find-IisLogDirs }
-        default               { Find-ExchangeMessageTrackingDirs }
+    $dirs = switch ((Get-QueryDef -Mode $Mode).Family) {
+        'Smtp'  { Find-ExchangeSmtpReceiveDirs }
+        'Iis'   { Find-IisLogDirs }
+        default { Find-ExchangeMessageTrackingDirs }
     }
     foreach ($d in $dirs) { [void]$UI.DirList.Items.Add($d) }
 }
@@ -925,7 +1102,8 @@ function New-MainForm {
     $cmbQuery.Location      = New-Object System.Drawing.Point(68, 6)
     $cmbQuery.Size          = New-Object System.Drawing.Size(220, 23)
     $cmbQuery.DropDownStyle = 'DropDownList'
-    [void]$cmbQuery.Items.AddRange(@('SMTP-Receive Hits','Server Statistics','Mails per Day','Top 20 Recipients','Top 20 Senders','IIS Hits by IP','IIS Hits by User'))
+    $cmbQuery.MaxDropDownItems = $script:Queries.Count
+    [void]$cmbQuery.Items.AddRange([string[]]@($script:Queries | ForEach-Object { $_.Name }))
     $cmbQuery.SelectedIndex = 0
 
     # Row 2 — options (y=32)
@@ -1179,12 +1357,7 @@ Set-DefaultDirs $ui 'SmtpReceive'
 
 # Query-type switch: auto-update directories, columns, and available options
 $onQueryChange = {
-    $mode = switch ($ui.QueryBox.SelectedIndex) {
-        0 { 'SmtpReceive' }; 1 { 'Server' }; 2 { 'Day' }
-        3 { 'Recipient' };   4 { 'Sender' }
-        5 { 'IisIp' };       6 { 'IisUser' }
-        default { 'SmtpReceive' }
-    }
+    $mode = (Get-QueryDef -Index ([Math]::Max(0, $ui.QueryBox.SelectedIndex))).Mode
 
     $isSmtp = $mode -eq 'SmtpReceive'
     $ui.ChkDns.Enabled  = $isSmtp
@@ -1246,12 +1419,8 @@ $ui.BtnStart.Add_Click({
         return
     }
 
-    $mode = switch ($ui.QueryBox.SelectedIndex) {
-        0 { 'SmtpReceive' }; 1 { 'Server' }; 2 { 'Day' }
-        3 { 'Recipient' };   4 { 'Sender' }
-        5 { 'IisIp' };       6 { 'IisUser' }
-        default { 'SmtpReceive' }
-    }
+    $qdef = Get-QueryDef -Index ([Math]::Max(0, $ui.QueryBox.SelectedIndex))
+    $mode = $qdef.Mode
 
     $ui.BtnStart.Enabled  = $false
     $ui.BtnExport.Enabled = $false
@@ -1283,7 +1452,7 @@ $ui.BtnStart.Add_Click({
     #             to the per-line date filter. (Never apply the 8-digit rule to IIS: an hourly name like
     #             u_ex26090900 would be misread as year 2609.)
     if ($dateFrom.Length -gt 0 -or $dateTo.Length -gt 0) {
-        $isIis = $mode -in 'IisIp','IisUser'
+        $isIis = $qdef.Family -eq 'Iis'
         $files = @($files | Where-Object {
             $stem  = [System.IO.Path]::GetFileNameWithoutExtension($_)
             $fdIso = $null
@@ -1315,7 +1484,7 @@ $ui.BtnStart.Add_Click({
         $connFilter = if ($ui.ChkConn.Checked) { $ui.TxtConn.Text.Trim() } else { '' }
         $result = @(Invoke-SmtpReceiveHits -Files $files -UI $ui `
             -ConnectorFilter $connFilter -DateFrom $dateFrom -DateTo $dateTo -ResolveDns $ui.ChkDns.Checked)
-    } elseif ($mode -in 'IisIp','IisUser') {
+    } elseif ($qdef.Family -eq 'Iis') {
         $result = @(Invoke-IisLogQuery -Files $files -UI $ui -Mode $mode -DateFrom $dateFrom -DateTo $dateTo)
     } else {
         $result = @(Invoke-MessageTrackingQuery -Files $files -UI $ui -Mode $mode -DateFrom $dateFrom -DateTo $dateTo)

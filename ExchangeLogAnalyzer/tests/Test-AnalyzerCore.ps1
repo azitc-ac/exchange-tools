@@ -182,6 +182,74 @@ $bernd = $iisUser | Where-Object { $_.User -eq 'EXAMPLE\bernd' }
 Test-Wert 'IIS EXAMPLE\bernd: Treffer'                 2 $bernd.Hits
 Test-Wert 'IIS EXAMPLE\bernd: 4xx / 5xx'               '1/1' "$($bernd.S4xx)/$($bernd.S5xx)"
 
+# ══ IIS je Protokoll ═════════════════════════════════════════════════════════════
+''
+'--- IIS je Protokoll (MAPI/HTTP, EAS, OWA) ---'
+$protoFile = Join-Path $dir 'u_ex260902.log'
+$protoLines = @(
+    '#Fields: date time s-ip cs-method cs-uri-stem cs-uri-query s-port cs-username c-ip cs(User-Agent) cs(Referer) sc-status sc-substatus sc-win32-status time-taken'
+    # MAPI: anna 2x am 01., 1x am 02.; bernd 1x am 02. mit 401 -> zaehlt als Treffer mit Konto
+    '2026-09-01 08:00:00 192.0.2.5 POST /mapi/emsmdb/ - 443 EXAMPLE\anna 198.51.100.10 Microsoft+Office/16.0 - 200 0 0 5'
+    '2026-09-01 08:00:01 192.0.2.5 POST /mapi/nspi/ - 443 EXAMPLE\anna 198.51.100.10 Microsoft+Office/16.0 - 200 0 0 5'
+    '2026-09-02 08:00:00 192.0.2.5 POST /mapi/emsmdb/ - 443 example\ANNA 198.51.100.10 Microsoft+Office/16.0 - 200 0 0 5'
+    '2026-09-02 08:00:01 192.0.2.5 POST /mapi/emsmdb/ - 443 EXAMPLE\bernd 198.51.100.11 Microsoft+Office/16.0 - 401 1 0 5'
+    # anonym (Challenge) -> nur Spalte Anonymous
+    '2026-09-02 08:00:02 192.0.2.5 POST /mapi/emsmdb/ - 443 - 198.51.100.11 Microsoft+Office/16.0 - 401 2 0 5'
+    # Backend (444) -> gleiche Anfrage nochmals, darf NICHT zaehlen
+    '2026-09-01 08:00:00 192.0.2.5 POST /mapi/emsmdb/ - 444 EXAMPLE\anna 192.0.2.5 Microsoft+Office/16.0 - 200 0 0 5'
+    # Monitoring -> darf NICHT zaehlen
+    '2026-09-01 08:00:03 192.0.2.5 POST /mapi/emsmdb/ - 443 EXAMPLE\HealthMailbox0a1b2c 192.0.2.5 MapiHttpClient - 200 0 0 5'
+    '2026-09-01 08:00:04 192.0.2.5 GET /owa/ - 443 EXAMPLE\anna 192.0.2.5 AMProbe/Local/ClientAccess - 200 0 0 5'
+    # EAS: carla 1x
+    '2026-09-01 09:00:00 192.0.2.5 POST /Microsoft-Server-ActiveSync/default.eas - 443 carla@example.com 198.51.100.12 Outlook-iOS-Android/1.0 - 200 0 0 5'
+    # OWA: anna 1x mit 302; /owaxyz gehoert nicht dazu
+    '2026-09-01 10:00:00 192.0.2.5 GET /owa/ - 443 EXAMPLE\anna 198.51.100.10 Mozilla/5.0 - 302 0 0 5'
+    '2026-09-01 10:00:01 192.0.2.5 GET /owaxyz - 443 EXAMPLE\anna 198.51.100.10 Mozilla/5.0 - 200 0 0 5'
+)
+[IO.File]::WriteAllLines($protoFile, $protoLines, (New-Object Text.UTF8Encoding $false))
+
+$mDay = @(Invoke-IisLogQuery -Files @($protoFile) -UI $ui -Mode 'MapiDay' -DateFrom '' -DateTo '')
+$m1 = $mDay | Where-Object { $_.Date -eq '2026-09-01' }
+$m2 = $mDay | Where-Object { $_.Date -eq '2026-09-02' }
+Test-Wert 'MAPI je Tag: zwei Tage'                     2 $mDay.Count
+Test-Wert 'MAPI 01.: Treffer (ohne 444, ohne Health)'  2 $m1.Hits
+Test-Wert 'MAPI 01.: Konten'                           1 $m1.Users
+Test-Wert 'MAPI 02.: Treffer / Konten / anonym'        '2/2/1' "$($m2.Hits)/$($m2.Users)/$($m2.Anon)"
+Test-Wert 'MAPI 02.: 2xx / 4xx'                        '1/1' "$($m2.S2xx)/$($m2.S4xx)"
+
+$mUser = @(Invoke-IisLogQuery -Files @($protoFile) -UI $ui -Mode 'MapiUser' -DateFrom '' -DateTo '')
+Test-Wert 'MAPI je Konto: aus dem Zwischenspeicher'    $true $script:LastFromCache
+$anna = $mUser | Where-Object { $_.User -eq 'EXAMPLE\anna' }
+Test-Wert 'MAPI je Konto: zwei Konten (Gross/Klein egal)' 2 $mUser.Count
+Test-Wert 'MAPI anna: Treffer / Tage / zuletzt'        '3/2/2026-09-02' "$($anna.Hits)/$($anna.Days)/$($anna.LastSeen)"
+
+$eUser = @(Invoke-IisLogQuery -Files @($protoFile) -UI $ui -Mode 'EasUser' -DateFrom '' -DateTo '')
+Test-Wert 'EAS je Konto: nur carla'                    'carla@example.com:1' "$($eUser[0].User):$($eUser[0].Hits)"
+$eDay = @(Invoke-IisLogQuery -Files @($protoFile) -UI $ui -Mode 'EasDay' -DateFrom '' -DateTo '')
+Test-Wert 'EAS je Tag: ein Tag, ein Treffer'           '1:1' "$($eDay.Count):$($eDay[0].Hits)"
+
+$oUser = @(Invoke-IisLogQuery -Files @($protoFile) -UI $ui -Mode 'OwaUser' -DateFrom '' -DateTo '')
+Test-Wert 'OWA anna: 1 Treffer (ohne AMProbe, ohne /owaxyz)' 1 $oUser[0].Hits
+Test-Wert 'OWA anna: 3xx'                              1 $oUser[0].S3xx
+
+$mDayF = @(Invoke-IisLogQuery -Files @($protoFile) -UI $ui -Mode 'MapiDay' -DateFrom '2026-09-02' -DateTo '2026-09-02')
+Test-Wert 'MAPI je Tag mit Zeitraum: nur der 02.'      '2026-09-02' "$($mDayF.Date)"
+
+# Abfrageliste: jede Abfrage hat Spalten, und jede Spalte kommt im Ergebnis vor
+foreach ($q in $script:Queries | Where-Object { $null -ne $_.Proto }) {
+    Set-GridColumns $ui.Grid $q.Mode
+    $cols = @($ui.Grid.Columns | ForEach-Object { $_.Name })
+    $res  = @(Invoke-IisLogQuery -Files @($protoFile) -UI $ui -Mode $q.Mode -DateFrom '' -DateTo '')
+    $fehlt = @($cols | Where-Object { $res.Count -and -not ($res[0].PSObject.Properties.Name -contains $_) })
+    Test-Wert "Spalten passen: $($q.Name)" '0 fehlen' "$($fehlt.Count) fehlen"
+}
+Test-Wert 'Auswahlfeld = Abfrageliste' $script:Queries.Count $ui.QueryBox.Items.Count
+
+# SID statt Name (Outlook Mobile ueber die Cloud): bekannte SID wird uebersetzt, Namen bleiben
+Test-Wert 'SID wird zu Name (SID)'      'NT AUTHORITY\SYSTEM (S-1-5-18)' (Resolve-LogUser 'S-1-5-18')
+Test-Wert 'unbekannte SID bleibt stehen' 'S-1-5-21-1-2-3-99999' (Resolve-LogUser 'S-1-5-21-1-2-3-99999')
+Test-Wert 'Name bleibt Name'            'EXAMPLE\anna' (Resolve-LogUser 'EXAMPLE\anna')
+
 # ── Aufraeumen ──────────────────────────────────────────────────────────────────
 Remove-Item $dir -Recurse -Force
 Remove-Item $tmp -Force
