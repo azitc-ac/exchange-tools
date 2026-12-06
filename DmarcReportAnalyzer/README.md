@@ -25,6 +25,7 @@ Exchange-Online-Adressbereiche von Microsoft (abschaltbar mit `-NoMicrosoftRange
 | `-UseDeviceCode` | Anmeldung per Gerätecode statt im Browser |
 | `-AccessToken`, `-Tenant` | vorhandenes Graph-Token bzw. Tenant für die Anmeldung |
 | `-NoReverseDns` | keine PTR-Abfragen – schneller, aber ohne Zuordnung zu Diensten |
+| `-NoRuaCheck` | rua-Ziele nicht prüfen. Standard: DMARC-Eintrag per DNS lesen und bei Zielen auf fremden Domains die Freigabe `<domain>._report._dmarc.<ziel>` prüfen (RFC 9990); fehlt sie, kommen keine Berichte an |
 | `-NoMicrosoftRanges` | die Adressbereiche von Exchange Online nicht laden; Microsoft 365 wird dann nur am Rückwärtsnamen erkannt |
 | `-MessageTrace` | zu jeder auffälligen Quelle die passenden Mails aus dem Message Trace suchen, siehe unten; braucht `ExchangeOnlineManagement` |
 
@@ -90,7 +91,10 @@ nutzt eine bestehende Verbindung (`Connect-ExchangeOnline`), sonst meldet es sic
 ist ein Recht zum Lesen des Message Trace. Je Lauf fragt es höchstens 40 Tage ab. Die Kandidaten
 stehen im HTML unter „Einzelheiten“ und zusätzlich in `<Bericht>.trace.csv`.
 
-**Policy-Empfehlung.** Der nächste Schritt (`none` → `quarantine` → `reject`) wird erst
+**Policy-Empfehlung.** Stufen nach RFC 9989: `p=none` → `p=quarantine; t=y` → `p=quarantine` →
+`p=reject; t=y` → `p=reject`. `t=y` ist ein Testmodus ohne Durchsetzung (Empfänger wenden eine Stufe
+milder an); einen prozentualen Teilrollout gibt es nicht mehr, `pct` ist historisch und wird ignoriert.
+Der nächste Schritt wird erst
 empfohlen, wenn über mindestens 14 Tage 98 % bzw. 99 % bestehen **und** keine Mail mehr allein an
 SPF hängt. Unter einer strengeren Policy würde eine solche Mail nach jeder Weiterleitung
 abgewiesen.

@@ -48,6 +48,10 @@
 .PARAMETER NoReverseDns
     Keine PTR-Abfragen - schneller, aber ohne Zuordnung zu Diensten über den Hostnamen.
 
+.PARAMETER NoRuaCheck
+    Die rua-Ziele nicht prüfen. Standard ist, je Domain den DMARC-Eintrag per DNS zu lesen und bei
+    rua-Zielen auf fremden Domains die Freigabe <domain>._report._dmarc.<ziel> zu prüfen (RFC 9990).
+
 .PARAMETER NoMicrosoftRanges
     Die Adressbereiche von Exchange Online nicht laden. Standard ist, die öffentliche Liste von
     Microsoft (endpoints.office.com) einmal abzurufen und Quellen darin als "Microsoft 365" zu
@@ -82,12 +86,13 @@ param(
     [Parameter(ParameterSetName = 'Group')][Parameter(ParameterSetName = 'Mailbox')][string]$Tenant = 'organizations',
     [Parameter(ParameterSetName = 'Group')][Parameter(ParameterSetName = 'Mailbox')][switch]$UseDeviceCode,
     [switch]$NoReverseDns,
+    [switch]$NoRuaCheck,
     [switch]$NoMicrosoftRanges,
     [switch]$MessageTrace
 )
 
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.2.4'
+$script:Version = '1.3.0'
 
 #region ------------------------------------------------------------ Fortschritt
 
@@ -159,7 +164,7 @@ function ConvertFrom-DmarcXml {
     $doc = New-Object System.Xml.XmlDocument
     try { $doc.Load($reader) } finally { $reader.Dispose() }
 
-    # Namespace (DMARC 2.0 / RFC 9990-Entwurf) ignorieren: über local-name() lesen.
+    # Namespace (RFC 7489 ohne, RFC 9990: urn:ietf:params:xml:ns:dmarc-2.0) ignorieren: über local-name() lesen.
     $fb = $doc.SelectSingleNode("/*[local-name()='feedback']")
     if (-not $fb) { throw 'Kein DMARC-Report (Wurzelelement <feedback> fehlt).' }
     function V($node, [string]$path) {
@@ -186,7 +191,9 @@ function ConvertFrom-DmarcXml {
         Aspf      = V $fb 'policy_published/aspf'
         Policy    = V $fb 'policy_published/p'
         SubPolicy = V $fb 'policy_published/sp'
-        Pct       = V $fb 'policy_published/pct'
+        Pct       = V $fb 'policy_published/pct'       # nur RFC 7489; nach RFC 9989 historisch
+        Np        = V $fb 'policy_published/np'        # RFC 9990: Policy für nicht existierende Subdomains
+        Testing   = V $fb 'policy_published/testing'   # RFC 9990: t=y (Testmodus)
         Records   = @()
     }
 
@@ -244,7 +251,7 @@ function Get-DmarcRows {
         foreach ($rec in $r.Records) {
             [pscustomobject]@{
                 Reporter = $r.Reporter; ReportId = $r.ReportId; Begin = $begin; End = $r.End
-                Domain = $r.Domain; Policy = $r.Policy; Pct = $r.Pct
+                Domain = $r.Domain; Policy = $r.Policy; Pct = $r.Pct; Np = $r.Np; Testing = $r.Testing
                 SourceIp = $rec.SourceIp; Count = $rec.Count; Disposition = $rec.Disposition
                 DkimAligned = $rec.DkimAligned; SpfAligned = $rec.SpfAligned; DmarcPass = $rec.DmarcPass
                 HeaderFrom = $rec.HeaderFrom; EnvelopeFrom = $rec.EnvelopeFrom
@@ -452,6 +459,8 @@ function Get-DmarcDomainSummary {
             PassPct  = $(if ($total) { [math]::Round(100.0 * $pass / $total, 1) } else { 0 })
             Policy   = $latest.Policy
             Pct      = $latest.Pct
+            Np       = $latest.Np
+            Testing  = $latest.Testing
             Quarantined = (($g | Where-Object Disposition -eq 'quarantine' | Measure-Object Count -Sum).Sum) + 0
             Rejected    = (($g | Where-Object Disposition -eq 'reject' | Measure-Object Count -Sum).Sum) + 0
             Reports  = @($g | Select-Object Reporter, ReportId -Unique).Count
@@ -505,24 +514,65 @@ function Get-DmarcRecommendation {
             }
         }
         $vorher = if ($spfOnly) { "Vor dem nächsten Schritt erst die Mittel-Punkte klären: $spfOnly Mails bestanden nur über SPF (zuletzt am $(([datetime](@($spfDays | Sort-Object)[-1])).ToString('dd.MM.yyyy'))). Unter einer strengeren Policy würden solche Mails nach einer Weiterleitung abgewiesen." }
+        # Stufen nach RFC 9989 (kein prozentualer Teilrollout mehr):
+        # p=none -> p=quarantine; t=y -> p=quarantine -> p=reject; t=y -> p=reject.
+        # t=y heißt: keine Durchsetzung, Empfänger wenden eine Stufe milder an.
+        $test = ($d.Testing -eq 'y')
+        $policyText = "p=$($d.Policy)$(if ($test) { '; t=y' })"
+        $stufe = { param($schritt)
+            $kopf = "Policy ist $policyText, $($d.PassPct) % bestehen DMARC über $([int]$tage) Tage."
+            $text = if ($spfOnly) { "$kopf $vorher Danach: $schritt" } else { "$kopf Nächster Schritt: $schritt" }
+            [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Text = $text; Anchor = '' } }
         switch ($d.Policy) {
             'none' {
-                if ($d.PassPct -ge 98 -and $tage -ge 14) {
-                    if ($spfOnly) { [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Text = "Policy ist p=none, $($d.PassPct) % bestehen DMARC über $([int]$tage) Tage. $vorher Danach: p=quarantine, zunächst mit pct=25."; Anchor = '' } }
-                    else { [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Text = "Policy ist p=none, $($d.PassPct) % bestehen DMARC über $([int]$tage) Tage. Nächster Schritt: p=quarantine, zunächst mit pct=25."; Anchor = '' } }
-                } else {
+                if ($d.PassPct -ge 98 -and $tage -ge 14) { & $stufe 'p=quarantine; t=y (Testmodus, noch keine Durchsetzung).' }
+                else {
                     [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Text = "Policy ist p=none (nur beobachten). Für eine strengere Stufe sollten über mindestens 14 Tage mehr als 98 % bestehen - aktuell $($d.PassPct) % über $([int]$tage) Tage."; Anchor = '' }
                 }
             }
             'quarantine' {
-                if ($d.PassPct -ge 99 -and $tage -ge 14) {
-                    if ($spfOnly) { [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Text = "Policy ist p=quarantine bei $($d.PassPct) % Pass über $([int]$tage) Tage. $vorher Danach: p=reject."; Anchor = '' } }
-                    else { [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Text = "Policy ist p=quarantine bei $($d.PassPct) % Pass über $([int]$tage) Tage. Nächster Schritt: p=reject."; Anchor = '' } }
-                }
+                if ($test) { if ($d.PassPct -ge 98 -and $tage -ge 14) { & $stufe 't=y entfernen, dann gilt p=quarantine.' } }
+                elseif ($d.PassPct -ge 99 -and $tage -ge 14) { & $stufe 'p=reject; t=y (Testmodus, wirkt wie quarantine).' }
+            }
+            'reject' {
+                if ($test -and $d.PassPct -ge 99 -and $tage -ge 14) { & $stufe 't=y entfernen, dann gilt p=reject.' }
             }
         }
-        if ($d.Pct -and $d.Pct -ne '100' -and $d.Policy -ne 'none') {
-            [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Text = "pct=$($d.Pct): die Policy gilt nur für einen Teil der Mails. Auf 100 erhöhen, sobald keine Fehlquellen mehr auftauchen."; Anchor = '' }
+        if ($d.Pct -and $d.Pct -ne '100') {
+            [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Text = "pct=$($d.Pct) ist nach RFC 9989 historisch und wird ignoriert. Für eine Testphase t=y verwenden, pct aus dem Eintrag entfernen. Empfänger, die noch nach RFC 7489 arbeiten, werten pct gegebenenfalls weiter aus."; Anchor = '' }
+        }
+    }
+}
+
+function Get-DmarcRuaFinding {
+    <#
+        Liest _dmarc.<Domain> per DNS und prüft jedes rua-Ziel auf einer fremden Domain nach RFC 9990
+        Abschnitt 4: Ohne TXT-Eintrag <Domain>._report._dmarc.<Zielhost>, der mit v=DMARC1 beginnt,
+        verwirft der Empfänger das Ziel. Ein Wildcard-Eintrag beim Ziel beantwortet die Abfrage mit.
+        "Fremd" ist hier vereinfacht: weder gleiche Domain noch Sub-/Oberdomain (statt Tree Walk).
+        -Resolver nur für Tests: Skriptblock mit param($name), gibt die TXT-Zeichenketten zurück.
+    #>
+    param([string[]]$Domains, [scriptblock]$Resolver)
+    if (-not $Resolver) {
+        $Resolver = { param($name)
+            try { @(Resolve-DnsName -Name $name -Type TXT -DnsOnly -QuickTimeout -ErrorAction Stop | Where-Object Type -eq 'TXT' | ForEach-Object { $_.Strings -join '' }) }
+            catch { @() } }
+    }
+    foreach ($dom in $Domains) {
+        $rec = @(& $Resolver "_dmarc.$dom" | Where-Object { $_ -match '^\s*v\s*=\s*DMARC1\s*(;|$)' }) | Select-Object -First 1
+        if (-not $rec) { continue }
+        $rua = ($rec -split ';' | Where-Object { $_ -match '^\s*rua\s*=' } | Select-Object -First 1)
+        if (-not $rua) { continue }
+        foreach ($uri in (($rua -replace '^\s*rua\s*=', '') -split ',')) {
+            if ($uri.Trim() -notmatch '^mailto:[^@]+@([^!\s]+)') { continue }
+            $ziel = $Matches[1].TrimEnd('.').ToLower()
+            if (Test-DomainRelated $dom $ziel) { continue }
+            $name = "$dom._report._dmarc.$ziel"
+            $ok = @(& $Resolver $name | Where-Object { $_ -match '^\s*v\s*=\s*DMARC1\s*(;|$)' }).Count -gt 0
+            if (-not $ok) {
+                [pscustomobject]@{ Domain = $dom; Stufe = 'Hoch'; Anchor = ''
+                    Text = "Berichte an $ziel werden verworfen: Der Eintrag $name (TXT ""v=DMARC1"") fehlt (RFC 9990, Abschnitt 4). Das Ziel muss ihn setzen; geht das nicht (etwa unter onmicrosoft.com), ein rua-Postfach auf der eigenen Domain verwenden." }
+            }
         }
     }
 }
@@ -717,7 +767,7 @@ td.dkim{overflow-wrap:anywhere;min-width:8em}td.auff{min-width:7em}
         # Menge und Policy getrennt, sonst liest sich "40 Mails · p=quarantine" wie "40 Mails in Quarantäne".
         $hart = [int]$d.Quarantined + [int]$d.Rejected
         $hartCls = if ($hart -gt 0) { 'bad' } else { 'mut' }
-        [void]$sb.Append("<div class='card'><span class='mut'>$(& $e $d.Domain)</span><b class='$cls'>$($d.PassPct) % Pass</b>$($d.Count) Mails ausgewertet<br><span class='$hartCls'>davon $hart in Quarantäne/abgewiesen</span><br>Policy: p=$(& $e $d.Policy)$(if ($d.Pct -and $d.Pct -ne '100') { ", pct=$(& $e $d.Pct)" })<br><span class='mut'>$(& $fmtDate $d.From) – $(& $fmtDate $d.To) · $($d.Reports) Reports · $($d.Sources) Quellen</span><br><span class='mut'>Berichtet von: $(& $e $d.Reporters)</span></div>")
+        [void]$sb.Append("<div class='card'><span class='mut'>$(& $e $d.Domain)</span><b class='$cls'>$($d.PassPct) % Pass</b>$($d.Count) Mails ausgewertet<br><span class='$hartCls'>davon $hart in Quarantäne/abgewiesen</span><br>Policy: p=$(& $e $d.Policy)$(if ($d.Testing -eq 'y') { "; t=y (Test)" })$(if ($d.Np) { "; np=$(& $e $d.Np)" })$(if ($d.Pct -and $d.Pct -ne '100') { ", pct=$(& $e $d.Pct) (historisch)" })<br><span class='mut'>$(& $fmtDate $d.From) – $(& $fmtDate $d.To) · $($d.Reports) Reports · $($d.Sources) Quellen</span><br><span class='mut'>Berichtet von: $(& $e $d.Reporters)</span></div>")
     }
     [void]$sb.Append('</div>')
 
@@ -1139,6 +1189,10 @@ if (-not $NoMicrosoftRanges) {
 $domains = @(Get-DmarcDomainSummary -Rows $rows)
 $sources = @(Get-DmarcSources -Rows $rows)
 $recs    = @(Get-DmarcRecommendation -Domains $domains -Sources $sources)
+if (-not $NoRuaCheck) {
+    Write-Host 'rua-Ziele prüfen ... (abschalten mit -NoRuaCheck)' -ForegroundColor Gray
+    $recs = @(Get-DmarcRuaFinding -Domains @($domains.Domain)) + $recs
+}
 $trace   = @{}
 if ($MessageTrace) {
     if (Connect-MessageTrace) {

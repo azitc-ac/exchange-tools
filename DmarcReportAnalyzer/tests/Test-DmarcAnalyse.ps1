@@ -11,7 +11,7 @@ Add-Type -AssemblyName System.IO.Compression
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($skript, [ref]$null, [ref]$null)
 foreach ($fn in 'ConvertFrom-DmarcAttachment', 'ConvertFrom-DmarcXml', 'Get-DmarcRows', 'Get-SenderService',
                 'Test-DomainRelated', 'Get-DmarcRowFinding', 'Get-FindingLabel', 'Format-DayList',
-                'Get-DmarcSources', 'Get-DmarcDomainSummary', 'Get-DmarcRecommendation', 'New-DmarcHtmlReport',
+                'Get-DmarcSources', 'Get-DmarcDomainSummary', 'Get-DmarcRecommendation', 'Get-DmarcRuaFinding', 'New-DmarcHtmlReport',
                 'Get-GraphPages', 'Get-GraphAccessToken', 'ConvertTo-Base64Url', 'New-PkceVerifier',
                 'Get-PkceChallenge', 'ConvertFrom-AuthRedirect', 'Get-GraphTokenBrowser',
                 'Test-IpInCidr', 'Test-Microsoft365Ip', 'Get-ReporterTargets', 'Select-TraceCandidates',
@@ -179,7 +179,40 @@ T 'SPF-only hält reject zurück'  ($p -match 'Nächster Schritt') $false
 T '... und sagt warum, mit Datum' ($p -match 'Vor dem nächsten Schritt.*17\.11\.2026') $true
 $r = Empf (D 99.5 'none' 20) (S 50 50 10 '' '' @{ DkimGebrochen = 40 })
 T 'gilt auch vor quarantine'     ((($r | Where-Object { $_.Text -match 'Policy ist' }).Text) -match 'Nächster Schritt') $false
-T 'pct=50 -> Hinweis'           (@((Empf (D 99.5 'quarantine' 20 '50') $null) | Where-Object { $_.Text -match 'pct=50' }).Count) 1
+T 'pct=50 -> historisch'        (@((Empf (D 99.5 'quarantine' 20 '50') $null) | Where-Object { $_.Text -match 'pct=50 ist nach RFC 9989 historisch' }).Count) 1
+T 'pct=25 auch bei none'         (@((Empf (D 99 'none' 20 '25') $null) | Where-Object { $_.Text -match 'pct=25' }).Count) 1
+T 'kein Teilrollout mehr empfohlen' (@((Empf (D 99 'none' 20) $null) | Where-Object { $_.Text -match 'pct=' }).Count) 0
+function DT($pctPass, $policy, $tage) { $x = D $pctPass $policy $tage; $x | Add-Member Testing 'y'; $x }
+T 'none -> quarantine; t=y'      ((Empf (D 99 'none' 20) $null).Text -match 'Nächster Schritt: p=quarantine; t=y') $true
+T 'quarantine; t=y -> t entfernen' ((Empf (DT 98.5 'quarantine' 20) $null).Text -match 'Nächster Schritt: t=y entfernen, dann gilt p=quarantine') $true
+T 'quarantine -> reject; t=y'    ((Empf (D 99.5 'quarantine' 20) $null).Text -match 'Nächster Schritt: p=reject; t=y') $true
+T 'reject; t=y -> t entfernen'   ((Empf (DT 99.5 'reject' 20) $null).Text -match 'Nächster Schritt: t=y entfernen, dann gilt p=reject') $true
+T 'reject ohne t: still'         (Empf (D 99.5 'reject' 20) $null).Count 0
+
+Write-Output "`n######## rua-Ziele (RFC 9990) ########"
+$dns = @{
+    '_dmarc.contoso.com' = @('v=DMARC1; p=none; rua=mailto:dmarc@contoso.com,mailto:r@contoso.onmicrosoft.com,mailto:x@reports.example.net!10m')
+    'contoso.com._report._dmarc.reports.example.net' = @('v=DMARC1;')
+    '_dmarc.fabrikam.com' = @('v=spf1 -all', 'v=DMARC1; p=reject; rua=mailto:d@mail.fabrikam.com')
+}
+$res = { param($n) $dns[$n] }
+$rf = @(Get-DmarcRuaFinding -Domains 'contoso.com', 'fabrikam.com', 'ohne.example' -Resolver $res)
+T 'rua: nur das fehlende Ziel'   $rf.Count 1
+T 'rua: Befund nennt Ziel und Eintrag' ($rf[0].Text -match '^Berichte an contoso\.onmicrosoft\.com werden verworfen.*contoso\.com\._report\._dmarc\.contoso\.onmicrosoft\.com') $true
+T 'rua: Stufe Hoch'              $rf[0].Stufe 'Hoch'
+$dns['contoso.com._report._dmarc.contoso.onmicrosoft.com'] = @('v=DMARC1')
+T 'rua: mit Freigabe still'      @(Get-DmarcRuaFinding -Domains 'contoso.com' -Resolver $res).Count 0
+$dns['contoso.com._report._dmarc.contoso.onmicrosoft.com'] = @('irgendwas')
+T 'rua: Freigabe ohne v=DMARC1 zählt nicht' @(Get-DmarcRuaFinding -Domains 'contoso.com' -Resolver $res).Count 1
+
+Write-Output "`n######## Felder RFC 9990 ########"
+$x9990 = (Rep 'Example Mail' 'r-9990' '2026-11-01' '2026-11-02' @((Rec '192.0.2.1' 1 'pass' 'pass')) 'quarantine' '' ' xmlns="urn:ietf:params:xml:ns:dmarc-2.0"') -replace '<pct></pct>', '<np>reject</np><testing>y</testing><discovery_method>treewalk</discovery_method>'
+$r9 = @(Get-DmarcRows -Reports @(ConvertFrom-DmarcXml -Xml $x9990))
+$d9 = @(Get-DmarcDomainSummary -Rows $r9)
+T '9990: testing gelesen'        $d9[0].Testing 'y'
+T '9990: np gelesen'             $d9[0].Np 'reject'
+$h9 = New-DmarcHtmlReport -Domains $d9 -Sources @(Get-DmarcSources -Rows $r9) -Recommendations @() -Rows $r9 -Title 'T' -Origin 'T'
+T '9990: Karte zeigt t=y und np' ($h9 -match 'p=quarantine; t=y \(Test\); np=reject') $true
 
 Write-Output "`n######## HTML ########"
 # Im XML maskiert, damit beim Leser wirklich der TEXT "<script>..." ankommt (roh wäre es ein Element).
@@ -462,7 +495,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $tmp 'alt.xml'), $alt)
     [IO.File]::WriteAllBytes((Join-Path $tmp 'kaputt.zip'), [byte[]](0x50, 0x4B, 0x03, 0x04, 0x00))
     $out = Join-Path $tmp 'neu\unter\bericht.html'   # Zielordner gibt es noch nicht
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $skript -Path $tmp -Days 30 -OutputPath $out -NoReverseDns -NoMicrosoftRanges *> $null
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $skript -Path $tmp -Days 30 -OutputPath $out -NoReverseDns -NoMicrosoftRanges -NoRuaCheck *> $null
     T 'Exitcode 0'                 $LASTEXITCODE 0
     T 'HTML geschrieben'           (Test-Path $out) $true
     $csv = @(Import-Csv ([IO.Path]::ChangeExtension($out, '.csv')) -Delimiter ';')
@@ -472,7 +505,7 @@ try {
     T 'kaputte Datei bricht nichts ab' ((Get-Content $out -Raw) -match 'Pass') $true
 
     $leer = Join-Path $tmp 'leer'; New-Item -ItemType Directory $leer | Out-Null
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $skript -Path $leer -OutputPath (Join-Path $tmp 'x.html') -NoReverseDns -NoMicrosoftRanges *> $null
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $skript -Path $leer -OutputPath (Join-Path $tmp 'x.html') -NoReverseDns -NoMicrosoftRanges -NoRuaCheck *> $null
     T 'keine Daten -> Exitcode 2'  $LASTEXITCODE 2
 }
 finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
