@@ -13,14 +13,15 @@
 #>
 
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.0.3'
+$script:Version = '1.0.4'
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName Microsoft.VisualBasic
 
 [System.Windows.Forms.Application]::EnableVisualStyles()
-[System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false)
+# Zweiter Start in derselben PowerShell-Sitzung: Fenster gab es schon, der Aufruf wirft dann.
+try { [System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false) } catch { }
 
 # TLS 1.2 only. "Ignore certificate errors" is the one lax switch: only with it
 # do the test runspaces also allow TLS 1.1/1.0 for very old Exchange servers.

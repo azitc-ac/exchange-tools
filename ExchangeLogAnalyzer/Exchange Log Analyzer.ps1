@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.1.1'
+$script:Version = '1.1.2'
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, System.Data
 [System.Windows.Forms.Application]::EnableVisualStyles()
@@ -20,8 +20,9 @@ try { [System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($fal
 #    IIS              -> by IP, by user
 #  Switching between those queries afterwards costs nothing (see the cache below).
 #
-#  Progress: Done/Total are updated per file; the UI polls them while the parse
-#  task runs, so the window stays responsive.
+#  Progress: each run has its own ParseRun (counters + cancellation); the UI polls it while
+#  the parse task runs, so the window stays responsive. Closing the window or starting a new
+#  run cancels the previous one.
 # ══════════════════════════════════════════════════════════════════════════════
 Add-Type -TypeDefinition @'
 using System;
@@ -61,21 +62,32 @@ public class IisViews {
     }
 }
 
-public class AnalyzerCore
+// Fortschritt und Abbruch EINES Laufs. Jeder Lauf hat sein eigenes Objekt: Ein Task aus einem
+// frueheren Lauf (abgebrochen, Fenster geschlossen) zaehlt nur in sein eigenes und kann die
+// Anzeige des neuen Laufs nicht verfaelschen. Cancel() beendet ihn beim naechsten Zeilenblock.
+public sealed class ParseRun
 {
-    public static int Done;         // fertige Dateien - fuer die Textzeile
-    public static int Total;
-    public static long DoneBytes;   // gelesene Bytes  - fuer den Balken
-    public static long TotalBytes;
-    const int BufferSize = 131072;
+    public int Done;            // fertige Dateien - fuer die Textzeile
+    public readonly int Total;
+    public long DoneBytes;      // gelesene Bytes  - fuer den Balken
+    public readonly long TotalBytes;
+    readonly CancellationTokenSource cts = new CancellationTokenSource();
 
-    static void ResetProgress(string[] paths)
+    public ParseRun(string[] paths)
     {
-        Done = 0; Total = paths.Length; DoneBytes = 0;
+        Total = paths.Length;
         long t = 0;
         foreach (var p in paths) { try { t += new FileInfo(p).Length; } catch { } }
         TotalBytes = t > 0 ? t : 1;
     }
+    public CancellationToken Token { get { return cts.Token; } }
+    public bool IsCancelled { get { return cts.IsCancellationRequested; } }
+    public void Cancel() { try { cts.Cancel(); } catch (ObjectDisposedException) { } }
+}
+
+public class AnalyzerCore
+{
+    const int BufferSize = 131072;
 
     static void Bump(Dictionary<string,long[]> d, string key, int slots, int idx, long add)
     {
@@ -99,11 +111,14 @@ public class AnalyzerCore
     {
         readonly FileStream fs;
         readonly StreamReader sr;
+        readonly ParseRun run;      // null: Einzeldatei ohne Fortschritt (Tests)
         long lastPos;
         int seitMeldung;
 
-        public ProgressReader(string path)
+        public ProgressReader(string path, ParseRun run)
         {
+            this.run = run;
+            if (run != null) run.Token.ThrowIfCancellationRequested();
             // FileShare.ReadWrite: die Protokolle werden waehrend der Auswertung weitergeschrieben
             fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, BufferSize);
             sr = new StreamReader(fs, Encoding.UTF8, true, BufferSize);
@@ -112,11 +127,12 @@ public class AnalyzerCore
         public string ReadLine()
         {
             var line = sr.ReadLine();
-            if (++seitMeldung >= 20000)
+            if (++seitMeldung >= 20000 && run != null)
             {
                 seitMeldung = 0;
+                run.Token.ThrowIfCancellationRequested();
                 long p = fs.Position;               // zeigt wegen des Puffers etwas voraus - fuer
-                Interlocked.Add(ref DoneBytes, p - lastPos);   // einen Balken genau genug
+                Interlocked.Add(ref run.DoneBytes, p - lastPos);   // einen Balken genau genug
                 lastPos = p;
             }
             return line;
@@ -126,20 +142,22 @@ public class AnalyzerCore
         {
             // Rest bis zur tatsaechlichen Dateilaenge nachtragen, damit sich die Summe am Ende
             // genau auf TotalBytes addiert - muss vor dem Schliessen passieren.
-            try { Interlocked.Add(ref DoneBytes, fs.Length - lastPos); } catch { }
+            if (run != null) { try { Interlocked.Add(ref run.DoneBytes, fs.Length - lastPos); } catch { } }
             sr.Dispose();
         }
     }
 
     // ------------------------------------------------------------------ SMTP Receive
     public static SmtpViews ParseSmtpFile(string path, string connectorFilter, string dateFrom, string dateTo)
+    { return ParseSmtpFile(path, connectorFilter, dateFrom, dateTo, null); }
+    public static SmtpViews ParseSmtpFile(string path, string connectorFilter, string dateFrom, string dateTo, ParseRun run)
     {
         var v = new SmtpViews();
         bool useConn = !string.IsNullOrEmpty(connectorFilter);
         bool useFrom = !string.IsNullOrEmpty(dateFrom), useTo = !string.IsNullOrEmpty(dateTo);
         int iConn = 1, iRemote = 5, iData = 7;
 
-        using (var sr = new ProgressReader(path))
+        using (var sr = new ProgressReader(path, run))
         {
             string line;
             while ((line = sr.ReadLine()) != null)
@@ -204,35 +222,49 @@ public class AnalyzerCore
         return v;
     }
 
-    public static Task<SmtpViews> ParseSmtpAsync(string[] paths, string connectorFilter,
-                                                 string dateFrom, string dateTo, int threads)
+    // Gemeinsamer Ablauf aller Familien: Dateien parallel lesen, Teilergebnisse zusammenfuehren.
+    // Fortschritt und Abbruch haengen am ParseRun dieses Laufs. Ein abgebrochener Lauf endet als
+    // abgebrochener Task (IsCanceled) und liefert kein Ergebnis.
+    static Task<T> ParseAll<T>(string[] paths, int threads, ParseRun run,
+                               Func<string, T> parse, Func<T> neu, Action<T, T> merge)
     {
-        ResetProgress(paths);
+        var tok = run.Token;
         return Task.Run(() =>
         {
-            var partials = new SmtpViews[paths.Length];
-            Parallel.For(0, paths.Length, new ParallelOptions { MaxDegreeOfParallelism = threads }, i =>
+            var partials = new T[paths.Length];
+            Parallel.For(0, paths.Length, new ParallelOptions { MaxDegreeOfParallelism = threads, CancellationToken = tok }, i =>
             {
-                try { partials[i] = ParseSmtpFile(paths[i], connectorFilter, dateFrom, dateTo); }
-                catch { partials[i] = new SmtpViews(); }
-                Interlocked.Increment(ref Done);
+                try { partials[i] = parse(paths[i]); }
+                catch (OperationCanceledException) { throw; }
+                catch { partials[i] = neu(); }
+                Interlocked.Increment(ref run.Done);
             });
-            var all = new SmtpViews();
-            foreach (var p in partials) MergeInto(all.Hits, p.Hits);
+            tok.ThrowIfCancellationRequested();
+            var all = neu();
+            foreach (var p in partials) merge(all, p);
             return all;
-        });
+        }, tok);
+    }
+
+    public static Task<SmtpViews> ParseSmtpAsync(string[] paths, string connectorFilter,
+                                                 string dateFrom, string dateTo, int threads, ParseRun run)
+    {
+        return ParseAll(paths, threads, run, p => ParseSmtpFile(p, connectorFilter, dateFrom, dateTo, run),
+                        () => new SmtpViews(), (all, p) => MergeInto(all.Hits, p.Hits));
     }
 
     // ------------------------------------------------------------------ Message Tracking
     //  Felder vor message-subject (Index 18) lassen sich direkt ansprechen. Alles ab dort
     //  verschiebt sich, weil ein Betreff Kommas enthalten darf: off = parts.Length - totalF.
     public static TrackViews ParseTrackFile(string path, string dateFrom, string dateTo)
+    { return ParseTrackFile(path, dateFrom, dateTo, null); }
+    public static TrackViews ParseTrackFile(string path, string dateFrom, string dateTo, ParseRun run)
     {
         var v = new TrackViews();
         bool useFrom = !string.IsNullOrEmpty(dateFrom), useTo = !string.IsNullOrEmpty(dateTo);
         int iDt = 0, iSrv = 4, iEv = 8, iRcpt = 12, iBytes = 14, iSubj = 18, iSndr = 19, totalF = 30;
 
-        using (var sr = new ProgressReader(path))
+        using (var sr = new ProgressReader(path, run))
         {
             string line;
             while ((line = sr.ReadLine()) != null)
@@ -324,38 +356,28 @@ public class AnalyzerCore
         return v;
     }
 
-    public static Task<TrackViews> ParseTrackAsync(string[] paths, string dateFrom, string dateTo, int threads)
+    public static Task<TrackViews> ParseTrackAsync(string[] paths, string dateFrom, string dateTo, int threads, ParseRun run)
     {
-        ResetProgress(paths);
-        return Task.Run(() =>
-        {
-            var partials = new TrackViews[paths.Length];
-            Parallel.For(0, paths.Length, new ParallelOptions { MaxDegreeOfParallelism = threads }, i =>
-            {
-                try { partials[i] = ParseTrackFile(paths[i], dateFrom, dateTo); }
-                catch { partials[i] = new TrackViews(); }
-                Interlocked.Increment(ref Done);
-            });
-            var all = new TrackViews();
-            foreach (var p in partials)
+        return ParseAll(paths, threads, run, p => ParseTrackFile(p, dateFrom, dateTo, run), () => new TrackViews(),
+            (all, p) =>
             {
                 MergeInto(all.Server, p.Server);       MergeInto(all.Day, p.Day);
                 MergeInto(all.Recipient, p.Recipient); MergeInto(all.Sender, p.Sender);
-            }
-            return all;
-        });
+            });
     }
 
     // ------------------------------------------------------------------ IIS (W3C)
     //  W3C-Werte sind durch genau ein Leerzeichen getrennt und enthalten selbst keines
     //  (URIs sind prozentkodiert, User-Agent nutzt '+') - ein einfaches Split traegt.
     public static IisViews ParseIisFile(string path, string dateFrom, string dateTo)
+    { return ParseIisFile(path, dateFrom, dateTo, null); }
+    public static IisViews ParseIisFile(string path, string dateFrom, string dateTo, ParseRun run)
     {
         var v = new IisViews();
         bool useFrom = !string.IsNullOrEmpty(dateFrom), useTo = !string.IsNullOrEmpty(dateTo);
         int iDate = 0, iUser = 7, iIp = 8, iStatus = 11, iStem = 4, iPort = 6, iUa = 9;
 
-        using (var sr = new ProgressReader(path))
+        using (var sr = new ProgressReader(path, run))
         {
             string line;
             while ((line = sr.ReadLine()) != null)
@@ -476,20 +498,10 @@ public class AnalyzerCore
         }
     }
 
-    public static Task<IisViews> ParseIisAsync(string[] paths, string dateFrom, string dateTo, int threads)
+    public static Task<IisViews> ParseIisAsync(string[] paths, string dateFrom, string dateTo, int threads, ParseRun run)
     {
-        ResetProgress(paths);
-        return Task.Run(() =>
-        {
-            var partials = new IisViews[paths.Length];
-            Parallel.For(0, paths.Length, new ParallelOptions { MaxDegreeOfParallelism = threads }, i =>
-            {
-                try { partials[i] = ParseIisFile(paths[i], dateFrom, dateTo); }
-                catch { partials[i] = new IisViews(); }
-                Interlocked.Increment(ref Done);
-            });
-            var all = new IisViews();
-            foreach (var p in partials)
+        return ParseAll(paths, threads, run, p => ParseIisFile(p, dateFrom, dateTo, run), () => new IisViews(),
+            (all, p) =>
             {
                 MergeInto(all.Ip, p.Ip); MergeInto(all.User, p.User);
                 for (int k = 0; k < IisViews.ProtoCount; k++)
@@ -497,9 +509,7 @@ public class AnalyzerCore
                     MergeInto(all.ProtoDay[k],  p.ProtoDay[k]);  MergeSets(all.ProtoDayUsers[k], p.ProtoDayUsers[k]);
                     MergeInto(all.ProtoUser[k], p.ProtoUser[k]); MergeSets(all.ProtoUserDays[k], p.ProtoUserDays[k]);
                 }
-            }
-            return all;
-        });
+            });
     }
 }
 '@ -Language CSharp
@@ -552,8 +562,11 @@ function Get-CacheKey {
 function Get-CachedViews {
     <#
       Liefert die Zaehlwerke einer Familie - aus dem Zwischenspeicher, sonst frisch geparst.
-      $Starter bekommt die Dateiliste und gibt den laufenden Task zurueck; waehrenddessen
-      wird der Fortschritt aus AnalyzerCore::Done gemeldet und die Oberflaeche bleibt bedienbar.
+      $Starter bekommt die Dateiliste und den ParseRun dieses Laufs und gibt den laufenden Task
+      zurueck; waehrenddessen wird der Fortschritt aus genau diesem ParseRun gemeldet und die
+      Oberflaeche bleibt bedienbar. Ein noch laufender frueherer Lauf wird vorher abgebrochen.
+      Wird der Lauf abgebrochen (Fenster geschlossen), wirft die Funktion
+      OperationCanceledException und legt nichts im Zwischenspeicher ab.
     #>
     param(
         [string]$Family, [string[]]$Files, [string]$Extra, $UI,
@@ -572,24 +585,42 @@ function Get-CachedViews {
         return $hit.Views
     }
 
-    $task  = & $Starter $Files
+    Stop-ParseRun
+    $run   = New-Object ParseRun (, [string[]]$Files)
+    $script:CurrentRun = $run
+    $task  = & $Starter $Files $run
     $total = [Math]::Max(1, $Files.Count)
-    while (-not $task.IsCompleted) {
-        # Der Balken folgt den gelesenen Bytes, die Textzeile den fertigen Dateien: bei sehr
-        # unterschiedlich grossen Dateien sagt der Zaehler "3 / 40" und der Balken trotzdem
-        # schon die Wahrheit.
-        $doneB = [AnalyzerCore]::DoneBytes
-        $totB  = [Math]::Max([long]1, [AnalyzerCore]::TotalBytes)
-        $pct   = Get-ReadPercent $doneB $totB $EndPct
-        Set-Progress $UI $pct "$([AnalyzerCore]::Done) / $total files, $([int]($doneB/1MB)) of $([int]($totB/1MB)) MB read..."
-        Start-Sleep -Milliseconds 60
+    try {
+        while (-not $task.IsCompleted) {
+            # Der Balken folgt den gelesenen Bytes, die Textzeile den fertigen Dateien: bei sehr
+            # unterschiedlich grossen Dateien sagt der Zaehler "3 / 40" und der Balken trotzdem
+            # schon die Wahrheit.
+            $doneB = $run.DoneBytes
+            $totB  = $run.TotalBytes
+            $pct   = Get-ReadPercent $doneB $totB $EndPct
+            if (-not $run.IsCancelled) {
+                Set-Progress $UI $pct "$($run.Done) / $total files, $([int]($doneB/1MB)) of $([int]($totB/1MB)) MB read..."
+            }
+            Start-Sleep -Milliseconds 60
+        }
+    } catch {
+        $run.Cancel()   # scheitert die Anzeige, soll der Task nicht verwaist weiterlesen
+        throw
     }
+    if ($task.IsCanceled -or $run.IsCancelled) { throw (New-Object System.OperationCanceledException 'Run cancelled') }
     $views = $task.Result          # wirft weiter, falls der Task gescheitert ist
     Set-Progress $UI $EndPct "$total / $total files processed..."
 
     $neu = @(@{ Key = $key; Views = $views }) + @($liste | Where-Object { $_ })
     $script:ViewCache[$Family] = @($neu | Select-Object -First $script:CacheDepth)
     return $views
+}
+
+# Bricht den laufenden Lesevorgang ab (neuer Lauf, Fenster geschlossen). Der Task endet beim
+# naechsten Zeilenblock; sein Ergebnis wird verworfen.
+$script:CurrentRun = $null
+function Stop-ParseRun {
+    if ($script:CurrentRun) { $script:CurrentRun.Cancel(); $script:CurrentRun = $null }
 }
 
 # Anteil gelesener Bytes als Balkenwert. long durchgehend: mit einer int-1 waehlt
@@ -618,7 +649,7 @@ function Invoke-SmtpReceiveHits {
 
     $views = Get-CachedViews -Family 'Smtp' -Files $Files -UI $UI -EndPct $parseEndPct `
         -Extra "$ConnectorFilter|$DateFrom|$DateTo" `
-        -Starter { param($f) [AnalyzerCore]::ParseSmtpAsync($f, $ConnectorFilter, $DateFrom, $DateTo, $cpuN) }
+        -Starter { param($f, $r) [AnalyzerCore]::ParseSmtpAsync($f, $ConnectorFilter, $DateFrom, $DateTo, $cpuN, $r) }
 
     $merged = $views.Hits
     if ($merged.Count -eq 0) { return @() }
@@ -686,7 +717,7 @@ function Invoke-MessageTrackingQuery {
     $cpuN = [Environment]::ProcessorCount
 
     $views = Get-CachedViews -Family 'Track' -Files $Files -UI $UI -Extra "$DateFrom|$DateTo" `
-        -Starter { param($f) [AnalyzerCore]::ParseTrackAsync($f, $DateFrom, $DateTo, $cpuN) }
+        -Starter { param($f, $r) [AnalyzerCore]::ParseTrackAsync($f, $DateFrom, $DateTo, $cpuN, $r) }
 
     $merged = switch ($Mode) {
         'Server'    { $views.Server }
@@ -750,7 +781,7 @@ function Invoke-IisLogQuery {
     $cpuN = [Environment]::ProcessorCount
 
     $views = Get-CachedViews -Family 'Iis' -Files $Files -UI $UI -Extra "$DateFrom|$DateTo" `
-        -Starter { param($f) [AnalyzerCore]::ParseIisAsync($f, $DateFrom, $DateTo, $cpuN) }
+        -Starter { param($f, $r) [AnalyzerCore]::ParseIisAsync($f, $DateFrom, $DateTo, $cpuN, $r) }
 
     $q = Get-QueryDef -Mode $Mode
     if ($null -ne $q.Proto) {
@@ -1361,6 +1392,8 @@ function Show-PathInputDialog {
 # ══════════════════════════════════════════════════════════════════════════════
 $ui   = New-MainForm
 $form = $ui.Form
+# Schliessen bricht einen laufenden Lesevorgang ab - sonst liest sein Task in der Konsole weiter
+$form.Add_FormClosing({ Stop-ParseRun })
 
 Set-GridColumns $ui.Grid 'SmtpReceive'
 Set-DefaultDirs $ui 'SmtpReceive'
@@ -1490,14 +1523,20 @@ $ui.BtnStart.Add_Click({
 
     Set-Progress $ui 1 "$($files.Count) files — starting analysis..."
 
-    if ($mode -eq 'SmtpReceive') {
-        $connFilter = if ($ui.ChkConn.Checked) { $ui.TxtConn.Text.Trim() } else { '' }
-        $result = @(Invoke-SmtpReceiveHits -Files $files -UI $ui `
-            -ConnectorFilter $connFilter -DateFrom $dateFrom -DateTo $dateTo -ResolveDns $ui.ChkDns.Checked)
-    } elseif ($qdef.Family -eq 'Iis') {
-        $result = @(Invoke-IisLogQuery -Files $files -UI $ui -Mode $mode -DateFrom $dateFrom -DateTo $dateTo)
-    } else {
-        $result = @(Invoke-MessageTrackingQuery -Files $files -UI $ui -Mode $mode -DateFrom $dateFrom -DateTo $dateTo)
+    try {
+        if ($mode -eq 'SmtpReceive') {
+            $connFilter = if ($ui.ChkConn.Checked) { $ui.TxtConn.Text.Trim() } else { '' }
+            $result = @(Invoke-SmtpReceiveHits -Files $files -UI $ui `
+                -ConnectorFilter $connFilter -DateFrom $dateFrom -DateTo $dateTo -ResolveDns $ui.ChkDns.Checked)
+        } elseif ($qdef.Family -eq 'Iis') {
+            $result = @(Invoke-IisLogQuery -Files $files -UI $ui -Mode $mode -DateFrom $dateFrom -DateTo $dateTo)
+        } else {
+            $result = @(Invoke-MessageTrackingQuery -Files $files -UI $ui -Mode $mode -DateFrom $dateFrom -DateTo $dateTo)
+        }
+    } catch [System.OperationCanceledException] {
+        # Fenster geschlossen waehrend des Lesens: nichts mehr anzeigen
+        if (-not $form.IsDisposed -and $form.Visible) { Set-Progress $ui 0 'Cancelled.'; $ui.BtnStart.Enabled = $true }
+        return
     }
 
     $colNames = @($ui.Grid.Columns | ForEach-Object { $_.Name })
@@ -1544,3 +1583,4 @@ $ui.BtnExport.Add_Click({
 })
 
 [void]$form.ShowDialog()
+Stop-ParseRun   # auch bei Ende ohne FormClosing (z. B. Fehler im Handler)

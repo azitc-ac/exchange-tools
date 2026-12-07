@@ -149,8 +149,8 @@ Test-Wert 'nach der Aenderung: drei Tage'           3 $day3.Count
 ''
 '--- Fortschritt ---'
 $soll = (Get-Item $trackFile).Length
-Test-Wert 'TotalBytes = Groesse der Datei'        $soll ([AnalyzerCore]::TotalBytes)
-Test-Wert 'DoneBytes am Ende = TotalBytes'        ([AnalyzerCore]::TotalBytes) ([AnalyzerCore]::DoneBytes)
+Test-Wert 'TotalBytes = Groesse der Datei'        $soll ($script:CurrentRun.TotalBytes)
+Test-Wert 'DoneBytes am Ende = TotalBytes'        ($script:CurrentRun.TotalBytes) ($script:CurrentRun.DoneBytes)
 
 # ══ SMTP Receive ═════════════════════════════════════════════════════════════════
 ''
@@ -254,6 +254,48 @@ Test-Wert 'Name bleibt Name'            'EXAMPLE\anna' (Resolve-LogUser 'EXAMPLE
 Test-Wert 'Balken bei 18 GB, Haelfte gelesen' 50 (Get-ReadPercent 9201859514 18403719029 100)
 Test-Wert 'Balken bei 0 Bytes gesamt'         0  (Get-ReadPercent 0 0 100)
 Test-Wert 'Balken ueber Gesamtgroesse gedeckelt' 80 (Get-ReadPercent 30000000000 18403719029 80)
+
+# ══ Zwei Laeufe nebeneinander, Abbruch ═══════════════════════════════════════════
+# Ein frueherer Lauf (abgestuerzt, Fenster geschlossen) liest noch, waehrend ein neuer beginnt.
+# Der neue darf nur seine eigenen Dateien und Bytes zaehlen; ein neuer Lauf ueber die Oberflaeche
+# bricht den alten ab, und ein abgebrochener Lauf landet nicht im Zwischenspeicher.
+''
+'--- Zwei Laeufe, Abbruch ---'
+$gross = Join-Path $dir 'gross'
+$null = New-Item -ItemType Directory -Path $gross -Force
+$zeile = '2026-09-01 08:00:00 192.0.2.5 POST /mapi/emsmdb/ - 443 EXAMPLE\anna 198.51.100.10 Microsoft+Office/16.0 - 200 0 0 5'
+$sb = New-Object Text.StringBuilder
+[void]$sb.AppendLine($protoLines[0])
+for ($i = 0; $i -lt 200000; $i++) { [void]$sb.AppendLine($zeile) }
+$inhalt = $sb.ToString()
+$grossFiles = foreach ($n in 1..6) { $p = Join-Path $gross "u_ex2609$('{0:d2}' -f $n).log"; [IO.File]::WriteAllText($p, $inhalt); $p }
+
+$alt     = New-Object ParseRun (, [string[]]$grossFiles)
+$altTask = [AnalyzerCore]::ParseIisAsync([string[]]$grossFiles, '', '', 1, $alt)   # laeuft weiter, gehoert keinem Fenster
+$null = @(Invoke-IisLogQuery -Files @($iisFile, $protoFile) -UI $ui -Mode 'IisIp' -DateFrom '2026-09-01' -DateTo '2026-09-30')
+$neu  = $script:CurrentRun
+Test-Wert 'alter Lauf lief waehrenddessen noch'   $false $altTask.IsCompleted
+Test-Wert 'neuer Lauf: Dateien = eigene Anzahl'   '2 / 2' "$($neu.Done) / $($neu.Total)"
+Test-Wert 'neuer Lauf: Bytes = eigene Groesse'    ((Get-Item $iisFile).Length + (Get-Item $protoFile).Length) $neu.DoneBytes
+Test-Wert 'neuer Lauf: Bytes nicht ueber Gesamt'  $true ($neu.DoneBytes -le $neu.TotalBytes)
+
+# neuer Lauf ueber die Oberflaeche bricht den vorherigen ab
+$script:CurrentRun = $alt
+$null = @(Invoke-IisLogQuery -Files @($iisFile) -UI $ui -Mode 'IisIp' -DateFrom '2026-09-02' -DateTo '2026-09-30')
+$sw = [Diagnostics.Stopwatch]::StartNew()
+try { [void]$altTask.Wait(10000) } catch { }
+Test-Wert 'alter Lauf abgebrochen'                $true $altTask.IsCanceled
+Test-Wert 'Abbruch binnen 5 s'                    $true ($sw.Elapsed.TotalSeconds -lt 5)
+
+# abgebrochener Lauf: Ausnahme, kein Eintrag im Zwischenspeicher
+$script:ViewCache.Remove('IisAbbruch')
+$abbruch = $null
+try {
+    $null = Get-CachedViews -Family 'IisAbbruch' -Files ([string[]]$grossFiles) -UI $ui -Extra 'x' `
+        -Starter { param($f, $r) $t = [AnalyzerCore]::ParseIisAsync($f, '', '', 1, $r); $r.Cancel(); $t }
+} catch [System.OperationCanceledException] { $abbruch = 'abgebrochen' }
+Test-Wert 'abgebrochener Lauf meldet Abbruch'     'abgebrochen' $abbruch
+Test-Wert 'abgebrochener Lauf nicht gespeichert'  0 @($script:ViewCache['IisAbbruch'] | Where-Object { $_ }).Count
 
 # ── Aufraeumen ──────────────────────────────────────────────────────────────────
 Remove-Item $dir -Recurse -Force
