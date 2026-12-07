@@ -1,10 +1,12 @@
 ﻿#Requires -Version 5.1
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.1.0'
+$script:Version = '1.1.1'
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, System.Data
 [System.Windows.Forms.Application]::EnableVisualStyles()
-[System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false)
+# Wirft, wenn in dieser PowerShell-Sitzung schon ein Fenster offen war (Skript zum zweiten Mal
+# gestartet). Dann gilt die Einstellung ohnehin schon - kein Grund fuer eine rote Meldung.
+try { [System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false) } catch { }
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  PARSING CORE  (C#)
@@ -577,8 +579,8 @@ function Get-CachedViews {
         # unterschiedlich grossen Dateien sagt der Zaehler "3 / 40" und der Balken trotzdem
         # schon die Wahrheit.
         $doneB = [AnalyzerCore]::DoneBytes
-        $totB  = [Math]::Max(1, [AnalyzerCore]::TotalBytes)
-        $pct   = [int]([Math]::Min(1.0, $doneB / $totB) * $EndPct)
+        $totB  = [Math]::Max([long]1, [AnalyzerCore]::TotalBytes)
+        $pct   = Get-ReadPercent $doneB $totB $EndPct
         Set-Progress $UI $pct "$([AnalyzerCore]::Done) / $total files, $([int]($doneB/1MB)) of $([int]($totB/1MB)) MB read..."
         Start-Sleep -Milliseconds 60
     }
@@ -588,6 +590,14 @@ function Get-CachedViews {
     $neu = @(@{ Key = $key; Views = $views }) + @($liste | Where-Object { $_ })
     $script:ViewCache[$Family] = @($neu | Select-Object -First $script:CacheDepth)
     return $views
+}
+
+# Anteil gelesener Bytes als Balkenwert. long durchgehend: mit einer int-1 waehlt
+# [Math]::Max die Int32-Fassung und scheitert ab 2 GB Protokollen.
+function Get-ReadPercent {
+    param([long]$Done, [long]$Total, [int]$EndPct)
+    $t = [Math]::Max([long]1, $Total)
+    [int]([Math]::Min(1.0, $Done / $t) * $EndPct)
 }
 
 # ══════════════════════════════════════════════════════════════════════════════

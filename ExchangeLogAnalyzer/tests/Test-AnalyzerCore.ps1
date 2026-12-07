@@ -250,6 +250,11 @@ Test-Wert 'SID wird zu Name (SID)'      'NT AUTHORITY\SYSTEM (S-1-5-18)' (Resolv
 Test-Wert 'unbekannte SID bleibt stehen' 'S-1-5-21-1-2-3-99999' (Resolve-LogUser 'S-1-5-21-1-2-3-99999')
 Test-Wert 'Name bleibt Name'            'EXAMPLE\anna' (Resolve-LogUser 'EXAMPLE\anna')
 
+# Fortschritt bei Protokollen ueber 2 GB (Int32-Falle in [Math]::Max)
+Test-Wert 'Balken bei 18 GB, Haelfte gelesen' 50 (Get-ReadPercent 9201859514 18403719029 100)
+Test-Wert 'Balken bei 0 Bytes gesamt'         0  (Get-ReadPercent 0 0 100)
+Test-Wert 'Balken ueber Gesamtgroesse gedeckelt' 80 (Get-ReadPercent 30000000000 18403719029 80)
+
 # ── Aufraeumen ──────────────────────────────────────────────────────────────────
 Remove-Item $dir -Recurse -Force
 Remove-Item $tmp -Force
