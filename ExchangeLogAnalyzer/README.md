@@ -107,4 +107,6 @@ Zwischenspeichers vor und nach einer Dateiänderung.
 
 ## Voraussetzungen
 
-Windows PowerShell 5.1, Start mit `-STA`. Leserecht auf den Protokollverzeichnissen.
+Windows PowerShell 4.0 oder neuer (also auch Windows Server 2012 R2 mit Exchange 2016), Start mit `-STA`.
+Leserecht auf den Protokollverzeichnissen. Die Prüfung für 4.0 ist statisch (`tests\Test-Ps4Kompat.ps1`
+sucht im Skript nach Neuerungen ab 5.0); die Testsuite läuft selbst unter 5.1.

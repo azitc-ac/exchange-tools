@@ -1,6 +1,6 @@
-﻿#Requires -Version 5.1
+﻿#Requires -Version 4.0
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.1.2'
+$script:Version = '1.1.3'
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, System.Data
 [System.Windows.Forms.Application]::EnableVisualStyles()
@@ -666,7 +666,7 @@ function Invoke-SmtpReceiveHits {
                 1, [Math]::Min($cpuN * 8, 64))
             $dnsPool.Open()
 
-            $dnsJobs = [System.Collections.Generic.List[object]]::new()
+            $dnsJobs = New-Object 'System.Collections.Generic.List[object]'
             foreach ($ip in $todo) {
                 $ps = [System.Management.Automation.PowerShell]::Create()
                 $ps.RunspacePool = $dnsPool
@@ -981,7 +981,7 @@ function Find-ExchangeSmtpReceiveDirs {
         'TransportRoles\Logs\Hub\ProtocolLog\SmtpReceive',
         'TransportRoles\Logs\Edge\ProtocolLog\SmtpReceive'
     )
-    $found = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $found = New-Object 'System.Collections.Generic.HashSet[string]' -ArgumentList ([System.StringComparer]::OrdinalIgnoreCase)
 
     foreach ($ver in @('v15', 'v14')) {
         $key = "HKLM:\SOFTWARE\Microsoft\ExchangeServer\$ver\Setup"
@@ -1018,7 +1018,7 @@ function Find-ExchangeSmtpReceiveDirs {
 
 function Find-ExchangeMessageTrackingDirs {
     $logSub = 'TransportRoles\Logs\MessageTracking'
-    $found  = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $found  = New-Object 'System.Collections.Generic.HashSet[string]' -ArgumentList ([System.StringComparer]::OrdinalIgnoreCase)
 
     foreach ($ver in @('v15', 'v14')) {
         $key = "HKLM:\SOFTWARE\Microsoft\ExchangeServer\$ver\Setup"
@@ -1049,7 +1049,7 @@ function Find-ExchangeMessageTrackingDirs {
 }
 
 function Find-IisLogDirs {
-    $found = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $found = New-Object 'System.Collections.Generic.HashSet[string]' -ArgumentList ([System.StringComparer]::OrdinalIgnoreCase)
 
     # Default IIS log location (inetpub\logs\LogFiles) on each fixed drive.
     # Recursion (enabled by default) descends into the per-site W3SVC* subfolders.
@@ -1571,7 +1571,7 @@ $ui.BtnExport.Add_Click({
     if ($sfd.ShowDialog($form) -ne 'OK') { return }
 
     $colNames = @($ui.Grid.Columns | ForEach-Object { $_.Name })
-    $lines    = [System.Collections.Generic.List[string]]::new()
+    $lines    = New-Object 'System.Collections.Generic.List[string]'
     $lines.Add(($colNames -join ','))
     foreach ($row in $ui.Grid.Rows) {
         $vals = foreach ($col in $colNames) { '"' + ([string]$row.Cells[$col].Value).Replace('"','""') + '"' }
