@@ -94,7 +94,7 @@ param(
     [securestring]$ClientSecret
 )
 
-$script:Version = '1.0.1'
+$script:Version = '1.0.2'
 $ErrorActionPreference = 'Stop'
 
 if ($MsgSize -notmatch '^\s*([\d.,]+)\s*(B|KB|MB|GB)?\s*$') {
@@ -123,348 +123,377 @@ if (-not $Remove) {
 }
 $flags = if ($Unread) { 0 } else { 1 }   # PR_MESSAGE_FLAGS: 1 = gelesen, 0 = ungelesen
 
-# ------------------------------------------------- Exchange Online / Graph, DELEGIERT
-# Schreibt ausschliesslich nach /me - also in das Postfach der angemeldeten Person. Damit
-# ist es technisch unmoeglich, versehentlich ein fremdes Postfach zu fuellen.
-if ($Delegated) {
+# Alles ab hier in try/finally: ein gesetzter Zertifikats-Rueckruf gilt fuer den ganzen
+# Prozess und darf eine Sitzung nicht ueberdauern - auch nicht nach Fehler oder -Remove.
+$script:zertGesetzt = $false
+try {
+    # ------------------------------------------------- Exchange Online / Graph, DELEGIERT
+    # Schreibt ausschliesslich nach /me - also in das Postfach der angemeldeten Person. Damit
+    # ist es technisch unmoeglich, versehentlich ein fremdes Postfach zu fuellen.
+    if ($Delegated) {
 
-    if (-not $Remove -and $groesse -gt 3MB) {
-        throw "MsgSize $MsgSize ($groesse Bytes) ist zu groß für Graph (Grenze 3 MB je Anlage)."
-    }
-
-    Import-Module Microsoft.Graph.Authentication -ErrorAction Stop
-
-    # Eine bereits bestehende Anmeldung wird wiederverwendet - egal woher sie stammt
-    # (interaktiv, Gerätecode, -AccessToken aus einem eigenen Token-Lauf). Ein
-    # unbedingtes Connect-MgGraph -Scopes wuerde hier eine ZWEITE, interaktive Anmeldung
-    # anstossen und einen unbeaufsichtigten Lauf zum Stehen bringen.
-    $kontext = Get-MgContext
-    if (-not $kontext -or $kontext.Scopes -notcontains 'Mail.ReadWrite') {
-        # Ohne -NoWelcome schreibt das SDK einen Begrüßungsblock, der in Protokollen stört.
-        try { $null = Connect-MgGraph -Scopes 'Mail.ReadWrite' -NoWelcome -ErrorAction Stop }
-        catch {
-            throw ("Anmeldung an Microsoft Graph fehlgeschlagen: $($_.Exception.Message)`n" +
-                   "Einmalig in einer INTERAKTIVEN Sitzung anmelden, danach findet dieses Skript das Token:`n" +
-                   "  Connect-MgGraph -Scopes Mail.ReadWrite -UseDeviceAuthentication")
+        if (-not $Remove -and $groesse -gt 3MB) {
+            throw "MsgSize $MsgSize ($groesse Bytes) ist zu groß für Graph (Grenze 3 MB je Anlage)."
         }
+
+        Import-Module Microsoft.Graph.Authentication -ErrorAction Stop
+
+        # Eine bereits bestehende Anmeldung wird wiederverwendet - egal woher sie stammt
+        # (interaktiv, Gerätecode, -AccessToken aus einem eigenen Token-Lauf). Ein
+        # unbedingtes Connect-MgGraph -Scopes wuerde hier eine ZWEITE, interaktive Anmeldung
+        # anstossen und einen unbeaufsichtigten Lauf zum Stehen bringen.
         $kontext = Get-MgContext
-    }
-    if (-not $kontext -or -not $kontext.Account) { throw 'Keine Graph-Anmeldung vorhanden.' }
-
-    # Schutz gegen Verwechslung: Wer -TargetMailbox angibt, muss auch der angemeldete
-    # Benutzer sein - sonst fuellt man im Glauben an das eine das andere Postfach.
-    if ($TargetMailbox -and $kontext.Account -ne $TargetMailbox) {
-        throw ("Angemeldet ist '$($kontext.Account)', angegeben wurde '$TargetMailbox'.`n" +
-               "Im delegierten Modus wird immer das Postfach der angemeldeten Person gefüllt. " +
-               "Entweder -TargetMailbox '$($kontext.Account)' setzen oder sich als '$TargetMailbox' anmelden.")
-    }
-    Write-Verbose "Angemeldet als $($kontext.Account), Berechtigungen: $($kontext.Scopes -join ', ')"
-
-    $ziel = "/v1.0/me/mailFolders/$($Folder.ToLower())/messages"
-    if (-not $Remove) { $b64 = [Convert]::ToBase64String($fuell) }
-
-    function Remove-TestMessages {
-        $weg = 0
-        do {
-            $uri = "{0}?`$filter=startswith(subject,'{1}')&`$select=id&`$top=50" -f $script:ziel, $script:filterPraefix
-            $treffer = Invoke-MgGraphRequest -Method GET -Uri $uri -ErrorAction Stop
-            foreach ($m in $treffer.value) {
-                $null = Invoke-MgGraphRequest -Method DELETE -Uri "$script:ziel/$($m.id)" -ErrorAction Stop
-                $weg++
-            }
-            Write-Progress -Activity 'Lösche Testnachrichten' -Status "$weg gelöscht"
-        } while ($treffer.value.Count -gt 0)
-        Write-Progress -Activity 'Lösche Testnachrichten' -Completed
-        return $weg
-    }
-
-    function New-TestMessage {
-        param([datetime]$Zeitpunkt, [string]$Betreff)
-
-        $stempel = $Zeitpunkt.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-        $rumpf = @{
-            subject      = $Betreff
-            body         = @{ contentType = 'Text'; content = 'Testnachricht zur Prüfung datumsabhängiger Funktionen.' }
-            toRecipients = @(@{ emailAddress = @{ address = $script:kontext.Account } })
-            isRead       = (-not $script:Unread)
-            singleValueExtendedProperties = @(
-                @{ id = 'SystemTime 0x0E06'; value = $stempel }   # PR_MESSAGE_DELIVERY_TIME
-                @{ id = 'SystemTime 0x0039'; value = $stempel }   # PR_CLIENT_SUBMIT_TIME
-                @{ id = 'Integer 0x0E07';    value = "$script:flags" }
-            )
-            attachments  = @(@{
-                '@odata.type' = '#microsoft.graph.fileAttachment'
-                name          = 'fuelldaten.bin'
-                contentBytes  = $script:b64
-            })
-        }
-
-        for ($versuch = 1; $versuch -le 5; $versuch++) {
-            try { $null = Invoke-MgGraphRequest -Method POST -Uri $script:ziel -Body $rumpf -ErrorAction Stop; return }
+        if (-not $kontext -or $kontext.Scopes -notcontains 'Mail.ReadWrite') {
+            # Ohne -NoWelcome schreibt das SDK einen Begrüßungsblock, der in Protokollen stört.
+            try { $null = Connect-MgGraph -Scopes 'Mail.ReadWrite' -NoWelcome -ErrorAction Stop }
             catch {
-                $code = $_.Exception.Response.StatusCode.value__
-                if ($code -ne 429 -and $code -ne 503) { throw }
-                Write-Warning "Graph bremst (HTTP $code), warte 10 s"
-                Start-Sleep -Seconds 10
+                throw ("Anmeldung an Microsoft Graph fehlgeschlagen: $($_.Exception.Message)`n" +
+                       "Einmalig in einer INTERAKTIVEN Sitzung anmelden, danach findet dieses Skript das Token:`n" +
+                       "  Connect-MgGraph -Scopes Mail.ReadWrite -UseDeviceAuthentication")
             }
+            $kontext = Get-MgContext
         }
-        throw 'Graph bremst dauerhaft - Lauf abgebrochen.'
-    }
-}
-# ----------------------------------------------------------------- Exchange Online / Graph
-elseif ($Online) {
+        if (-not $kontext -or -not $kontext.Account) { throw 'Keine Graph-Anmeldung vorhanden.' }
 
-    # Graph nimmt Anlagen beim Erstellen nur bis 3 MB in einem Rutsch; darüber braucht es
-    # eine Upload-Session. Lieber hier abbrechen als nach 400 Nachrichten.
-    if (-not $Remove -and $groesse -gt 3MB) {
-        throw "MsgSize $MsgSize ($groesse Bytes) ist zu groß für Graph (Grenze 3 MB je Anlage). Kleinere Anlage und mehr Nachrichten verwenden."
-    }
-
-    if (-not $ClientSecret) { $ClientSecret = Read-Host 'Client Secret' -AsSecureString }
-    $geheim = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
-                  [Runtime.InteropServices.Marshal]::SecureStringToBSTR($ClientSecret))
-
-    $token = (Invoke-RestMethod -Method Post -Uri "https://login.microsoftonline.com/$TenantId/oauth2/v2.0/token" -Body @{
-        client_id     = $ClientId
-        client_secret = $geheim
-        scope         = 'https://graph.microsoft.com/.default'
-        grant_type    = 'client_credentials'
-    }).access_token
-    $geheim = $null
-    Write-Verbose 'Graph-Token erhalten'
-
-    $kopf  = @{ Authorization = "Bearer $token"; 'Content-Type' = 'application/json' }
-    $ziel  = "https://graph.microsoft.com/v1.0/users/$TargetMailbox/mailFolders/$($Folder.ToLower())/messages"
-    if (-not $Remove) { $b64 = [Convert]::ToBase64String($fuell) }
-
-    function Remove-TestMessages {
-        $weg = 0
-        do {
-            $treffer = Invoke-RestMethod -Method Get -Headers $script:kopf `
-                -Uri ("{0}?`$filter=startswith(subject,'{1}')&`$select=id&`$top=50" -f $script:ziel, $script:filterPraefix)
-            foreach ($m in $treffer.value) {
-                Invoke-RestMethod -Method Delete -Headers $script:kopf -Uri "$script:ziel/$($m.id)" | Out-Null
-                $weg++
-            }
-            Write-Progress -Activity 'Lösche Testnachrichten' -Status "$weg gelöscht"
-        } while ($treffer.value.Count -gt 0)
-        Write-Progress -Activity 'Lösche Testnachrichten' -Completed
-        return $weg
-    }
-
-    function New-TestMessage {
-        param([datetime]$Zeitpunkt, [string]$Betreff)
-
-        $stempel = $Zeitpunkt.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-        $rumpf = @{
-            subject      = $Betreff
-            body         = @{ contentType = 'Text'; content = 'Testnachricht zur Prüfung datumsabhängiger Funktionen.' }
-            from         = @{ emailAddress = @{ address = $TargetMailbox } }
-            toRecipients = @(@{ emailAddress = @{ address = $TargetMailbox } })
-            isRead       = (-not $script:Unread)
-            singleValueExtendedProperties = @(
-                @{ id = 'SystemTime 0x0E06'; value = $stempel }   # PR_MESSAGE_DELIVERY_TIME
-                @{ id = 'SystemTime 0x0039'; value = $stempel }   # PR_CLIENT_SUBMIT_TIME
-                @{ id = 'Integer 0x0E07';    value = "$script:flags" }
-            )
-            attachments  = @(@{
-                '@odata.type' = '#microsoft.graph.fileAttachment'
-                name          = 'fuelldaten.bin'
-                contentBytes  = $script:b64
-            })
-        } | ConvertTo-Json -Depth 6 -Compress
-
-        # Graph wirft bei Last 429 mit Retry-After. Ohne Behandlung bricht ein langer
-        # Lauf mitten im Zeitraum ab und hinterlässt ein halb gefülltes Postfach.
-        for ($versuch = 1; $versuch -le 5; $versuch++) {
-            try {
-                Invoke-RestMethod -Method Post -Uri $script:ziel -Headers $script:kopf -Body $rumpf | Out-Null
-                return
-            }
-            catch {
-                $code = $_.Exception.Response.StatusCode.value__
-                if ($code -ne 429 -and $code -ne 503) { throw }
-                $warte = 10
-                try { $warte = [int]$_.Exception.Response.Headers['Retry-After'] } catch { }
-                Write-Warning "Graph bremst (HTTP $code), warte $warte s"
-                Start-Sleep -Seconds $warte
-            }
+        # Schutz gegen Verwechslung: Wer -TargetMailbox angibt, muss auch der angemeldete
+        # Benutzer sein - sonst fuellt man im Glauben an das eine das andere Postfach.
+        if ($TargetMailbox -and $kontext.Account -ne $TargetMailbox) {
+            throw ("Angemeldet ist '$($kontext.Account)', angegeben wurde '$TargetMailbox'.`n" +
+                   "Im delegierten Modus wird immer das Postfach der angemeldeten Person gefüllt. " +
+                   "Entweder -TargetMailbox '$($kontext.Account)' setzen oder sich als '$TargetMailbox' anmelden.")
         }
-        throw 'Graph bremst dauerhaft - Lauf abgebrochen.'
-    }
-}
-# ------------------------------------------------------------------ Exchange Server / EWS
-else {
+        Write-Verbose "Angemeldet als $($kontext.Account), Berechtigungen: $($kontext.Scopes -join ', ')"
 
-    # Die DLL liegt auf jedem Exchange-Server im Bin-Verzeichnis. Erst dort suchen, dann
-    # an den Orten, wo das Managed-API-Paket oder NuGet sie ablegt.
-    $dll = @(
-        "$env:ExchangeInstallPath\Bin\Microsoft.Exchange.WebServices.dll"
-        'C:\Program Files\Microsoft\Exchange\Web Services\2.2\Microsoft.Exchange.WebServices.dll'
-        'C:\Program Files\PackageManagement\NuGet\Packages\Microsoft.Exchange.WebServices.2.2\lib\40\Microsoft.Exchange.WebServices.dll'
-    ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+        $ziel = "/v1.0/me/mailFolders/$($Folder.ToLower())/messages"
+        if (-not $Remove) { $b64 = [Convert]::ToBase64String($fuell) }
 
-    if (-not $dll) {
-        throw "Microsoft.Exchange.WebServices.dll nicht gefunden. Auf einem Exchange-Server liegt sie unter <ExchangeInstallPath>\Bin, sonst per 'Install-Package Microsoft.Exchange.WebServices -ProviderName NuGet' holen und -EwsUrl angeben."
-    }
-    Write-Verbose "EWS Managed API: $dll"
-    Add-Type -Path $dll
-
-    if ($SkipCertificateCheck) {
-        [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
-    }
-
-    $svc = New-Object Microsoft.Exchange.WebServices.Data.ExchangeService(
-               [Microsoft.Exchange.WebServices.Data.ExchangeVersion]::Exchange2013_SP1)
-
-    if ($Credential) { $svc.Credentials = $Credential.GetNetworkCredential() }
-    else             { $svc.UseDefaultCredentials = $true }
-
-    if ($EwsUrl) { $svc.Url = [Uri]$EwsUrl }
-    else {
-        Write-Verbose "Autodiscover für $TargetMailbox"
-        $svc.AutodiscoverUrl($TargetMailbox, { $true })
-    }
-    Write-Verbose "EWS-Endpunkt: $($svc.Url)"
-
-    if ($Impersonate) {
-        $svc.ImpersonatedUserId = New-Object Microsoft.Exchange.WebServices.Data.ImpersonatedUserId(
-            [Microsoft.Exchange.WebServices.Data.ConnectingIdType]::SmtpAddress, $TargetMailbox)
-    }
-
-    # Ordner über die Adresse des Postfachs binden - so funktioniert es mit Vollzugriff
-    # genauso wie mit Impersonation.
-    # [Typ]::$Variable trägt bei Enums nicht zuverlässig - Enum::Parse ist der sichere Weg.
-    $wkf = [Enum]::Parse([Microsoft.Exchange.WebServices.Data.WellKnownFolderName], $Folder)
-    $ordnerId = New-Object Microsoft.Exchange.WebServices.Data.FolderId($wkf, $TargetMailbox)
-
-    # EWS meldet fehlenden Zugriff als "Connection did not succeed. Try again later." -
-    # das liest sich wie ein Netzwerkproblem und schickt einen auf die falsche Spur.
-    # Darum hier die tatsächlich wahrscheinliche Ursache nennen.
-    try {
-        $script:ordner = [Microsoft.Exchange.WebServices.Data.Folder]::Bind($svc, $ordnerId)
-    }
-    catch {
-        $m = $_.Exception.Message
-        if ($m -match 'Cannot open mailbox|Connection did not succeed|ErrorAccessDenied') {
-            throw ("Zugriff auf $TargetMailbox nicht möglich. EWS meldet: $m`n" +
-                   "Wahrscheinlich fehlt die Berechtigung. Entweder Vollzugriff vergeben:`n" +
-                   "  Add-MailboxPermission -Identity '$TargetMailbox' -User '$env:USERDOMAIN\$env:USERNAME' -AccessRights FullAccess`n" +
-                   "oder mit -Impersonate arbeiten (braucht die RBAC-Rolle ApplicationImpersonation).")
-        }
-        if ($m -match '401|Unauthorized') {
-            throw ("Anmeldung an $($svc.Url) abgewiesen (401). EWS meldet: $m`n" +
-                   "Läuft das Skript auf dem Exchange-Server selbst, sperrt Windows den Zugriff über einen " +
-                   "anderen Namen als den Computernamen (NTLM-Loopback). Dann -EwsUrl mit dem Servernamen " +
-                   "angeben, nicht mit dem Namen des Lastausgleichs.")
-        }
-        throw
-    }
-
-    $script:propLieferung = New-Object Microsoft.Exchange.WebServices.Data.ExtendedPropertyDefinition(0x0E06, [Microsoft.Exchange.WebServices.Data.MapiPropertyType]::SystemTime)
-    $script:propVersand   = New-Object Microsoft.Exchange.WebServices.Data.ExtendedPropertyDefinition(0x0039, [Microsoft.Exchange.WebServices.Data.MapiPropertyType]::SystemTime)
-    $script:propFlags     = New-Object Microsoft.Exchange.WebServices.Data.ExtendedPropertyDefinition(0x0E07, [Microsoft.Exchange.WebServices.Data.MapiPropertyType]::Integer)
-    $script:svc = $svc
-
-    function Remove-TestMessages {
-        $weg = 0
-        $filter = New-Object 'Microsoft.Exchange.WebServices.Data.SearchFilter+ContainsSubstring'(
-            [Microsoft.Exchange.WebServices.Data.ItemSchema]::Subject, $script:betreffPraefix)
-        $sicht = New-Object Microsoft.Exchange.WebServices.Data.ItemView(100)
-
-        do {
-            $treffer = $script:ordner.FindItems($filter, $sicht)
-            if ($treffer.Items.Count -gt 0) {
-                # Typisierte Liste: ein PowerShell-Array aus object[] bindet nicht an
-                # IEnumerable<ItemId>, DeleteItems scheitert dann an der Signatur.
-                $ids = New-Object 'System.Collections.Generic.List[Microsoft.Exchange.WebServices.Data.ItemId]'
-                foreach ($it in $treffer.Items) { $ids.Add($it.Id) }
-                # HardDelete, damit der Platz wirklich frei wird. Bei Litigation Hold oder
-                # Single Item Recovery bleiben die Elemente dennoch in Recoverable Items.
-                $script:svc.DeleteItems($ids, [Microsoft.Exchange.WebServices.Data.DeleteMode]::HardDelete, $null, $null) | Out-Null
-                $weg += $treffer.Items.Count
+        function Remove-TestMessages {
+            $weg = 0
+            do {
+                $uri = "{0}?`$filter=startswith(subject,'{1}')&`$select=id&`$top=50" -f $script:ziel, $script:filterPraefix
+                $treffer = Invoke-MgGraphRequest -Method GET -Uri $uri -ErrorAction Stop
+                foreach ($m in $treffer.value) {
+                    $null = Invoke-MgGraphRequest -Method DELETE -Uri "$script:ziel/$($m.id)" -ErrorAction Stop
+                    $weg++
+                }
                 Write-Progress -Activity 'Lösche Testnachrichten' -Status "$weg gelöscht"
+            } while ($treffer.value.Count -gt 0)
+            Write-Progress -Activity 'Lösche Testnachrichten' -Completed
+            return $weg
+        }
+
+        function New-TestMessage {
+            param([datetime]$Zeitpunkt, [string]$Betreff)
+
+            $stempel = $Zeitpunkt.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            $rumpf = @{
+                subject      = $Betreff
+                body         = @{ contentType = 'Text'; content = 'Testnachricht zur Prüfung datumsabhängiger Funktionen.' }
+                toRecipients = @(@{ emailAddress = @{ address = $script:kontext.Account } })
+                isRead       = (-not $script:Unread)
+                singleValueExtendedProperties = @(
+                    @{ id = 'SystemTime 0x0E06'; value = $stempel }   # PR_MESSAGE_DELIVERY_TIME
+                    @{ id = 'SystemTime 0x0039'; value = $stempel }   # PR_CLIENT_SUBMIT_TIME
+                    @{ id = 'Integer 0x0E07';    value = "$script:flags" }
+                )
+                attachments  = @(@{
+                    '@odata.type' = '#microsoft.graph.fileAttachment'
+                    name          = 'fuelldaten.bin'
+                    contentBytes  = $script:b64
+                })
             }
-        } while ($treffer.Items.Count -gt 0)
 
-        Write-Progress -Activity 'Lösche Testnachrichten' -Completed
-        return $weg
+            for ($versuch = 1; $versuch -le 5; $versuch++) {
+                try { $null = Invoke-MgGraphRequest -Method POST -Uri $script:ziel -Body $rumpf -ErrorAction Stop; return }
+                catch {
+                    $code = $_.Exception.Response.StatusCode.value__
+                    if ($code -ne 429 -and $code -ne 503) { throw }
+                    Write-Warning "Graph bremst (HTTP $code), warte 10 s"
+                    Start-Sleep -Seconds 10
+                }
+            }
+            throw 'Graph bremst dauerhaft - Lauf abgebrochen.'
+        }
     }
+    # ----------------------------------------------------------------- Exchange Online / Graph
+    elseif ($Online) {
 
-    function New-TestMessage {
-        param([datetime]$Zeitpunkt, [string]$Betreff)
+        # Graph nimmt Anlagen beim Erstellen nur bis 3 MB in einem Rutsch; darüber braucht es
+        # eine Upload-Session. Lieber hier abbrechen als nach 400 Nachrichten.
+        if (-not $Remove -and $groesse -gt 3MB) {
+            throw "MsgSize $MsgSize ($groesse Bytes) ist zu groß für Graph (Grenze 3 MB je Anlage). Kleinere Anlage und mehr Nachrichten verwenden."
+        }
 
-        $m = New-Object Microsoft.Exchange.WebServices.Data.EmailMessage($script:svc)
-        $m.Subject = $Betreff
-        $m.Body    = 'Testnachricht zur Prüfung datumsabhängiger Funktionen.'
-        $m.From    = $TargetMailbox
-        $m.ToRecipients.Add($TargetMailbox) | Out-Null
-        $m.SetExtendedProperty($script:propLieferung, $Zeitpunkt)
-        $m.SetExtendedProperty($script:propVersand,   $Zeitpunkt)
-        $m.SetExtendedProperty($script:propFlags,     $script:flags)
-        # Bytes statt Dateiname: keine Temp-Datei, die liegen bleibt.
-        $m.Attachments.AddFileAttachment('fuelldaten.bin', $script:fuell) | Out-Null
-        $m.Save($script:ordner.Id)
+        if (-not $ClientSecret) { $ClientSecret = Read-Host 'Client Secret' -AsSecureString }
+        $geheim = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+                      [Runtime.InteropServices.Marshal]::SecureStringToBSTR($ClientSecret))
+
+        $token = (Invoke-RestMethod -Method Post -Uri "https://login.microsoftonline.com/$TenantId/oauth2/v2.0/token" -Body @{
+            client_id     = $ClientId
+            client_secret = $geheim
+            scope         = 'https://graph.microsoft.com/.default'
+            grant_type    = 'client_credentials'
+        }).access_token
+        $geheim = $null
+        Write-Verbose 'Graph-Token erhalten'
+
+        $kopf  = @{ Authorization = "Bearer $token"; 'Content-Type' = 'application/json' }
+        $ziel  = "https://graph.microsoft.com/v1.0/users/$TargetMailbox/mailFolders/$($Folder.ToLower())/messages"
+        if (-not $Remove) { $b64 = [Convert]::ToBase64String($fuell) }
+
+        function Remove-TestMessages {
+            $weg = 0
+            do {
+                $treffer = Invoke-RestMethod -Method Get -Headers $script:kopf `
+                    -Uri ("{0}?`$filter=startswith(subject,'{1}')&`$select=id&`$top=50" -f $script:ziel, $script:filterPraefix)
+                foreach ($m in $treffer.value) {
+                    Invoke-RestMethod -Method Delete -Headers $script:kopf -Uri "$script:ziel/$($m.id)" | Out-Null
+                    $weg++
+                }
+                Write-Progress -Activity 'Lösche Testnachrichten' -Status "$weg gelöscht"
+            } while ($treffer.value.Count -gt 0)
+            Write-Progress -Activity 'Lösche Testnachrichten' -Completed
+            return $weg
+        }
+
+        function New-TestMessage {
+            param([datetime]$Zeitpunkt, [string]$Betreff)
+
+            $stempel = $Zeitpunkt.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            $rumpf = @{
+                subject      = $Betreff
+                body         = @{ contentType = 'Text'; content = 'Testnachricht zur Prüfung datumsabhängiger Funktionen.' }
+                from         = @{ emailAddress = @{ address = $TargetMailbox } }
+                toRecipients = @(@{ emailAddress = @{ address = $TargetMailbox } })
+                isRead       = (-not $script:Unread)
+                singleValueExtendedProperties = @(
+                    @{ id = 'SystemTime 0x0E06'; value = $stempel }   # PR_MESSAGE_DELIVERY_TIME
+                    @{ id = 'SystemTime 0x0039'; value = $stempel }   # PR_CLIENT_SUBMIT_TIME
+                    @{ id = 'Integer 0x0E07';    value = "$script:flags" }
+                )
+                attachments  = @(@{
+                    '@odata.type' = '#microsoft.graph.fileAttachment'
+                    name          = 'fuelldaten.bin'
+                    contentBytes  = $script:b64
+                })
+            } | ConvertTo-Json -Depth 6 -Compress
+
+            # Graph wirft bei Last 429 mit Retry-After. Ohne Behandlung bricht ein langer
+            # Lauf mitten im Zeitraum ab und hinterlässt ein halb gefülltes Postfach.
+            for ($versuch = 1; $versuch -le 5; $versuch++) {
+                try {
+                    Invoke-RestMethod -Method Post -Uri $script:ziel -Headers $script:kopf -Body $rumpf | Out-Null
+                    return
+                }
+                catch {
+                    $code = $_.Exception.Response.StatusCode.value__
+                    if ($code -ne 429 -and $code -ne 503) { throw }
+                    $warte = 10
+                    try { $warte = [int]$_.Exception.Response.Headers['Retry-After'] } catch { }
+                    Write-Warning "Graph bremst (HTTP $code), warte $warte s"
+                    Start-Sleep -Seconds $warte
+                }
+            }
+            throw 'Graph bremst dauerhaft - Lauf abgebrochen.'
+        }
     }
-}
+    # ------------------------------------------------------------------ Exchange Server / EWS
+    else {
 
-# ------------------------------------------------------------------------------ Hauptlauf
-if ($Remove) {
-    Write-Host ("Lösche Testnachrichten aus {0} / {1}" -f $TargetMailbox, $Folder)
-    $weg = Remove-TestMessages
-    Write-Host "Fertig: $weg Nachrichten gelöscht"
-    return
-}
+        # Die DLL liegt auf jedem Exchange-Server im Bin-Verzeichnis. Erst dort suchen, dann
+        # an den Orten, wo das Managed-API-Paket oder NuGet sie ablegt.
+        $dll = @(
+            "$env:ExchangeInstallPath\Bin\Microsoft.Exchange.WebServices.dll"
+            'C:\Program Files\Microsoft\Exchange\Web Services\2.2\Microsoft.Exchange.WebServices.dll'
+            'C:\Program Files\PackageManagement\NuGet\Packages\Microsoft.Exchange.WebServices.2.2\lib\40\Microsoft.Exchange.WebServices.dll'
+        ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 
-$heute   = Get-Date
-$gesamt  = $NumDaysBack * $MsgsPerDay
-$fehler  = 0
-$erzeugt = 0
-$abstand = [int](600 / [Math]::Max($MsgsPerDay, 1))   # Nachrichten über den Arbeitstag verteilen
+        if (-not $dll) {
+            throw "Microsoft.Exchange.WebServices.dll nicht gefunden. Auf einem Exchange-Server liegt sie unter <ExchangeInstallPath>\Bin, sonst per 'Install-Package Microsoft.Exchange.WebServices -ProviderName NuGet' holen und -EwsUrl angeben."
+        }
+        Write-Verbose "EWS Managed API: $dll"
+        Add-Type -Path $dll
 
-# Der Modustext haengt am Parametersatz, nicht an einzelnen Schaltern: eine Abfrage auf
-# $Online allein wuerde den delegierten Lauf als "EWS" ausgeben. Ein kuenftiger vierter
-# Modus faellt hier auf, statt still einen falschen Namen zu erben.
-$modus = switch ($PSCmdlet.ParameterSetName) {
-    'OnPrem'    { 'EWS' }
-    'Delegated' { 'Graph, delegiert (eigenes Postfach)' }
-    'Online'    { 'Graph, App-Berechtigung' }
-    default     { "unbenannt: $($PSCmdlet.ParameterSetName)" }
-}
-Write-Host ("Ziel: {0} / {1}   Modus: {2}" -f $TargetMailbox, $Folder, $modus)
-# Kleine Laeufe als "0,00 GB" auszugeben hilft niemandem - Einheit nach Groesse waehlen.
-function Format-Menge {
-    param([double]$Bytes)
-    if ($Bytes -ge 1GB) { '{0:N2} GB' -f ($Bytes / 1GB) }
-    elseif ($Bytes -ge 1MB) { '{0:N1} MB' -f ($Bytes / 1MB) }
-    else { '{0:N0} KB' -f ($Bytes / 1KB) }
-}
+        if ($SkipCertificateCheck) {
+            # Nur fuer den Exchange-Host: die EWS Managed API kennt keinen Rueckruf je Anfrage,
+            # also der prozessweite, eingeschraenkt auf die Hostnamen und am Ende zurueckgesetzt.
+            # Andere Ziele (etwa Anmeldedienste) werden weiter geprueft.
+            $script:zertHosts = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            if ($EwsUrl) { [void]$script:zertHosts.Add(([Uri]$EwsUrl).Host) }
+            else {
+                $domain = ($TargetMailbox -split '@')[-1]
+                [void]$script:zertHosts.Add("autodiscover.$domain"); [void]$script:zertHosts.Add($domain)
+            }
+            $zertErlaubt = $script:zertHosts
+            $script:zertVorher = [System.Net.ServicePointManager]::ServerCertificateValidationCallback
+            $script:zertGesetzt = $true
+            [System.Net.ServicePointManager]::ServerCertificateValidationCallback = {
+                param($sender, $certificate, $chain, $sslPolicyErrors)
+                if ($sslPolicyErrors -eq [System.Net.Security.SslPolicyErrors]::None) { return $true }
+                $request = $sender -as [System.Net.HttpWebRequest]
+                return ($null -ne $request -and $zertErlaubt.Contains($request.RequestUri.Host))
+            }.GetNewClosure()
+        }
 
-Write-Host ("Plan: {0} Nachrichten à {1:N0} KB = {2} über {3} Tage" -f `
-    $gesamt, ($groesse / 1KB), (Format-Menge ($gesamt * $groesse)), $NumDaysBack)
+        $svc = New-Object Microsoft.Exchange.WebServices.Data.ExchangeService(
+                   [Microsoft.Exchange.WebServices.Data.ExchangeVersion]::Exchange2013_SP1)
 
-for ($i = 0; $i -lt $NumDaysBack; $i++) {
-    $tag = $heute.AddDays(-$i).Date.AddHours(8)
+        if ($Credential) { $svc.Credentials = $Credential.GetNetworkCredential() }
+        else             { $svc.UseDefaultCredentials = $true }
 
-    for ($j = 0; $j -lt $MsgsPerDay; $j++) {
+        if ($EwsUrl) { $svc.Url = [Uri]$EwsUrl }
+        else {
+            Write-Verbose "Autodiscover für $TargetMailbox"
+            $svc.AutodiscoverUrl($TargetMailbox, { $true })
+        }
+        Write-Verbose "EWS-Endpunkt: $($svc.Url)"
+        # Autodiscover kann auf einen vorher unbekannten Host zeigen.
+        if ($SkipCertificateCheck) { [void]$script:zertHosts.Add($svc.Url.Host) }
+
+        if ($Impersonate) {
+            $svc.ImpersonatedUserId = New-Object Microsoft.Exchange.WebServices.Data.ImpersonatedUserId(
+                [Microsoft.Exchange.WebServices.Data.ConnectingIdType]::SmtpAddress, $TargetMailbox)
+        }
+
+        # Ordner über die Adresse des Postfachs binden - so funktioniert es mit Vollzugriff
+        # genauso wie mit Impersonation.
+        # [Typ]::$Variable trägt bei Enums nicht zuverlässig - Enum::Parse ist der sichere Weg.
+        $wkf = [Enum]::Parse([Microsoft.Exchange.WebServices.Data.WellKnownFolderName], $Folder)
+        $ordnerId = New-Object Microsoft.Exchange.WebServices.Data.FolderId($wkf, $TargetMailbox)
+
+        # EWS meldet fehlenden Zugriff als "Connection did not succeed. Try again later." -
+        # das liest sich wie ein Netzwerkproblem und schickt einen auf die falsche Spur.
+        # Darum hier die tatsächlich wahrscheinliche Ursache nennen.
         try {
-            New-TestMessage -Zeitpunkt $tag.AddMinutes($j * $abstand) `
-                            -Betreff ("{0}{1} / {2}" -f $betreffPraefix, ($i + 1), ($j + 1))
-            $erzeugt++
+            $script:ordner = [Microsoft.Exchange.WebServices.Data.Folder]::Bind($svc, $ordnerId)
         }
         catch {
-            $fehler++
-            Write-Warning ("Tag {0}, Nachricht {1}: {2}" -f ($i + 1), ($j + 1), $_.Exception.Message)
-            if ($fehler -ge 5 -and $erzeugt -eq 0) { throw 'Fünf Fehler ohne eine einzige erfolgreiche Nachricht - Abbruch.' }
+            $m = $_.Exception.Message
+            if ($m -match 'Cannot open mailbox|Connection did not succeed|ErrorAccessDenied') {
+                throw ("Zugriff auf $TargetMailbox nicht möglich. EWS meldet: $m`n" +
+                       "Wahrscheinlich fehlt die Berechtigung. Entweder Vollzugriff vergeben:`n" +
+                       "  Add-MailboxPermission -Identity '$TargetMailbox' -User '$env:USERDOMAIN\$env:USERNAME' -AccessRights FullAccess`n" +
+                       "oder mit -Impersonate arbeiten (braucht die RBAC-Rolle ApplicationImpersonation).")
+            }
+            if ($m -match '401|Unauthorized') {
+                throw ("Anmeldung an $($svc.Url) abgewiesen (401). EWS meldet: $m`n" +
+                       "Läuft das Skript auf dem Exchange-Server selbst, sperrt Windows den Zugriff über einen " +
+                       "anderen Namen als den Computernamen (NTLM-Loopback). Dann -EwsUrl mit dem Servernamen " +
+                       "angeben, nicht mit dem Namen des Lastausgleichs.")
+            }
+            throw
+        }
+
+        $script:propLieferung = New-Object Microsoft.Exchange.WebServices.Data.ExtendedPropertyDefinition(0x0E06, [Microsoft.Exchange.WebServices.Data.MapiPropertyType]::SystemTime)
+        $script:propVersand   = New-Object Microsoft.Exchange.WebServices.Data.ExtendedPropertyDefinition(0x0039, [Microsoft.Exchange.WebServices.Data.MapiPropertyType]::SystemTime)
+        $script:propFlags     = New-Object Microsoft.Exchange.WebServices.Data.ExtendedPropertyDefinition(0x0E07, [Microsoft.Exchange.WebServices.Data.MapiPropertyType]::Integer)
+        $script:svc = $svc
+
+        function Remove-TestMessages {
+            $weg = 0
+            $filter = New-Object 'Microsoft.Exchange.WebServices.Data.SearchFilter+ContainsSubstring'(
+                [Microsoft.Exchange.WebServices.Data.ItemSchema]::Subject, $script:betreffPraefix)
+            $sicht = New-Object Microsoft.Exchange.WebServices.Data.ItemView(100)
+
+            do {
+                $treffer = $script:ordner.FindItems($filter, $sicht)
+                if ($treffer.Items.Count -gt 0) {
+                    # Typisierte Liste: ein PowerShell-Array aus object[] bindet nicht an
+                    # IEnumerable<ItemId>, DeleteItems scheitert dann an der Signatur.
+                    $ids = New-Object 'System.Collections.Generic.List[Microsoft.Exchange.WebServices.Data.ItemId]'
+                    foreach ($it in $treffer.Items) { $ids.Add($it.Id) }
+                    # HardDelete, damit der Platz wirklich frei wird. Bei Litigation Hold oder
+                    # Single Item Recovery bleiben die Elemente dennoch in Recoverable Items.
+                    $script:svc.DeleteItems($ids, [Microsoft.Exchange.WebServices.Data.DeleteMode]::HardDelete, $null, $null) | Out-Null
+                    $weg += $treffer.Items.Count
+                    Write-Progress -Activity 'Lösche Testnachrichten' -Status "$weg gelöscht"
+                }
+            } while ($treffer.Items.Count -gt 0)
+
+            Write-Progress -Activity 'Lösche Testnachrichten' -Completed
+            return $weg
+        }
+
+        function New-TestMessage {
+            param([datetime]$Zeitpunkt, [string]$Betreff)
+
+            $m = New-Object Microsoft.Exchange.WebServices.Data.EmailMessage($script:svc)
+            $m.Subject = $Betreff
+            $m.Body    = 'Testnachricht zur Prüfung datumsabhängiger Funktionen.'
+            $m.From    = $TargetMailbox
+            $m.ToRecipients.Add($TargetMailbox) | Out-Null
+            $m.SetExtendedProperty($script:propLieferung, $Zeitpunkt)
+            $m.SetExtendedProperty($script:propVersand,   $Zeitpunkt)
+            $m.SetExtendedProperty($script:propFlags,     $script:flags)
+            # Bytes statt Dateiname: keine Temp-Datei, die liegen bleibt.
+            $m.Attachments.AddFileAttachment('fuelldaten.bin', $script:fuell) | Out-Null
+            $m.Save($script:ordner.Id)
         }
     }
 
-    Write-Progress -Activity 'Erzeuge Nachrichten' `
-                   -Status ("Tag $($i + 1) von $NumDaysBack - $erzeugt erzeugt, $fehler Fehler") `
-                   -PercentComplete (($i / $NumDaysBack) * 100)
-}
-Write-Progress -Activity 'Erzeuge Nachrichten' -Completed
+    # ------------------------------------------------------------------------------ Hauptlauf
+    if ($Remove) {
+        Write-Host ("Lösche Testnachrichten aus {0} / {1}" -f $TargetMailbox, $Folder)
+        $weg = Remove-TestMessages
+        Write-Host "Fertig: $weg Nachrichten gelöscht"
+        return
+    }
 
-Write-Host ("Fertig: {0} Nachrichten erzeugt, {1} Fehler, rund {2} geschrieben" -f `
-    $erzeugt, $fehler, (Format-Menge ($erzeugt * $groesse)))
+    $heute   = Get-Date
+    $gesamt  = $NumDaysBack * $MsgsPerDay
+    $fehler  = 0
+    $erzeugt = 0
+    $abstand = [int](600 / [Math]::Max($MsgsPerDay, 1))   # Nachrichten über den Arbeitstag verteilen
+
+    # Der Modustext haengt am Parametersatz, nicht an einzelnen Schaltern: eine Abfrage auf
+    # $Online allein wuerde den delegierten Lauf als "EWS" ausgeben. Ein kuenftiger vierter
+    # Modus faellt hier auf, statt still einen falschen Namen zu erben.
+    $modus = switch ($PSCmdlet.ParameterSetName) {
+        'OnPrem'    { 'EWS' }
+        'Delegated' { 'Graph, delegiert (eigenes Postfach)' }
+        'Online'    { 'Graph, App-Berechtigung' }
+        default     { "unbenannt: $($PSCmdlet.ParameterSetName)" }
+    }
+    Write-Host ("Ziel: {0} / {1}   Modus: {2}" -f $TargetMailbox, $Folder, $modus)
+    # Kleine Laeufe als "0,00 GB" auszugeben hilft niemandem - Einheit nach Groesse waehlen.
+    function Format-Menge {
+        param([double]$Bytes)
+        if ($Bytes -ge 1GB) { '{0:N2} GB' -f ($Bytes / 1GB) }
+        elseif ($Bytes -ge 1MB) { '{0:N1} MB' -f ($Bytes / 1MB) }
+        else { '{0:N0} KB' -f ($Bytes / 1KB) }
+    }
+
+    Write-Host ("Plan: {0} Nachrichten à {1:N0} KB = {2} über {3} Tage" -f `
+        $gesamt, ($groesse / 1KB), (Format-Menge ($gesamt * $groesse)), $NumDaysBack)
+
+    for ($i = 0; $i -lt $NumDaysBack; $i++) {
+        $tag = $heute.AddDays(-$i).Date.AddHours(8)
+
+        for ($j = 0; $j -lt $MsgsPerDay; $j++) {
+            try {
+                New-TestMessage -Zeitpunkt $tag.AddMinutes($j * $abstand) `
+                                -Betreff ("{0}{1} / {2}" -f $betreffPraefix, ($i + 1), ($j + 1))
+                $erzeugt++
+            }
+            catch {
+                $fehler++
+                Write-Warning ("Tag {0}, Nachricht {1}: {2}" -f ($i + 1), ($j + 1), $_.Exception.Message)
+                if ($fehler -ge 5 -and $erzeugt -eq 0) { throw 'Fünf Fehler ohne eine einzige erfolgreiche Nachricht - Abbruch.' }
+            }
+        }
+
+        Write-Progress -Activity 'Erzeuge Nachrichten' `
+                       -Status ("Tag $($i + 1) von $NumDaysBack - $erzeugt erzeugt, $fehler Fehler") `
+                       -PercentComplete (($i / $NumDaysBack) * 100)
+    }
+    Write-Progress -Activity 'Erzeuge Nachrichten' -Completed
+
+    Write-Host ("Fertig: {0} Nachrichten erzeugt, {1} Fehler, rund {2} geschrieben" -f `
+        $erzeugt, $fehler, (Format-Menge ($erzeugt * $groesse)))
+}
+finally {
+    if ($script:zertGesetzt) {
+        [System.Net.ServicePointManager]::ServerCertificateValidationCallback = $script:zertVorher
+    }
+}
 if ($fehler -gt 0) { exit 1 }

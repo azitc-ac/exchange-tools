@@ -31,7 +31,7 @@ Exchange Online wird von Microsoft nicht mehr unterstützt.
 | `-EwsUrl` | EWS-Endpunkt, falls Autodiscover nicht greift |
 | `-Credential` | Anderes Konto als das angemeldete |
 | `-Impersonate` | Über Impersonation statt Vollzugriff |
-| `-SkipCertificateCheck` | Zertifikatsprüfung aus (Testumgebungen) |
+| `-SkipCertificateCheck` | Nimmt ein ungültiges (z. B. selbstsigniertes) Zertifikat an – nur für den Exchange-Host (EWS-URL bzw. Autodiscover), andere Ziele bleiben geprüft; am Ende zurückgesetzt |
 | `-Online` | Gegen Exchange Online über Graph, mit `-TenantId`, `-ClientId`, `-ClientSecret` |
 | `-Delegated` | Gegen Exchange Online über Graph, aber nur in das **eigene** Postfach – ohne App-Registrierung und ohne Adminrechte |
 

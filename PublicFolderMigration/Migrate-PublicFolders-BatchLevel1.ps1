@@ -13,7 +13,8 @@
 param(
     [string]$Url,
     [string]$AutodiscoverUrl,
-    [string]$OUforMBX
+    [string]$OUforMBX,
+    [switch]$SkipCertificateCheck
 )
 
 # Source migration script
@@ -165,6 +166,7 @@ foreach ($folder in $level1Folders) {
     if ($Url) { $params['Url'] = $Url }
     if ($AutodiscoverUrl) { $params['AutodiscoverUrl'] = $AutodiscoverUrl }
     if ($OUforMBX) { $params['OUforMBX'] = $OUforMBX }
+    if ($SkipCertificateCheck) { $params['SkipCertificateCheck'] = $true }
     if ($PSCmdlet.ShouldProcess($sourcePath)) {
         $params['Confirm'] = $false
     }

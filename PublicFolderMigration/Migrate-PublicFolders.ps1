@@ -5,7 +5,8 @@
     Notes:
       - PS 5.1 compatible, supports -WhatIf / -Confirm
       - OGV for PF/OU selection retained
-      - TLS validation bypass enabled (like original)
+      - TLS certificates are validated; -SkipCertificateCheck accepts an invalid
+        certificate for the Exchange host only (since 1.1.0)
 #>
 
 [CmdletBinding(SupportsShouldProcess=$true)]
@@ -20,11 +21,13 @@ param(
     [string]$Url,
     [string]$AutodiscoverUrl,
     [string]$AdditionalAdminSam,
-    [long]$MaxItemSize = 10MB  # Skip items larger than this (10MB default)
+    [long]$MaxItemSize = 10MB,  # Skip items larger than this (10MB default)
+    # Accept an invalid (e.g. self-signed) certificate, but only for the Exchange host.
+    [switch]$SkipCertificateCheck
 )
 
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.0.0'
+$script:Version = '1.1.0'
 
 
 # Load functions
@@ -192,8 +195,8 @@ if (-not $PublicFolderPath) {
     # Two separate EWS instances
     # $service      → PF access (with PF routing headers set)
     # $targetService → target mailbox access with impersonation
-    $service       = Connect-Exchange -MailboxName $adminMbxSmtp -Url $Url
-    $targetService = Connect-Exchange -MailboxName $adminMbxSmtp -Url $Url
+    $service       = Connect-Exchange -MailboxName $adminMbxSmtp -Url $Url -SkipCertificateCheck:$SkipCertificateCheck
+    $targetService = Connect-Exchange -MailboxName $adminMbxSmtp -Url $Url -SkipCertificateCheck:$SkipCertificateCheck
 
     # Set impersonation on target mailbox (requires ApplicationImpersonation role)
     $targetService.ImpersonatedUserId = New-Object Microsoft.Exchange.WebServices.Data.ImpersonatedUserId(
@@ -602,6 +605,17 @@ if (-not $PublicFolderPath) {
     Write-Host ("  Dauer              : {0:00}:{1:00}:{2:00}" -f $dur.Hours,$dur.Minutes,$dur.Seconds)
     Write-Host "Fertig." -ForegroundColor Green
 }
+catch {
+    # The first EWS call - wherever it happens - surfaces a certificate problem.
+    if (-not $SkipCertificateCheck -and (Test-CertificateFailure $_)) {
+        $hint = "The server certificate of the Exchange server is not trusted ({0}). " +
+                "For a self-signed Exchange certificate run again with -SkipCertificateCheck " +
+                "(accepted for the Exchange host only)."
+        throw ($hint -f $_.Exception.Message)
+    }
+    throw
+}
 finally {
+    Restore-CertificateValidation
     Stop-Transcript | Out-Null
 }

@@ -5,7 +5,8 @@
     Notes:
       - PowerShell 5.1 compatible
       - Uses EWS Managed API (WIA/Default Credentials)
-      - TLS validation bypass is active (same as original)
+      - TLS certificates are validated; Connect-Exchange -SkipCertificateCheck accepts an
+        invalid certificate for the Exchange host only
 #>
 
 function Load-EWSManagedAPI {
@@ -60,42 +61,70 @@ function Load-EWSManagedAPI {
     throw
 }
 
-function Handle-SSL {
+function Enable-HostCertificateBypass {
+    <#
+      Accepts invalid server certificates ONLY for the given host names (e.g. a self-signed
+      Exchange certificate). Every other host - including Microsoft sign-in endpoints - is still
+      validated. The EWS Managed API offers no per-request hook, so the process-wide callback is
+      used, restricted by host and reset by Restore-CertificateValidation.
+    #>
     [CmdletBinding()]
-    param()
-    # Trust-all TLS policy (accepts self-signed/internal certificates) – security risk in production
-    $Provider = New-Object Microsoft.CSharp.CSharpCodeProvider
-    $Params = New-Object System.CodeDom.Compiler.CompilerParameters
-    $Params.GenerateExecutable = $False
-    $Params.GenerateInMemory   = $True
-    $Params.IncludeDebugInformation = $False
-    [void]$Params.ReferencedAssemblies.Add("System.DLL")
-$TASource=@'
-namespace Local.ToolkitExtensions.Net.CertificatePolicy{
-  public class TrustAll : System.Net.ICertificatePolicy {
-    public TrustAll() { }
-    public bool CheckValidationResult(System.Net.ServicePoint sp,
-      System.Security.Cryptography.X509Certificates.X509Certificate cert,
-      System.Net.WebRequest req, int problem) {
-      return true;
+    param([Parameter(Mandatory=$true)][string[]]$HostName)
+    if ($null -eq $script:CertBypassHosts) {
+        $script:CertBypassHosts = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        $script:CertCallbackBefore = [System.Net.ServicePointManager]::ServerCertificateValidationCallback
+        $allowed = $script:CertBypassHosts   # captured by the closure; later Add() calls stay visible
+        [System.Net.ServicePointManager]::ServerCertificateValidationCallback = {
+            param($sender, $certificate, $chain, $sslPolicyErrors)
+            if ($sslPolicyErrors -eq [System.Net.Security.SslPolicyErrors]::None) { return $true }
+            $request = $sender -as [System.Net.HttpWebRequest]
+            return ($null -ne $request -and $allowed.Contains($request.RequestUri.Host))
+        }.GetNewClosure()
     }
-  }
+    foreach ($h in $HostName) { if ($h) { [void]$script:CertBypassHosts.Add($h) } }
+    Write-Verbose ("Certificate check skipped for: {0}" -f (@($script:CertBypassHosts) -join ', '))
 }
-'@
-    $TAResults   = $Provider.CompileAssemblyFromSource($Params,$TASource)
-    $TAAssembly  = $TAResults.CompiledAssembly
-    $TrustAll    = $TAAssembly.CreateInstance("Local.ToolkitExtensions.Net.CertificatePolicy.TrustAll")
-    [System.Net.ServicePointManager]::CertificatePolicy = $TrustAll
+
+function Restore-CertificateValidation {
+    # Puts back whatever callback was active before Enable-HostCertificateBypass.
+    if ($null -eq $script:CertBypassHosts) { return }
+    [System.Net.ServicePointManager]::ServerCertificateValidationCallback = $script:CertCallbackBefore
+    $script:CertBypassHosts = $null
+    $script:CertCallbackBefore = $null
+}
+
+function Test-CertificateFailure {
+    # True if the exception chain shows a TLS certificate validation failure.
+    param($ErrorRecord)
+    $e = if ($ErrorRecord -is [System.Management.Automation.ErrorRecord]) { $ErrorRecord.Exception } else { $ErrorRecord }
+    while ($e) {
+        if ($e -is [System.Security.Authentication.AuthenticationException]) { return $true }
+        if ($e -is [System.Net.WebException] -and $e.Status -eq [System.Net.WebExceptionStatus]::TrustFailure) { return $true }
+        $e = $e.InnerException
+    }
+    return $false
 }
 
 function Connect-Exchange {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory=$true)][string]$MailboxName,
-        [Parameter()][string]$Url
+        [Parameter()][string]$Url,
+        # Accept an invalid (e.g. self-signed) certificate, but only for the Exchange host(s) used here.
+        [switch]$SkipCertificateCheck
     )
     Load-EWSManagedAPI
-    Handle-SSL
+
+    if ($SkipCertificateCheck) {
+        $hosts = @('localhost', $env:COMPUTERNAME)
+        try { $hosts += [System.Net.Dns]::GetHostEntry($env:COMPUTERNAME).HostName } catch {}
+        if ($Url) { $hosts += ([System.Uri]$Url).Host }
+        else {
+            $domain = ($MailboxName -split '@')[-1]
+            $hosts += @("autodiscover.$domain", $domain)
+        }
+        Enable-HostCertificateBypass -HostName $hosts
+    }
 
     $ExchangeVersion = [Microsoft.Exchange.WebServices.Data.ExchangeVersion]::Exchange2010_SP2
     $service = New-Object Microsoft.Exchange.WebServices.Data.ExchangeService($ExchangeVersion)
@@ -146,6 +175,8 @@ function Connect-Exchange {
     }
 
     if (-not $service.Url) { throw ("Error connecting to EWS (Mailbox '{0}')." -f $MailboxName) }
+    # Autodiscover may have returned a host that was not known beforehand.
+    if ($SkipCertificateCheck) { Enable-HostCertificateBypass -HostName $service.Url.Host }
     return $service
 }
 

@@ -150,6 +150,26 @@ Disables mail-enabled PF and assigns addresses to target mailbox.
 | AutodiscoverUrl | string | (auto-derive) | Explicit Autodiscover URL |
 | AdditionalAdminSam | string | (none) | Additional Owner |
 | MaxItemSize | long | 10MB | Items larger than this are skipped (logged as oversized) and do not abort the run |
+| SkipCertificateCheck | switch | false | Accept an invalid (e.g. self-signed) server certificate – for the Exchange host only, see [Certificate validation](#certificate-validation) |
+
+## Certificate validation
+
+> **Behavior change in 1.1.0:** self-signed Exchange certificates now need `-SkipCertificateCheck`.
+> Up to 1.0.0 the script switched certificate validation off for the whole PowerShell process on every run.
+
+The server certificate is validated by default. Certificates issued by an internal CA that the server trusts
+(e.g. AD CS on domain-joined machines) keep working without any switch. If the run stops with
+*"The server certificate of the Exchange server is not trusted"*, run again with `-SkipCertificateCheck`:
+
+```powershell
+.\Migrate-PublicFolders.ps1 -PublicFolderPath '\Projects' -SkipCertificateCheck
+.\Migrate-PublicFolders-BatchLevel1.ps1 -SkipCertificateCheck
+```
+
+The exception applies **only** to the Exchange host(s) used for EWS (the `-Url` host, `localhost`, the
+local computer name and FQDN, and a host returned by Autodiscover). Every other connection made from the same
+session – for example to Microsoft sign-in endpoints – is still validated, and the previous setting is restored
+when the script ends, also after an error.
 
 ## Handling Oversized / Corrupt Items
 
@@ -261,7 +281,7 @@ Usually caused by items that are too large or corrupt for EWS `Copy()`.
 ## Known Limitations
 
 1. **Exchange on a domain controller:** mailbox store provisioning is often delayed (configuration not supported by Microsoft); the script retries access, a re-run continues with the existing mailbox
-2. **TLS bypass:** certificate validation is disabled (trust-all policy) so that self-signed or internal certificates work – not suitable where strict certificate validation is required
+2. **Certificate exception per process:** the EWS Managed API has no per-request certificate hook, so `-SkipCertificateCheck` uses the process-wide callback, restricted to the Exchange host and reset at the end; a TLS connection to that host that is already open stays reusable within the same session
 3. **No hierarchy-only:** Parent folders must be migrated first
 
 ## License
