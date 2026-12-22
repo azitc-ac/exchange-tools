@@ -225,8 +225,9 @@ try {
         }
 
         if (-not $ClientSecret) { $ClientSecret = Read-Host 'Client Secret' -AsSecureString }
-        $geheim = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
-                      [Runtime.InteropServices.Marshal]::SecureStringToBSTR($ClientSecret))
+        # Über NetworkCredential statt Marshal: dort gibt .NET den nicht verwalteten
+        # Zwischenspeicher selbst frei; ein eigener BSTR bliebe bis Prozessende im Speicher.
+        $geheim = (New-Object System.Management.Automation.PSCredential('client', $ClientSecret)).GetNetworkCredential().Password
 
         $token = (Invoke-RestMethod -Method Post -Uri "https://login.microsoftonline.com/$TenantId/oauth2/v2.0/token" -Body @{
             client_id     = $ClientId

@@ -865,10 +865,12 @@ if ($issues -contains 'CngProvider') {
             $pfxPassword = Read-Host -AsSecureString -Prompt 'Enter a temporary PFX password'
             $pfxConfirm  = Read-Host -AsSecureString -Prompt 'Confirm the PFX password'
 
-            $p1 = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($pfxPassword))
-            $p2 = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($pfxConfirm))
+            # Klartext nur für den Vergleich und sofort wieder weg. NetworkCredential statt
+            # Marshal: dort gibt .NET den nicht verwalteten Zwischenspeicher selbst frei.
+            $gleich = (New-Object System.Management.Automation.PSCredential('pfx', $pfxPassword)).GetNetworkCredential().Password -ceq
+                      (New-Object System.Management.Automation.PSCredential('pfx', $pfxConfirm)).GetNetworkCredential().Password
 
-            if ($p1 -ne $p2) {
+            if (-not $gleich) {
                 Write-Problem 'Passwords do not match. Conversion aborted.'
             }
             else {
@@ -910,7 +912,8 @@ if ($issues -contains 'CngProvider') {
                         -Impact 'Installs the certificate into LocalMachine\My with an explicitly forced legacy CSP.'
 
                     if ($ok2) {
-                        $certutilOut = certutil -p $p1 -csp 'Microsoft RSA SChannel Cryptographic Provider' -importpfx $pfxPath 2>&1 | Out-String
+                        # certutil braucht das Kennwort im Klartext - erst hier umwandeln, nicht vorhalten.
+                        $certutilOut = certutil -p ((New-Object System.Management.Automation.PSCredential('pfx', $pfxPassword)).GetNetworkCredential().Password) -csp 'Microsoft RSA SChannel Cryptographic Provider' -importpfx $pfxPath 2>&1 | Out-String
                         Write-Host $certutilOut -ForegroundColor DarkGray
                         Add-ChangeLogEntry 'Forced CSP import via certutil'
 
@@ -939,9 +942,9 @@ if ($issues -contains 'CngProvider') {
                 Remove-Item -Path $pfxPath -Force -ErrorAction SilentlyContinue
                 Write-Info 'Temporary PFX file removed.'
             }
-            # Clear plaintext passwords from memory
-            $p1 = $null
-            $p2 = $null
+            # Kein Klartext-Kennwort in einer Variable: es wird nur dort umgewandelt, wo es
+            # gebraucht wird (Vergleich, certutil). Das Ergebnis des Vergleichs ist kein Geheimnis.
+            $gleich = $null
             [GC]::Collect()
         }
 
