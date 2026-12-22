@@ -52,6 +52,21 @@ $script:TextTable = @{
     de = @{
         WindowTitle    = 'Log Viewer'
         Open           = 'Öffnen…'
+        Smtp           = 'Exchange-SMTP…'
+        SmtpTip        = 'Liest die Ordner der SMTP-Protokolle aus Exchange und öffnet das neueste Protokoll.'
+        SmtpTitle      = 'SMTP-Protokolle aus Exchange'
+        SmtpServer     = 'Server';      SmtpService = 'Dienst'
+        SmtpDirection  = 'Richtung';    SmtpFolder  = 'Ordner'
+        SmtpReceive    = 'Empfang';     SmtpSend    = 'Versand'
+        SmtpNewest     = 'Neuestes öffnen'
+        SmtpChoose     = 'Datei wählen…'
+        SmtpReading    = 'Protokollordner werden aus Exchange gelesen…'
+        SmtpNoShell    = "Auf diesem Rechner ist keine Exchange-Verwaltungsshell installiert.`n`nDie Protokollordner lassen sich nur auf einem Exchange-Server oder einem Rechner mit den Exchange-Verwaltungswerkzeugen auslesen. Protokolldateien können Sie weiterhin über 'Öffnen…' laden."
+        SmtpNoRight    = "Die Exchange-Verwaltungsshell ist geladen, aber '{0}' fehlt. Das ist eine Frage der Exchange-Berechtigung (RBAC)."
+        SmtpNoFolder   = 'Exchange nennt keinen Ordner für SMTP-Protokolle.'
+        SmtpFailed     = "Die Protokollordner konnten nicht aus Exchange gelesen werden:`n{0}"
+        SmtpEmpty      = 'Keine Protokolldatei vorhanden. Ist die Protokollierung am Connector eingeschaltet?'
+        SmtpUnreadable = 'Ordner nicht lesbar, eventuell fehlen Administratorrechte: {0}'
         ModeLabel      = 'Modus:'
         ModeDateTime   = 'Datum/Text'
         AutoScroll     = 'Auto-Scroll'
@@ -106,6 +121,21 @@ Hinweis: Welches Programm beim Doppelklick startet, entscheidet Windows selbst -
     en = @{
         WindowTitle    = 'Log Viewer'
         Open           = 'Open…'
+        Smtp           = 'Exchange SMTP…'
+        SmtpTip        = 'Reads the SMTP log folders from Exchange and opens the newest log.'
+        SmtpTitle      = 'SMTP logs from Exchange'
+        SmtpServer     = 'Server';      SmtpService = 'Service'
+        SmtpDirection  = 'Direction';   SmtpFolder  = 'Folder'
+        SmtpReceive    = 'Receive';     SmtpSend    = 'Send'
+        SmtpNewest     = 'Open newest'
+        SmtpChoose     = 'Choose file…'
+        SmtpReading    = 'Reading log folders from Exchange…'
+        SmtpNoShell    = "The Exchange Management Shell is not installed on this computer.`n`nThe log folders can only be read on an Exchange server or a computer with the Exchange management tools. You can still load log files with 'Open…'."
+        SmtpNoRight    = "The Exchange Management Shell is loaded, but '{0}' is missing. This is a matter of Exchange permissions (RBAC)."
+        SmtpNoFolder   = 'Exchange does not report any folder for SMTP logs.'
+        SmtpFailed     = "The log folders could not be read from Exchange:`n{0}"
+        SmtpEmpty      = 'No log file found. Is protocol logging enabled on the connector?'
+        SmtpUnreadable = 'Folder not readable, administrator rights may be missing: {0}'
         ModeLabel      = 'Mode:'
         ModeDateTime   = 'Date/Text'
         AutoScroll     = 'Auto-scroll'
@@ -384,7 +414,7 @@ public static class LogCore
     // Eigener RFC-4180-Leser. Er beherrscht Felder in Anführungszeichen samt eingebetteten
     // Zeilenumbrüchen und doppelten Anführungszeichen - und ist um ein Vielfaches schneller als
     // der TextFieldParser aus Microsoft.VisualBasic.
-    static List<string> ParseCsvRecord(StreamReader sr, char delim, ref bool eof)
+    static List<string> ParseCsvRecord(TextReader sr, char delim, ref bool eof)
     {
         var fields = new List<string>();
         var sb = new StringBuilder(64);
@@ -416,6 +446,16 @@ public static class LogCore
         if (!any && fields.Count == 0 && sb.Length == 0) return null;
         fields.Add(sb.ToString());
         return fields;
+    }
+
+    // Exchange schreibt W3C-Köpfe, trennt aber mit Komma und setzt Felder mit Komma in
+    // Anführungszeichen. Ohne Anführungszeichen genügt das schnelle Split.
+    static string[] SplitW3cLine(string line, string delimiter)
+    {
+        if (delimiter == " ") return W3cSpace.Split(line);
+        if (line.IndexOf('"') < 0) return line.Split(delimiter[0]);
+        bool eof = false;
+        using (var r = new StringReader(line)) { return ParseCsvRecord(r, delimiter[0], ref eof).ToArray(); }
     }
 
     public static char DetectCsvDelimiter(string path, Encoding enc)
@@ -486,7 +526,7 @@ public static class LogCore
                             case "W3C":
                             {
                                 if (line.Length == 0 || line[0] == '#' || line.Trim().Length == 0) break;
-                                var parts = w3cDelimiter == " " ? W3cSpace.Split(line) : line.Split(w3cDelimiter[0]);
+                                var parts = SplitW3cLine(line, w3cDelimiter);
                                 int want = w3cHeaders.Length;
                                 var row = new string[want];
                                 for (int i = 0; i < want; i++) row[i] = i < parts.Length ? parts[i] : "";
@@ -1054,6 +1094,129 @@ function Open-File([string]$fp) {
     Invoke-FullLoad; $timer.Start()
 }
 
+# ── SMTP-Protokolle aus Exchange ──────────────────────────────────────────────
+# Exchange wird erst beim Klick geladen: Der Betrachter soll überall starten, auch ohne Exchange.
+function Get-SmtpLogFolder {
+    <#
+      Fragt Exchange nach den Ordnern der SMTP-Protokolle, für alle Server der Organisation.
+      Gefragt wird Exchange selbst und nicht die Registry, damit auch verschobene Ordner stimmen.
+      Ordner anderer Server kommen als Freigabepfad (\\Server\C$\...). Dieser Rechner steht vorn.
+    #>
+    if (-not (Get-Command Get-TransportService -ErrorAction SilentlyContinue)) {
+        $snapin = 'Microsoft.Exchange.Management.PowerShell.SnapIn'
+        if ($PSVersionTable.PSEdition -eq 'Core' -or
+            -not (Get-PSSnapin -Registered -Name $snapin -ErrorAction SilentlyContinue)) { throw $script:T.SmtpNoShell }
+        Add-PSSnapin $snapin -ErrorAction Stop
+    }
+    $ordner = foreach ($dienst in @(@{ Name = 'Frontend Transport'; Cmdlet = 'Get-FrontendTransportService' },
+                                    @{ Name = 'Transport';          Cmdlet = 'Get-TransportService' })) {
+        if (-not (Get-Command $dienst.Cmdlet -ErrorAction SilentlyContinue)) { throw ($script:T.SmtpNoRight -f $dienst.Cmdlet) }
+        foreach ($server in @(& $dienst.Cmdlet -WarningAction SilentlyContinue -ErrorAction Stop)) {
+            foreach ($richtung in 'Receive', 'Send') {
+                $pfad = "$($server."${richtung}ProtocolLogPath")"
+                if (-not $pfad) { continue }   # leerer Pfad = Protokollierung für den Dienst abgeschaltet
+                $lokal = "$($server.Name)" -ieq $env:COMPUTERNAME
+                if (-not $lokal -and $pfad -match '^([A-Za-z]):\\(.*)$') { $pfad = '\\{0}\{1}$\{2}' -f $server.Name, $Matches[1], $Matches[2] }
+                [pscustomobject]@{ Server = "$($server.Name)"; Lokal = $lokal; Dienst = $dienst.Name; Richtung = $richtung; Pfad = $pfad }
+            }
+        }
+    }
+    if (-not $ordner) { throw $script:T.SmtpNoFolder }
+    @($ordner | Sort-Object @{ Expression = 'Lokal'; Descending = $true }, Server, Dienst, Richtung)
+}
+
+function Get-NewestLogFile {
+    # Neuestes Protokoll eines Ordners oder $null. Maßgeblich ist der Name (RECV2026122223-2.LOG:
+    # Stunde, laufende Nummer) - die Zeit im Verzeichnis hinkt bei offenen Dateien hinterher.
+    param([string]$Pfad)
+    $datei = Get-ChildItem -LiteralPath $Pfad -Filter '*.log' -File -ErrorAction Stop |
+        Sort-Object @{ Expression = { if ($_.Name -match '(\d{8,10})-(\d+)\.log$') { $Matches[1].PadRight(10, '0') } else { '' } }; Descending = $true },
+                    @{ Expression = { if ($_.Name -match '(\d{8,10})-(\d+)\.log$') { [int]$Matches[2] } else { 0 } }; Descending = $true },
+                    @{ Expression = 'LastWriteTime'; Descending = $true } |
+        Select-Object -First 1
+    if ($datei) { $datei.FullName }
+}
+
+function New-SmtpLogDialog {
+    # Auswahl des Ordners; nach dem Schließen steht die gewählte Datei in Tag, sonst $null.
+    param([object[]]$Ordner)
+    $d = New-Object System.Windows.Forms.Form
+    $d.Text = $script:T.SmtpTitle; $d.StartPosition = 'CenterParent'
+    $d.ClientSize = New-Object System.Drawing.Size(1010, 300); $d.MinimumSize = New-Object System.Drawing.Size(560, 240)
+    $d.MinimizeBox = $false; $d.MaximizeBox = $false; $d.ShowInTaskbar = $false
+
+    $liste = New-Object System.Windows.Forms.ListView
+    $liste.Name = 'liste'; $liste.View = 'Details'; $liste.FullRowSelect = $true; $liste.MultiSelect = $false; $liste.HideSelection = $false
+    $liste.SetBounds(12, 12, 986, 210); $liste.Anchor = 'Top, Bottom, Left, Right'
+    foreach ($sp in @(@($script:T.SmtpServer, 100), @($script:T.SmtpService, 130), @($script:T.SmtpDirection, 80), @($script:T.SmtpFolder, 650))) {
+        [void]$liste.Columns.Add($sp[0], $sp[1])
+    }
+    foreach ($o in $Ordner) {
+        $zeile = [System.Windows.Forms.ListViewItem]::new([string[]]@($o.Server, $o.Dienst, $script:T."Smtp$($o.Richtung)", $o.Pfad))
+        $zeile.Tag = $o.Pfad
+        [void]$liste.Items.Add($zeile)
+    }
+    if ($liste.Items.Count) { $liste.Items[0].Selected = $true }
+
+    $meldung = New-Object System.Windows.Forms.Label
+    $meldung.Name = 'meldung'; $meldung.ForeColor = [System.Drawing.Color]::Firebrick
+    $meldung.SetBounds(12, 226, 986, 32); $meldung.Anchor = 'Bottom, Left, Right'
+
+    $neueste = New-Object System.Windows.Forms.Button
+    $neueste.Name = 'neueste'; $neueste.Text = $script:T.SmtpNewest; $neueste.SetBounds(628, 262, 130, 28)
+    $waehlen = New-Object System.Windows.Forms.Button
+    $waehlen.Name = 'waehlen'; $waehlen.Text = $script:T.SmtpChoose; $waehlen.SetBounds(764, 262, 124, 28)
+    $abbrechen = New-Object System.Windows.Forms.Button
+    $abbrechen.Text = $script:T.Cancel; $abbrechen.DialogResult = 'Cancel'; $abbrechen.SetBounds(894, 262, 104, 28)
+    foreach ($k in $neueste, $waehlen, $abbrechen) { $k.Anchor = 'Bottom, Right' }
+
+    $neueste.Add_Click({
+        $dlg = $this.FindForm(); $l = $dlg.Controls['liste']; $m = $dlg.Controls['meldung']
+        if (-not $l.SelectedItems.Count) { return }
+        $dlg.Cursor = [System.Windows.Forms.Cursors]::WaitCursor; $m.Text = ''
+        try {
+            $datei = Get-NewestLogFile $l.SelectedItems[0].Tag
+            if ($datei) { $dlg.Tag = $datei; $dlg.Close() } else { $m.Text = $script:T.SmtpEmpty }
+        } catch { $m.Text = $script:T.SmtpUnreadable -f $_.Exception.Message }
+        finally { $dlg.Cursor = [System.Windows.Forms.Cursors]::Default }
+    })
+    $waehlen.Add_Click({
+        $dlg = $this.FindForm(); $l = $dlg.Controls['liste']
+        if (-not $l.SelectedItems.Count) { return }
+        $oeffnen = New-Object System.Windows.Forms.OpenFileDialog
+        $oeffnen.Filter = $script:T.FileFilter; $oeffnen.InitialDirectory = $l.SelectedItems[0].Tag
+        if ($oeffnen.ShowDialog($dlg) -eq 'OK') { $dlg.Tag = $oeffnen.FileName; $dlg.Close() }
+    })
+    $liste.Add_DoubleClick({ $this.FindForm().Controls['neueste'].PerformClick() })
+    $d.Controls.AddRange(@($liste, $meldung, $neueste, $waehlen, $abbrechen))
+    $d.AcceptButton = $neueste; $d.CancelButton = $abbrechen
+    return $d
+}
+
+function Open-SmtpLog {
+    $statusLabel.Text = $script:T.SmtpReading
+    $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+    $form.Refresh()
+    $fehler = ''
+    try { $ordner = @(Get-SmtpLogFolder) }
+    catch {
+        $fehler = $_.Exception.Message
+        if ($fehler -notin $script:T.SmtpNoShell, $script:T.SmtpNoFolder) { $fehler = $script:T.SmtpFailed -f $fehler }
+    }
+    finally { $form.Cursor = [System.Windows.Forms.Cursors]::Default; Update-Status }
+    if ($fehler) {
+        [void][System.Windows.Forms.MessageBox]::Show($form, $fehler, $script:T.SmtpTitle, 'OK', 'Warning')
+        return
+    }
+    $d = New-SmtpLogDialog -Ordner $ordner
+    try { [void]$d.ShowDialog($form); $datei = $d.Tag } finally { $d.Dispose() }
+    if ($datei) {
+        # Das Format steht im Dateikopf; ein vorher von Hand gewählter Modus passt hier nicht.
+        $s.ManualMode = $false
+        Open-File $datei
+    }
+}
+
 # ── UI ───────────────────────────────────────────────────────────────────────
 $form = New-Object System.Windows.Forms.Form
 $form.Text="$($script:T.WindowTitle)  -  $script:BlogUrl"; $form.Size=New-Object System.Drawing.Size(1200,740)
@@ -1088,7 +1251,8 @@ $tools = New-Object System.Windows.Forms.ToolStrip
 $tools.GripStyle='Hidden'; $tools.Padding=New-Object System.Windows.Forms.Padding(4,2,4,2)
 
 $btnOpen=New-Object System.Windows.Forms.ToolStripButton; $btnOpen.Text=$script:T.Open; $btnOpen.DisplayStyle='Text'
-[void]$tools.Items.Add($btnOpen); [void]$tools.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+$btnSmtp=New-Object System.Windows.Forms.ToolStripButton; $btnSmtp.Text=$script:T.Smtp; $btnSmtp.DisplayStyle='Text'; $btnSmtp.ToolTipText=$script:T.SmtpTip
+[void]$tools.Items.Add($btnOpen); [void]$tools.Items.Add($btnSmtp); [void]$tools.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 [void]$tools.Items.Add((New-Object System.Windows.Forms.ToolStripLabel $script:T.ModeLabel))
 
 foreach ($def in @(@{Var='btnCsv';L='CSV'},@{Var='btnCmTrace';L='CMTrace'},
@@ -1311,6 +1475,8 @@ $btnOpen.Add_Click({
     $dlg.Filter=$script:T.FileFilter
     if ($dlg.ShowDialog() -eq 'OK') { Open-File $dlg.FileName }
 })
+
+$btnSmtp.Add_Click({ Open-SmtpLog })
 
 $btnCsv.Add_Click({      Switch-To 'CSV'      })
 $btnCmTrace.Add_Click({  Switch-To 'CMTrace'  })

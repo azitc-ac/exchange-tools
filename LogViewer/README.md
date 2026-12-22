@@ -38,7 +38,20 @@ powershell.exe -STA -ExecutionPolicy Bypass -File .\LogViewer.ps1 -Path "D:\Logs
   UTF-16 schreibt: die Codierung wird nachbestimmt, sobald genug dasteht.
 - **Suchen und filtern** über alle Spalten. Bei großen Dateien blockweise mit Fortschritt,
   geschätzter Restzeit und Abbrechen.
+- **SMTP-Protokolle direkt aus Exchange öffnen**, siehe unten.
 - **Zweisprachig** (Deutsch/Englisch), Umschaltung über `-Language`.
+
+## SMTP-Protokolle aus Exchange
+
+**Exchange-SMTP…** fragt Exchange nach den Ordnern der Sende- und Empfangsprotokolle
+(`Get-TransportService`, `Get-FrontendTransportService`) und listet sie für alle Server auf.
+**Neuestes öffnen** lädt das aktuelle Protokoll des gewählten Ordners, **Datei wählen…** zeigt alle.
+Weil die Pfade aus Exchange kommen, stimmen sie auch bei verschobenen Protokollen. Ordner anderer
+Server werden über die administrative Freigabe geöffnet (`\\Server\C$\…`).
+
+Das geht nur auf einem Exchange-Server oder einem Rechner mit den Exchange-Verwaltungswerkzeugen. Für
+den Zugriff auf die Ordner braucht es in der Regel Administratorrechte. Alles andere funktioniert ohne
+Exchange.
 
 ## Warnungen und Fehler markieren
 
