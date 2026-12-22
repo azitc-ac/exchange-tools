@@ -94,11 +94,20 @@ function Get-CertFunde {
     # Liefert die Funde für alle .ps1 unter $Root. Werkzeug = erster Ordner des Pfads.
     param([string]$Root)
     $funde = New-Object System.Collections.Generic.List[object]
-    $dateien = @(Get-ChildItem $Root -Filter *.ps1 -Recurse -File |
+    # Über DirectoryInfo aufzählen: dann tragen alle Dateipfade genau die Schreibweise der
+    # Wurzel als Präfix. Get-ChildItem und $env:TEMP können sich in der Form unterscheiden
+    # (8.3-Kurzname auf dem CI-Runner), und ein Substring auf die falsche Länge zerlegt
+    # den Pfad dann still falsch.
+    $wurzel = New-Object System.IO.DirectoryInfo ($Root.TrimEnd('\'))
+    $praefix = $wurzel.FullName.TrimEnd('\') + '\'
+    $dateien = @($wurzel.GetFiles('*.ps1', [System.IO.SearchOption]::AllDirectories) |
                  Where-Object { $_.FullName -notmatch '\\lib\\Posh-ACME\\|\\\.git\\' })
     $baeume = @{}
     foreach ($f in $dateien) {
-        $rel = $f.FullName.Substring($Root.Length).TrimStart('\')
+        if (-not $f.FullName.StartsWith($praefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Pfad '$($f.FullName)' liegt nicht unter '$praefix' - relative Pfade wären falsch."
+        }
+        $rel = $f.FullName.Substring($praefix.Length)
         if ($rel -eq 'build\Test-CertBypass.ps1') { continue }
         $err = $null
         $baeume[$rel] = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$err)
@@ -250,6 +259,7 @@ try {
         [IO.File]::WriteAllText((Join-Path $d 'probe.ps1'), $proben[$name].Code, (New-Object Text.UTF8Encoding $true))
     }
     $probeFunde = Get-CertFunde -Root $probeRoot
+    $failVorher = $fail
     foreach ($name in $proben.Keys) {
         $ist = @($probeFunde | Where-Object { $_.Datei -like "$name\*" }).Count
         $soll = $proben[$name].Soll
@@ -259,6 +269,11 @@ try {
             Write-Output ("  FEHL Selbsttest {0}: {1} Funde, erwartet {2}" -f $name, $ist, $soll)
             $probeFunde | Where-Object { $_.Datei -like "$name\*" } | ForEach-Object { Write-Output ("         Zeile {0}: {1}" -f $_.Zeile, $_.Grund) }
         }
+    }
+    if ($fail -gt $failVorher) {
+        # Ohne diese Zeilen wäre ein Pfadproblem (Funde unter falschem Namen) nicht auffindbar.
+        Write-Output ("  Probe-Wurzel: {0}" -f $probeRoot)
+        $probeFunde | Select-Object -ExpandProperty Datei -Unique | ForEach-Object { Write-Output ("  Fund unter: {0}" -f $_) }
     }
 }
 finally { Remove-Item $probeRoot -Recurse -Force -ErrorAction SilentlyContinue }
