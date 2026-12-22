@@ -66,6 +66,72 @@ function Initialize-OnPremPrerequisite {
 Initialize-OnPremPrerequisite
 # </prolog:onprem>
 
+# ===========================
+# EML-Export
+# ===========================
+function Invoke-QueueCommand {
+    # Führt ein Exchange-Cmdlet hier aus oder in der übergebenen Exchange-Sitzung.
+    # Der Exchange-Endpunkt lässt keine Skriptblöcke mit Variablen zu, einzelne Befehle mit
+    # Parametern schon - deshalb AddCommand statt Invoke-Command.
+    param([string]$Name, [hashtable]$Parameter, $Session)
+    if (-not $Session) { return (& $Name @Parameter -ErrorAction Stop) }
+    $ps = [PowerShell]::Create()
+    try {
+        $ps.Runspace = $Session.Runspace
+        [void]$ps.AddCommand($Name)
+        foreach ($k in $Parameter.Keys) { [void]$ps.AddParameter($k, $Parameter[$k]) }
+        $ergebnis = $ps.Invoke()
+        if ($ps.Streams.Error.Count) { throw $ps.Streams.Error[0].Exception.Message }
+        return $ergebnis
+    } finally { $ps.Dispose() }
+}
+
+function Export-QueueMessage {
+    <#
+      Schreibt eine Nachricht aus der Warteschlange als EML-Datei auf diesen Rechner. Liegt sie auf
+      einem anderen Server, läuft der Export dort über die Exchange-Remote-PowerShell; auf dem
+      Server entsteht keine Datei.
+      Exportieren lassen sich nur angehaltene Nachrichten. War die Nachricht vorher schon
+      angehalten, bleibt sie es - sonst würde der Export eine zurückgehaltene Mail zustellen.
+      Rückgabe: leer oder ein Hinweis, falls das Fortsetzen danach scheiterte.
+    #>
+    param([Parameter(Mandatory)][string]$Identity, [Parameter(Mandatory)][string]$Path)
+    $server  = $Identity.Split('\')[0]
+    $session = $null
+    $selbstAngehalten = $false
+    $hinweis = ''
+    $fehler  = ''
+    try {
+        if ($server -ine $env:COMPUTERNAME) {
+            $session = New-PSSession -ConfigurationName Microsoft.Exchange -ConnectionUri "http://$server/PowerShell/" `
+                                     -Authentication Kerberos -ErrorAction Stop `
+                                     -SessionOption (New-PSSessionOption -OpenTimeout 15000 -OperationTimeout 60000)
+        }
+        $msg = @(Invoke-QueueCommand 'Get-Message' @{ Identity = $Identity } $session)
+        if ($msg.Count -ne 1) { throw "Message not found (it may have been delivered already): $Identity" }
+        if ("$($msg[0].Status)" -notin 'Suspended', 'PendingSuspend') {
+            [void](Invoke-QueueCommand 'Suspend-Message' @{ Identity = $Identity; Confirm = $false } $session)
+            $selbstAngehalten = $true
+        }
+        $puffer = New-Object System.IO.MemoryStream
+        foreach ($teil in @(Invoke-QueueCommand 'Export-Message' @{ Identity = $Identity } $session)) {
+            $bytes = [byte[]]$teil.FileData
+            if ($bytes) { $puffer.Write($bytes, 0, $bytes.Length) }
+        }
+        if (-not $puffer.Length) { throw 'Export-Message returned no data.' }
+        [System.IO.File]::WriteAllBytes($Path, $puffer.ToArray())
+    } catch { $fehler = $_.Exception.Message }
+    finally {
+        if ($selbstAngehalten) {
+            try { [void](Invoke-QueueCommand 'Resume-Message' @{ Identity = $Identity; Confirm = $false } $session) }
+            catch { $hinweis = "The message is still suspended, resuming it failed: $($_.Exception.Message)" }
+        }
+        if ($session) { Remove-PSSession $session }
+    }
+    if ($fehler) { throw (@($fehler, $hinweis) -ne '' -join "`n") }
+    return $hinweis
+}
+
 function Open-QueueViewerDialog {
     param (
         [string]$Title = "Exchange Queue Viewer"
@@ -607,74 +673,12 @@ function Open-QueueViewerDialog {
                             $dlg.FileName = "message_$(Get-Date -Format 'yyyyMMdd_HHmmss').eml"
                             if ($dlg.ShowDialog() -ne $true) { return }
                             try {
-                                $exServer      = $msgIdentity.Split('\')[0]
-                                $hasAssemble   = $null -ne (Get-Command 'AssembleMessage' -ErrorAction SilentlyContinue)
-                                $isLocalServer = $exServer -ieq $env:COMPUTERNAME
-
-                                if ($hasAssemble -and $isLocalServer) {
-                                    # Local EMS on the Exchange server — path is local
-                                    Suspend-Message -Identity $msgIdentity -Confirm:$false -ErrorAction SilentlyContinue
-                                    try {
-                                        Export-Message -Identity $msgIdentity -ErrorAction Stop | AssembleMessage -Path $dlg.FileName
-                                    } finally {
-                                        Resume-Message -Identity $msgIdentity -Confirm:$false -ErrorAction SilentlyContinue
-                                    }
-                                    [System.Windows.MessageBox]::Show(
-                                        "Exported to:`n$($dlg.FileName)",
-                                        "Export Successful", 'OK', 'Information') | Out-Null
-                                } elseif ($hasAssemble) {
-                                    # Remote machine (e.g. EMC): run as SYSTEM via scheduled task, then UNC copy
-                                    $eid        = $msgIdentity -replace "'", "''"
-                                    $tempName   = "exq_$([System.Guid]::NewGuid().ToString('N')).eml"
-                                    $remoteTemp = "C:\Windows\Temp\$tempName"
-                                    $uncTemp    = "\\$exServer\C$\Windows\Temp\$tempName"
-                                    $psCmd      = "Add-PSSnapin *Exchange* -EA SilentlyContinue; Export-Message -Identity '$eid' | AssembleMessage -Path '$remoteTemp'"
-                                    $encodedCmd = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($psCmd))
-                                    $taskName   = "ExQ_$([System.Guid]::NewGuid().ToString('N').Substring(0,8))"
-                                    $exported   = $false
-                                    try {
-                                        $sched = New-Object -ComObject Schedule.Service
-                                        $sched.Connect($exServer)
-                                        $folder  = $sched.GetFolder('\')
-                                        $taskDef = $sched.NewTask(0)
-                                        $taskDef.Settings.ExecutionTimeLimit = 'PT2M'
-                                        $action           = $taskDef.Actions.Create(0)
-                                        $action.Path      = 'powershell.exe'
-                                        $action.Arguments = "-NonInteractive -NoProfile -EncodedCommand $encodedCmd"
-                                        $folder.RegisterTask($taskName, $taskDef.XmlText, 6, 'NT AUTHORITY\SYSTEM', $null, 5) | Out-Null
-                                        try {
-                                            $folder.GetTask($taskName).Run($null) | Out-Null
-                                            $sw = [System.Diagnostics.Stopwatch]::StartNew()
-                                            while ($folder.GetTask($taskName).State -eq 4 -and $sw.Elapsed.TotalSeconds -lt 45) {
-                                                [System.Threading.Thread]::Sleep(500)
-                                            }
-                                            if (Test-Path $uncTemp) {
-                                                Copy-Item $uncTemp $dlg.FileName -ErrorAction Stop
-                                                Remove-Item $uncTemp -ErrorAction SilentlyContinue
-                                                $exported = $true
-                                            }
-                                        } finally {
-                                            try { $folder.DeleteTask($taskName, 0) | Out-Null } catch {}
-                                        }
-                                    } catch {}
-                                    if ($exported) {
-                                        [System.Windows.MessageBox]::Show(
-                                            "Exported to:`n$($dlg.FileName)",
-                                            "Export Successful", 'OK', 'Information') | Out-Null
-                                    } else {
-                                        $clipCmd = "Export-Message -Identity '$eid' | AssembleMessage -Path 'C:\TEMP\$([System.IO.Path]::GetFileName($dlg.FileName))'"
-                                        try { [System.Windows.Clipboard]::SetText($clipCmd) } catch {}
-                                        [System.Windows.MessageBox]::Show(
-                                            "Automatic export failed.`n`nCommand copied to clipboard - run on $exServer in EMS:`n`n$clipCmd",
-                                            "Run Manually", 'OK', 'Information') | Out-Null
-                                    }
+                                $hinweis = Export-QueueMessage -Identity $msgIdentity -Path $dlg.FileName
+                                $text = "Exported to:`n$($dlg.FileName)"
+                                if ($hinweis) {
+                                    [System.Windows.MessageBox]::Show("$text`n`n$hinweis", "Exported with warning", 'OK', 'Warning') | Out-Null
                                 } else {
-                                    $eid     = $msgIdentity -replace "'", "''"
-                                    $clipCmd = "Export-Message -Identity '$eid' | AssembleMessage -Path 'C:\TEMP\message.eml'"
-                                    try { [System.Windows.Clipboard]::SetText($clipCmd) } catch {}
-                                    [System.Windows.MessageBox]::Show(
-                                        "AssembleMessage not available.`nRun the script in the Exchange Management Shell (EMS).`n`nCommand copied to clipboard:`n`n$clipCmd",
-                                        "Run Manually", 'OK', 'Information') | Out-Null
+                                    [System.Windows.MessageBox]::Show($text, "Export Successful", 'OK', 'Information') | Out-Null
                                 }
                             }
                             catch {

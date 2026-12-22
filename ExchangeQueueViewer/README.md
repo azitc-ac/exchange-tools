@@ -28,6 +28,9 @@ Das Skript prüft beim Start, ob `Get-Queue` verfügbar ist, und bricht sonst mi
 - Nachrichten einer Warteschlange mit Absender, Empfänger, Betreff, Größe und Status
 - Eigenschaften einer einzelnen Nachricht im Detail
 - Anhalten und Fortsetzen einzelner Nachrichten
+- Export als EML-Datei. Dafür wird die Nachricht kurz angehalten und danach fortgesetzt; war sie
+  schon angehalten, bleibt sie es. Liegt sie auf einem anderen Server, läuft der Export über dessen
+  Exchange-Remote-PowerShell (HTTP, Kerberos)
 - Löschen einzelner Nachrichten, und Leeren der ganzen Warteschlange
 
 ## Hinweis zum Löschen

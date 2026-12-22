@@ -83,6 +83,11 @@ werden soll. Danach steht "Mit LogViewer öffnen" im Kontextmenü und der LogVie
 .\LogViewer-register.ps1 -Remove
 ```
 
+Eingetragen wird die `LogViewer.exe`, auch wenn das Skript die Registrierung ausführt und die EXE
+im selben Ordner liegt. Ohne EXE wird das Skript eingetragen; dann bleibt beim Öffnen ein
+Konsolenfenster sichtbar, und die Ausführungsrichtlinie des Rechners gilt. Einträge älterer
+Fassungen stellt der LogViewer beim nächsten Start selbst um.
+
 Alles landet unter `HKCU` – keine Administratorrechte nötig. Welches Programm beim **Doppelklick**
 startet, entscheidet Windows selbst; das lässt sich von außen nicht setzen und muss einmalig über
 "Öffnen mit > Andere App auswählen" gewählt werden.

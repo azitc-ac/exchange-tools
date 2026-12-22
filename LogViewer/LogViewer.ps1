@@ -173,29 +173,30 @@ $script:StateKey = 'HKCU:\Software\LogViewer'
 
 function Get-LauncherCommand {
     <#
-      Liefert den Startbefehl - als EXE direkt, als Skript über powershell.exe.
-      Mit -TargetPath lässt sich ein anderes Programm eintragen; das nutzt der Wrapper, um die
-      EXE zu registrieren, während die Registrierung selbst im Skript läuft (in einer ps2exe-EXE
-      beendet sich der Vorgang nicht zuverlässig von selbst).
+      Liefert den Startbefehl für die Dateitypen. Eingetragen wird die EXE: die laufende, die mit
+      -TargetPath genannte oder eine LogViewer.exe neben dem Skript. Nur wenn es keine gibt, wird
+      das Skript selbst eingetragen - dann bleibt beim Öffnen ein Konsolenfenster sichtbar, und
+      es gilt die Ausführungsrichtlinie des Rechners.
+      -TargetPath nutzt der Wrapper, um die EXE zu registrieren, während die Registrierung selbst
+      im Skript läuft (in einer ps2exe-EXE beendet sich der Vorgang nicht zuverlässig von selbst).
     #>
-    if ($TargetPath) {
-        if ($TargetPath.ToLower().EndsWith('.exe')) {
-            return [pscustomobject]@{ Command = ('"{0}" -Path "%1"' -f $TargetPath); Icon = "$TargetPath,0"; Target = $TargetPath }
-        }
-        return [pscustomobject]@{
-            Command = ('powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "{0}" -Path "%1"' -f $TargetPath)
-            Icon = 'powershell.exe'; Target = $TargetPath }
+    $ziel = $TargetPath
+    if (-not $ziel) {
+        $proc = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+        $isExe = ([IO.Path]::GetFileNameWithoutExtension($proc)) -notin @('powershell', 'pwsh', 'powershell_ise')
+        $ziel = if ($isExe) { $proc } elseif ($PSCommandPath) { $PSCommandPath } else { $MyInvocation.MyCommand.Path }
     }
-    $proc = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
-    $isExe = ([IO.Path]::GetFileNameWithoutExtension($proc)) -notin @('powershell', 'pwsh', 'powershell_ise')
-    if ($isExe) {
-        return [pscustomobject]@{ Command = ('"{0}" -Path "%1"' -f $proc); Icon = "$proc,0"; Target = $proc }
+    if ($ziel -notlike '*.exe') {
+        $exe = Join-Path (Split-Path $ziel -Parent) 'LogViewer.exe'
+        if (Test-Path -LiteralPath $exe) { $ziel = $exe }
     }
-    $script = if ($PSCommandPath) { $PSCommandPath } else { $MyInvocation.MyCommand.Path }
+    if ($ziel -like '*.exe') {
+        return [pscustomobject]@{ Command = ('"{0}" -Path "%1"' -f $ziel); Icon = "$ziel,0"; Target = $ziel }
+    }
     return [pscustomobject]@{
-        Command = ('powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "{0}" -Path "%1"' -f $script)
+        Command = ('powershell.exe -NoProfile -STA -File "{0}" -Path "%1"' -f $ziel)
         Icon    = 'powershell.exe'
-        Target  = $script
+        Target  = $ziel
     }
 }
 
@@ -231,6 +232,18 @@ function Register-FileTypes {
         New-Item -Path $owp -Force | Out-Null
         New-ItemProperty -Path $owp -Name $script:ProgId -Value ([byte[]]@()) -PropertyType None -Force | Out-Null
     }
+}
+
+function Update-OutdatedRegistration {
+    # Fassungen bis 3.1.2 trugen das Skript mit unsichtbarem Fenster ein. Solche Einträge auf
+    # den heutigen Startbefehl umstellen; wer nichts eingetragen hat, bekommt auch nichts.
+    param([string[]]$Ext)
+    $alt = @(foreach ($e in $Ext) {
+        $k = Get-Item -Path "$(Get-AssocKeys $e)\command" -ErrorAction SilentlyContinue
+        if ($k -and "$($k.GetValue(''))" -match '-WindowStyle\s') { $e }
+    })
+    if ($alt.Count) { Register-FileTypes -Ext $alt }
+    return $alt.Count
 }
 
 function Unregister-FileTypes {
@@ -1379,6 +1392,7 @@ function Invoke-FirstRunAssocPrompt {
       Nachholen lässt sich das jederzeit mit -Register.
     #>
     try {
+        [void](Update-OutdatedRegistration -Ext $Extensions)
         if (Test-Path $script:StateKey) {
             $asked = (Get-ItemProperty -Path $script:StateKey -Name 'AssocPrompt' -ErrorAction SilentlyContinue).AssocPrompt
             if ($asked) { return }

@@ -36,11 +36,7 @@ if (-not $Repo) {
 $ErrorActionPreference = 'Stop'
 
 $Bekannt = @{
-    'R2|AcmeExchange\AcmeExchangeSetup.ps1'                        = 'lädt zwei Hilfsfunktionen aus dem AST der Engine; Ersatz: eigene .ps1 dot-sourcen'
-    'R3|ExchangeQueueViewer\Exchange Queue Viewer replacement.ps1' = 'Export-Message per SYSTEM-Aufgabe auf entferntem Server; Ersatz: Exchange-Remote-PowerShell'
     'R4|AcmeExchange\AcmeExchangeSetup.ps1'                        = 'GUI startet die Engine versteckt; Ersatz: Runspace im selben Prozess'
-    'R4|LogViewer\LogViewer.ps1'                                   = 'Dateizuordnung startet das Skript versteckt; Ersatz: LogViewer.exe registrieren'
-    'R5|AcmeExchange\AcmeExchangeSetup.ps1'                        = 'SendMessage für Platzhaltertext (kosmetisch); Ersatz: reines WinForms'
     'R5|AcmeExchange\Invoke-AcmeExchangeCert.ps1'                  = 'GetLongPathName für 8.3-Kurznamen'
     'R5|ExchangeLogAnalyzer\Exchange Log Analyzer.ps1'             = 'C#-Parser für Protokolle im GB-Bereich (Tempo)'
     'R5|LogViewer\LogViewer.ps1'                                   = 'C#-Blockleser (Tempo) und Fenstersymbol per shell32/user32'

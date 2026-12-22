@@ -40,7 +40,11 @@ $engineAst = [System.Management.Automation.Language.Parser]::ParseFile($EnginePa
 $script:BootstrapClientId = '1950a258-227b-4e31-a9cf-717495945fc2'
 foreach ($fn in 'Get-DefaultConfig', 'Get-DnsProviders') {
     $def = $engineAst.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $fn }, $false)
-    if ($def) { Invoke-Expression $def[0].Extent.Text }
+    # Funktion aus dem Syntaxbaum übernehmen. Kein Dot-Sourcing einer eigenen Datei: das scheitert
+    # in Setup.exe an der Ausführungsrichtlinie, wenn das ZIP aus dem Internet stammt.
+    # Gilt nur für Funktionen ohne Parameter in Klammern hinter dem Namen - die gingen dabei verloren.
+    if ($def -and $def[0].Parameters) { throw "$fn has parameters and cannot be taken over this way." }
+    if ($def) { Set-Item -Path "function:script:$fn" -Value $def[0].Body.GetScriptBlock() }
 }
 
 function New-Config { if (Get-Command Get-DefaultConfig -ErrorAction SilentlyContinue) { return Get-DefaultConfig } else { return [ordered]@{} } }
@@ -52,15 +56,26 @@ Add-Type -AssemblyName System.Drawing
 
 $script:BlogUrl = 'https://blog.zarenko.net'
 
-# grey placeholder text ("cue banner") for empty text boxes - shown as fill-in help on a
-# fresh start, never stored. Uses the Win32 EM_SETCUEBANNER edit-control message.
-Add-Type -Namespace Native -Name Edit -MemberDefinition @'
-[DllImport("user32.dll", CharSet=CharSet.Unicode)]
-public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
-'@
-$script:EM_SETCUEBANNER = 0x1501
+# grey placeholder text for empty text boxes - shown as fill-in help on a fresh start, never
+# stored. A label inside the text box; it stays visible on focus
+# (set off to the right, so the caret remains visible) and disappears as soon as there is text.
 function Set-Cue($ctrl, [string]$text) {
-    if ($ctrl -and $ctrl.IsHandleCreated) { [void][Native.Edit]::SendMessage($ctrl.Handle, $script:EM_SETCUEBANNER, [IntPtr]1, $text) }
+    if (-not $ctrl) { return }
+    $cue = $ctrl.Controls['cue']
+    if (-not $cue) {
+        $cue = New-Object System.Windows.Forms.Label
+        $cue.Name = 'cue'; $cue.AutoEllipsis = $true
+        $cue.Location = New-Object System.Drawing.Point(3, 1)
+        $cue.Size = New-Object System.Drawing.Size(($ctrl.ClientSize.Width - 4), ($ctrl.ClientSize.Height - 1))
+        $cue.Anchor = 'Top, Bottom, Left, Right'
+        $cue.ForeColor = [System.Drawing.SystemColors]::GrayText
+        $cue.Cursor = [System.Windows.Forms.Cursors]::IBeam
+        $cue.Add_MouseDown({ [void]$this.Parent.Focus() })
+        $ctrl.Controls.Add($cue)
+        $ctrl.Add_TextChanged({ $this.Controls['cue'].Visible = -not $this.Text })
+    }
+    $cue.Text = $text
+    $cue.Visible = -not $ctrl.Text
 }
 
 # --------------------------------------------------------------- localization
