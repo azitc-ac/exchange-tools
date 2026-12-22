@@ -37,8 +37,9 @@ Exchange Online wird von Microsoft nicht mehr unterstützt.
 
 ## Füllen und Aufräumen
 
-Beide Richtungen laufen über denselben Pfad: `-Remove` findet die Nachrichten am Betreff
-(`Date / Time Test Day #…`) und löscht sie per HardDelete. Bei Litigation Hold oder Single Item
+Beide Richtungen laufen über denselben Pfad: `-Remove` findet die Nachrichten am vollständigen Betreff
+(`Date / Time Test Day #<Tag> / <Nummer>`) und löscht sie per HardDelete. Antworten wie „RE: …“ und
+ähnlich benannte Nachrichten bleiben liegen. Bei Litigation Hold oder Single Item
 Recovery bleiben sie dennoch in Recoverable Items – dann ist der Platz nicht sofort frei.
 
 ## Was beim Füllen passiert

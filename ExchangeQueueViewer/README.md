@@ -35,9 +35,10 @@ Das Skript prüft beim Start, ob `Get-Queue` verfügbar ist, und bricht sonst mi
 
 ## Hinweis zum Löschen
 
-Beim Leeren einer Warteschlange fragt der Dialog, ob mit oder ohne Unzustellbarkeitsbericht
-gelöscht werden soll (Ja = mit NDR, Nein = ohne). Einzeln ausgewählte Nachrichten werden dagegen
-immer **ohne** NDR gelöscht – der Absender erfährt davon also nichts.
+Beim Leeren einer Warteschlange zeigt ein Dialog die Warteschlange und die Anzahl der Nachrichten.
+Ein Häkchen legt fest, ob die Absender einen Unzustellbarkeitsbericht (NDR) bekommen; gelöscht wird
+nur mit **Delete**. Für einzeln ausgewählte Nachrichten gibt es zwei Befehle, mit und ohne NDR.
+Ohne NDR erfährt der Absender nichts von der Löschung.
 
 ## Voraussetzungen
 

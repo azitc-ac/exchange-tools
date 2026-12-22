@@ -243,6 +243,9 @@ if (-not $PublicFolderPath) {
     Write-Host ("Migrating {0} folders..." -f $folders.Count)
     $folderIndex = 0
 
+    # Cutover: every address is written here before its folder is mail-disabled
+    $addressBackup = Join-Path $PSScriptRoot ("PFMig_{0:yyyyMMdd_HHmmss}_addresses.csv" -f $start)
+
     # Collect pf addresses during loop
     [System.Collections.ArrayList]$pfAddresses = @()
     $primarySmtp = $null
@@ -357,7 +360,7 @@ if (-not $PublicFolderPath) {
         if ($mailpf) {
             $asStrings = [string]::Join(';', ($mailpf.EmailAddresses.AddressString))
             Write-Verbose ("Folder [{0}] has these mail addresses: [{1}]" -f $fullPath,$asStrings)
-            foreach ($smtp in $mailpf.EmailAddresses) { [void]$pfAddresses.Add($smtp.AddressString) }
+            foreach ($smtp in $mailpf.EmailAddresses) { [void]$pfAddresses.Add("$smtp") }
             $primarySmtp = $mailpf.WindowsEmailAddress.Address
 
             # Send-As perms
@@ -435,37 +438,24 @@ if (-not $PublicFolderPath) {
             }
         }
 
-        # Mailflow Cutover (disable mail-enabled PF)
+        # Mailflow Cutover: disable the mail-enabled PF and move its addresses in one step
         if ($mailpf) {
             if ($CutoverMailflow) {
-                Write-Verbose ("Disabling mail-enabled PF [{0}]..." -f $fullPath)
-                if ($PSCmdlet.ShouldProcess(("Mail Public Folder '{0}'" -f $fullPath),"Disable")) {
-                    Disable-MailPublicFolder -Identity $mailpf -Confirm:$false
+                Write-Verbose ("Moving mail addresses of PF [{0}]..." -f $fullPath)
+                if ($PSCmdlet.ShouldProcess(("Mail Public Folder '{0}'" -f $fullPath),("Disable and move its addresses to mailbox '{0}'" -f $TargetMailboxName))) {
+                    Move-MailFolderAddress -MailFolder $mailpf -FolderPath $fullPath -MailboxName $TargetMailboxName -BackupPath $addressBackup
                 }
-                Start-Sleep 10
             } else {
                 Write-Verbose "WHATIF: would disable mail PF [$fullPath]"
             }
         }
     } # foreach folder
 
-    # Assign PF addresses to target mailbox after cutover
+    # The addresses are already on the mailbox (Move-MailFolderAddress); only the primary one is left
     if ($CutoverMailflow) {
-        Write-Verbose "Assigning mail addresses of the disabled PFs to the target mailbox..."
-        if ($pfAddresses.Count -gt 0) {
-            $uniq = $pfAddresses | Sort-Object -Unique
-            $normalized = foreach ($a in $uniq) {
-                if ($a -match '^(?i)smtp:(.*)$') {
-                    $addr = $Matches[1]
-                    if ($primarySmtp -and ($addr -ieq $primarySmtp)) { "SMTP:$addr" } else { "smtp:$addr" }
-                } else { $a }  # X500:, SIP:, etc.
-            }
-
-            if ($PSCmdlet.ShouldProcess(("Mailbox '{0}'" -f $TargetMailboxName),"Set proxy addresses / primary SMTP")) {
-                Set-Mailbox -Identity $TargetMailboxName -EmailAddresses $normalized -EmailAddressPolicyEnabled:$false
-                if ($primarySmtp) {
-                    Set-Mailbox -Identity $TargetMailboxName -WindowsEmailAddress $primarySmtp
-                }
+        if ($primarySmtp) {
+            if ($PSCmdlet.ShouldProcess(("Mailbox '{0}'" -f $TargetMailboxName),("Set primary SMTP '{0}'" -f $primarySmtp))) {
+                Set-Mailbox -Identity $TargetMailboxName -WindowsEmailAddress $primarySmtp -ErrorAction Stop
             }
         }
     } else {

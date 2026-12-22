@@ -241,7 +241,10 @@ function Invoke-Change {
 
     Write-Log ('[SETZE]    ' + $Id + '  ' + $Description) 'White'
     try {
-        & $Action | Out-Null
+        # Fehler einsammeln statt nur abfangen: Die Cmdlets melden sie meist, ohne abzubrechen,
+        # und ein ErrorActionPreference von hier wirkt in deren Modul nicht.
+        $gemeldet = @(& $Action 2>&1 | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })
+        if ($gemeldet.Count -gt 0) { throw (($gemeldet | ForEach-Object { $_.Exception.Message }) -join ' / ') }
         Write-Log ('           OK') 'Green'
         $script:Applied++
     }
@@ -796,8 +799,9 @@ if (-not (Test-SectionSkipped 'Quarantine')) {
         -CommandText ('Get-QuarantinePolicy -QuarantinePolicyType GlobalQuarantinePolicy | ' +
                       'Set-QuarantinePolicy -EndUserSpamNotificationFrequency ' + $B['NotificationFrequency']) `
         -Action {
-            Get-QuarantinePolicy -QuarantinePolicyType GlobalQuarantinePolicy |
-                Set-QuarantinePolicy -EndUserSpamNotificationFrequency $B['NotificationFrequency']
+            $global = @(Get-QuarantinePolicy -QuarantinePolicyType GlobalQuarantinePolicy)
+            if ($global.Count -eq 0) { throw 'Globale Quarantaene-Policy nicht gefunden, nichts gesetzt.' }
+            $global | Set-QuarantinePolicy -EndUserSpamNotificationFrequency $B['NotificationFrequency']
         }
 
     Write-Log '   Hinweis QUA-04: Branding und eigene Absenderadresse werden nicht automatisch gesetzt,' 'DarkYellow'

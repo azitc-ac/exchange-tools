@@ -119,7 +119,10 @@ Prompts for folder selection, mailbox name, and target OU.
 ```powershell
 .\Migrate-PublicFolders.ps1 -CutoverMailflow
 ```
-Disables mail-enabled PF and assigns addresses to target mailbox.
+Disables each mail-enabled PF and moves its addresses to the target mailbox right away. Addresses the
+mailbox already has are kept. Before a folder is changed, its addresses are written to
+`PFMig_<timestamp>_addresses.csv`. The mailbox is read back afterwards; if an address is missing, the
+run stops with an error before the next folder is touched.
 
 ### Incremental (Skip Already-Copied Items)
 ```powershell

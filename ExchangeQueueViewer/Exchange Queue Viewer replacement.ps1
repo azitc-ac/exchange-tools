@@ -132,6 +132,56 @@ function Export-QueueMessage {
     return $hinweis
 }
 
+# ===========================
+# Dialog: Delete All Messages
+# ===========================
+function New-DeleteAllDialog {
+    # Eigener Dialog, damit Löschen und NDR getrennte Entscheidungen sind.
+    # Gelöscht wird nur nach Klick auf "Delete"; das Ergebnis steht dann in Tag, sonst $null.
+    param([string]$Queue, $Count)
+    $win = New-Object Windows.Window
+    $win.Title = 'Delete All Messages'
+    $win.SizeToContent = 'WidthAndHeight'; $win.MinWidth = 420; $win.MaxWidth = 640
+    $win.ResizeMode = 'NoResize'; $win.ShowInTaskbar = $false
+    $win.WindowStartupLocation = 'CenterOwner'
+
+    $panel = New-Object Windows.Controls.StackPanel
+    $panel.Margin = '16'
+    $frage = New-Object Windows.Controls.TextBlock
+    $frage.Text = "Delete all messages in this queue? ($Count at the last refresh)"
+    $frage.TextWrapping = 'Wrap'
+    $name = New-Object Windows.Controls.TextBlock
+    $name.Text = $Queue; $name.FontWeight = 'SemiBold'; $name.TextWrapping = 'Wrap'; $name.Margin = '0,8,0,12'
+    $ndr = New-Object Windows.Controls.CheckBox
+    $ndr.Content = 'Send a non-delivery report (NDR) to the senders'; $ndr.IsChecked = $true
+    $hinweis = New-Object Windows.Controls.TextBlock
+    $hinweis.Text = 'Deleted messages cannot be restored.'; $hinweis.Margin = '0,12,0,16'
+
+    $knoepfe = New-Object Windows.Controls.StackPanel
+    $knoepfe.Orientation = 'Horizontal'; $knoepfe.HorizontalAlignment = 'Right'
+    $loeschen = New-Object Windows.Controls.Button
+    $loeschen.Content = 'Delete'; $loeschen.MinWidth = 90; $loeschen.Height = 26; $loeschen.Margin = '0,0,8,0'
+    $abbrechen = New-Object Windows.Controls.Button
+    $abbrechen.Content = 'Cancel'; $abbrechen.MinWidth = 90; $abbrechen.Height = 26
+    $abbrechen.IsCancel = $true; $abbrechen.IsDefault = $true
+    $loeschen.Add_Click({ $win.Tag = @{ WithNdr = [bool]$ndr.IsChecked }; $win.Close() }.GetNewClosure())
+    $abbrechen.Add_Click({ $win.Close() }.GetNewClosure())
+
+    foreach ($k in $loeschen, $abbrechen) { [void]$knoepfe.Children.Add($k) }
+    foreach ($e in $frage, $name, $ndr, $hinweis, $knoepfe) { [void]$panel.Children.Add($e) }
+    $win.Content = $panel
+    return $win
+}
+
+function Show-DeleteAllDialog {
+    # Rückgabe: @{ WithNdr = $true/$false } oder $null, wenn nicht gelöscht werden soll.
+    param([string]$Queue, $Count, $Owner)
+    $win = New-DeleteAllDialog -Queue $Queue -Count $Count
+    if ($Owner) { $win.Owner = $Owner }
+    [void]$win.ShowDialog()
+    return $win.Tag
+}
+
 function Open-QueueViewerDialog {
     param (
         [string]$Title = "Exchange Queue Viewer"
@@ -819,18 +869,16 @@ function Open-QueueViewerDialog {
     $miView.Add_Click({ & $doViewMessages })
     $btnViewMsgs.Add_Click({ & $doViewMessages })
 
-    # "Delete All Messages" on the queue: Yes = with NDR, No = without NDR, Cancel = abort
+    # "Delete All Messages" on the queue: only the Delete button deletes
     $doDeleteAllMessages = {
         $item = $dataGrid.SelectedItem
         if ($null -eq $item) { return }
         $id = $item.Identity.ToString()
-        $r = [System.Windows.MessageBox]::Show(
-            "Delete all messages in queue '$id'?`n`nYes = with NDR     No = without NDR",
-            "Delete All Messages", 'YesNoCancel', 'Warning')
-        if ($r -eq 'Cancel') { return }
-        $withNdr = ($r -eq 'Yes')
+        $wahl = Show-DeleteAllDialog -Queue $id -Count $item.MessageCount -Owner $window
+        if (-not $wahl) { return }
         try {
-            Get-Message -Queue $id | Remove-Message -WithNDR $withNdr -Confirm:$false
+            # Ohne -ResultSize liefert Get-Message höchstens 1000 Nachrichten.
+            Get-Message -Queue $id -ResultSize Unlimited | Remove-Message -WithNDR $wahl.WithNdr -Confirm:$false
             $txtStatus.Text = "Messages deleted from: $id"
             $server = if ($combo.SelectedItem) { $combo.SelectedItem } else { $combo.Text }
             & $loadQueues $server

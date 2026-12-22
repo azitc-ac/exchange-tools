@@ -38,6 +38,22 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
+function Stop-RunningInstance {
+    # Eine laufende EXE lässt sich nicht überschreiben - vorher beenden. Aber nur genau die
+    # Datei, die gebaut wird: Der Name allein reicht nicht, "Setup" heißt auch das Setup von
+    # Exchange. Prozesse ohne lesbaren Pfad (fremde Rechte) bleiben ebenfalls unberührt.
+    param([Parameter(Mandatory)][string]$ExePath)
+    $ziel = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ExePath))
+    foreach ($p in @(Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($ziel)) -ErrorAction SilentlyContinue)) {
+        if ($p.Path -ine $ziel) {
+            Write-Output "Nicht beendet: PID $($p.Id), anderer Pfad ($($p.Path))"
+            continue
+        }
+        Write-Output "Beende laufende Instanz (PID $($p.Id)) ..."
+        $p.Kill(); [void]$p.WaitForExit(5000)
+    }
+}
+
 # $PSScriptRoot kommt beim Start ueber -File in manchen Shells leer an; dann den
 # eigenen Pfad anders ermitteln, sonst scheitert schon die Parameterbindung.
 if (-not $Repo) {
@@ -127,12 +143,7 @@ else {
     $null = Assert-ToolVersion -Path $in -Expected $Version
 }
 
-# Eine laufende EXE lässt sich nicht überschreiben - vorher beenden.
-$prozess = [IO.Path]::GetFileNameWithoutExtension($meta.Exe)
-Get-Process -Name $prozess -ErrorAction SilentlyContinue | ForEach-Object {
-    Write-Output "Beende laufende Instanz (PID $($_.Id)) ..."
-    $_.Kill(); $_.WaitForExit(5000)
-}
+Stop-RunningInstance -ExePath $out
 
 $p2e = @{
     inputFile   = $in

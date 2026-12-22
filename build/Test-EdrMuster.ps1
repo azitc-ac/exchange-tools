@@ -36,7 +36,6 @@ if (-not $Repo) {
 $ErrorActionPreference = 'Stop'
 
 $Bekannt = @{
-    'R4|AcmeExchange\AcmeExchangeSetup.ps1'                        = 'GUI startet die Engine versteckt; Ersatz: Runspace im selben Prozess'
     'R5|AcmeExchange\Invoke-AcmeExchangeCert.ps1'                  = 'GetLongPathName für 8.3-Kurznamen'
     'R5|ExchangeLogAnalyzer\Exchange Log Analyzer.ps1'             = 'C#-Parser für Protokolle im GB-Bereich (Tempo)'
     'R5|LogViewer\LogViewer.ps1'                                   = 'C#-Blockleser (Tempo) und Fenstersymbol per shell32/user32'

@@ -180,6 +180,55 @@ function Connect-Exchange {
     return $service
 }
 
+function Move-MailFolderAddress {
+    <#
+      Mail-disables a public folder and moves ALL of its addresses to the target mailbox.
+      Exchange does not allow one address on two objects, so the folder has to be disabled
+      first. To make sure no address is lost on the way:
+        - the addresses are written to a backup file before anything is changed,
+        - they are assigned right after disabling, not at the end of the whole run,
+        - they are added; addresses the mailbox already has are kept,
+        - the mailbox is read back; the function only returns when every address is there.
+      Otherwise it throws with the missing addresses, and the run stops before the next folder.
+    #>
+    param(
+        [Parameter(Mandatory)]$MailFolder,
+        [Parameter(Mandatory)][string]$FolderPath,
+        [Parameter(Mandatory)][string]$MailboxName,
+        [Parameter(Mandatory)][string]$BackupPath,
+        [int]$Attempts = 12,
+        [int]$WaitSeconds = 10
+    )
+    # As text including the type (SMTP:, smtp:, X500:). The AddressString property lacks the
+    # type - an X500 address would no longer be one, and replies to old mails would bounce.
+    $addresses = @($MailFolder.EmailAddresses | ForEach-Object { "$_" } | Where-Object { $_ })
+    if (-not $addresses.Count) { throw "No mail addresses readable for '$FolderPath' - folder left unchanged." }
+
+    $addresses | ForEach-Object { [pscustomobject]@{ FolderPath = $FolderPath; Address = $_ } } |
+        Export-Csv -Path $BackupPath -Append -NoTypeInformation -Encoding UTF8 -ErrorAction Stop
+
+    Disable-MailPublicFolder -Identity $MailFolder -Confirm:$false -ErrorAction Stop
+
+    # Until Active Directory has replicated, Exchange may still report the addresses as in use.
+    $missing = $addresses
+    $lastError = ''
+    for ($i = 0; $i -le $Attempts; $i++) {
+        if ($i -gt 0) { Start-Sleep -Seconds $WaitSeconds }
+        try {
+            $present = @((Get-Mailbox -Identity $MailboxName -ErrorAction Stop).EmailAddresses | ForEach-Object { "$_" })
+            $missing = @($addresses | Where-Object { $present -notcontains $_ })
+            if (-not $missing.Count) { return }
+            if ($i -lt $Attempts) {
+                # Lower-case "smtp:" = secondary address; the primary one is set at the end of the run.
+                $add = [string[]]@($missing | ForEach-Object { $_ -replace '^smtp:', 'smtp:' })
+                Set-Mailbox -Identity $MailboxName -EmailAddresses @{ Add = $add } -EmailAddressPolicyEnabled:$false -ErrorAction Stop
+            }
+        } catch { $lastError = $_.Exception.Message }
+    }
+    throw ("Folder '{0}' is mail-disabled, but these addresses are not on mailbox '{1}' yet: {2}. {3} All addresses of the folder: {4}" -f `
+           $FolderPath, $MailboxName, ($missing -join '; '), $lastError, $BackupPath)
+}
+
 function Get-TargetOU {
     <#
       Determines target OU (complete DN) for mailbox creation.

@@ -40,6 +40,7 @@ $pruefungen = @(
     @{ Name = 'Zertifikat';    Skript = 'build\Test-CertBypass.ps1';   Build = $false }
     @{ Name = 'EDR-Muster';    Skript = 'build\Test-EdrMuster.ps1';    Build = $false }
     @{ Name = 'SecureString';  Skript = 'build\Test-SecureString.ps1'; Build = $false }
+    @{ Name = 'EXE-Bau';       Skript = 'build\Test-BuildToolExe.ps1'; Build = $false }
     @{ Name = 'Release-Logik'; Skript = 'build\Test-ReleaseLogic.ps1'; Build = $true  }
     @{ Name = 'Release-Drift'; Skript = 'build\Test-ReleaseDrift.ps1'; Build = $false }
     @{ Name = 'Release-ZIP';   Skript = 'build\Test-ReleaseBundle.ps1'; Build = $false }

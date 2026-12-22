@@ -114,6 +114,13 @@ $betreffPraefix = 'Date / Time Test Day #'
 # Reihenfolge zaehlt: erst die OData-Maskierung (' verdoppeln), dann prozentkodieren.
 $filterPraefix = [uri]::EscapeDataString($betreffPraefix.Replace("'", "''"))
 
+function Test-OwnSubject {
+    # Nur der vollständige Betreff zählt, so wie der Hauptlauf ihn schreibt: "...Day #12 / 3".
+    # Antworten ("RE: ...") und Nachrichten, die nur so ähnlich heißen, gehören uns nicht.
+    param([string]$Subject)
+    return $Subject -cmatch ('^' + [regex]::Escape($script:betreffPraefix) + '\d+ / \d+$')
+}
+
 if (-not $Remove) {
     # Zufallsdaten, keine Nullen: eine Datei voller Nullen schrumpft bei der Übertragung
     # und in der Datenbank zusammen. Für Größentests käme sonst eine falsche Zahl heraus.
@@ -167,19 +174,19 @@ try {
         $ziel = "/v1.0/me/mailFolders/$($Folder.ToLower())/messages"
         if (-not $Remove) { $b64 = [Convert]::ToBase64String($fuell) }
 
-        function Remove-TestMessages {
-            $weg = 0
-            do {
-                $uri = "{0}?`$filter=startswith(subject,'{1}')&`$select=id&`$top=50" -f $script:ziel, $script:filterPraefix
-                $treffer = Invoke-MgGraphRequest -Method GET -Uri $uri -ErrorAction Stop
-                foreach ($m in $treffer.value) {
-                    $null = Invoke-MgGraphRequest -Method DELETE -Uri "$script:ziel/$($m.id)" -ErrorAction Stop
-                    $weg++
-                }
-                Write-Progress -Activity 'Lösche Testnachrichten' -Status "$weg gelöscht"
-            } while ($treffer.value.Count -gt 0)
-            Write-Progress -Activity 'Lösche Testnachrichten' -Completed
-            return $weg
+        function Find-TestMessages {
+            $uri = "{0}?`$filter=startswith(subject,'{1}')&`$select=id,subject&`$top=100" -f $script:ziel, $script:filterPraefix
+            while ($uri) {
+                $seite = Invoke-MgGraphRequest -Method GET -Uri $uri -ErrorAction Stop
+                foreach ($m in $seite.value) { [pscustomobject]@{ Id = $m.id; Subject = $m.subject } }
+                $uri = $seite.'@odata.nextLink'
+            }
+        }
+
+        function Remove-MessageBlock {
+            param([object[]]$Ids)
+            foreach ($id in $Ids) { $null = Invoke-MgGraphRequest -Method DELETE -Uri "$script:ziel/$id" -ErrorAction Stop }
+            return $Ids.Count
         }
 
         function New-TestMessage {
@@ -242,19 +249,19 @@ try {
         $ziel  = "https://graph.microsoft.com/v1.0/users/$TargetMailbox/mailFolders/$($Folder.ToLower())/messages"
         if (-not $Remove) { $b64 = [Convert]::ToBase64String($fuell) }
 
-        function Remove-TestMessages {
-            $weg = 0
-            do {
-                $treffer = Invoke-RestMethod -Method Get -Headers $script:kopf `
-                    -Uri ("{0}?`$filter=startswith(subject,'{1}')&`$select=id&`$top=50" -f $script:ziel, $script:filterPraefix)
-                foreach ($m in $treffer.value) {
-                    Invoke-RestMethod -Method Delete -Headers $script:kopf -Uri "$script:ziel/$($m.id)" | Out-Null
-                    $weg++
-                }
-                Write-Progress -Activity 'Lösche Testnachrichten' -Status "$weg gelöscht"
-            } while ($treffer.value.Count -gt 0)
-            Write-Progress -Activity 'Lösche Testnachrichten' -Completed
-            return $weg
+        function Find-TestMessages {
+            $uri = "{0}?`$filter=startswith(subject,'{1}')&`$select=id,subject&`$top=100" -f $script:ziel, $script:filterPraefix
+            while ($uri) {
+                $seite = Invoke-RestMethod -Method Get -Headers $script:kopf -Uri $uri -ErrorAction Stop
+                foreach ($m in $seite.value) { [pscustomobject]@{ Id = $m.id; Subject = $m.subject } }
+                $uri = $seite.'@odata.nextLink'
+            }
+        }
+
+        function Remove-MessageBlock {
+            param([object[]]$Ids)
+            foreach ($id in $Ids) { $null = Invoke-RestMethod -Method Delete -Headers $script:kopf -Uri "$script:ziel/$id" -ErrorAction Stop }
+            return $Ids.Count
         }
 
         function New-TestMessage {
@@ -390,28 +397,32 @@ try {
         $script:propFlags     = New-Object Microsoft.Exchange.WebServices.Data.ExtendedPropertyDefinition(0x0E07, [Microsoft.Exchange.WebServices.Data.MapiPropertyType]::Integer)
         $script:svc = $svc
 
-        function Remove-TestMessages {
-            $weg = 0
+        function Find-TestMessages {
             $filter = New-Object 'Microsoft.Exchange.WebServices.Data.SearchFilter+ContainsSubstring'(
-                [Microsoft.Exchange.WebServices.Data.ItemSchema]::Subject, $script:betreffPraefix)
-            $sicht = New-Object Microsoft.Exchange.WebServices.Data.ItemView(100)
-
+                [Microsoft.Exchange.WebServices.Data.ItemSchema]::Subject, $script:betreffPraefix,
+                [Microsoft.Exchange.WebServices.Data.ContainmentMode]::Prefixed,
+                [Microsoft.Exchange.WebServices.Data.ComparisonMode]::Exact)
+            $sicht = New-Object Microsoft.Exchange.WebServices.Data.ItemView(500)
             do {
-                $treffer = $script:ordner.FindItems($filter, $sicht)
-                if ($treffer.Items.Count -gt 0) {
-                    # Typisierte Liste: ein PowerShell-Array aus object[] bindet nicht an
-                    # IEnumerable<ItemId>, DeleteItems scheitert dann an der Signatur.
-                    $ids = New-Object 'System.Collections.Generic.List[Microsoft.Exchange.WebServices.Data.ItemId]'
-                    foreach ($it in $treffer.Items) { $ids.Add($it.Id) }
-                    # HardDelete, damit der Platz wirklich frei wird. Bei Litigation Hold oder
-                    # Single Item Recovery bleiben die Elemente dennoch in Recoverable Items.
-                    $script:svc.DeleteItems($ids, [Microsoft.Exchange.WebServices.Data.DeleteMode]::HardDelete, $null, $null) | Out-Null
-                    $weg += $treffer.Items.Count
-                    Write-Progress -Activity 'Lösche Testnachrichten' -Status "$weg gelöscht"
-                }
-            } while ($treffer.Items.Count -gt 0)
+                $seite = $script:ordner.FindItems($filter, $sicht)
+                foreach ($it in $seite.Items) { [pscustomobject]@{ Id = $it.Id; Subject = $it.Subject } }
+                if ($seite.MoreAvailable) { $sicht.Offset = $seite.NextPageOffset }
+            } while ($seite.MoreAvailable)
+        }
 
-            Write-Progress -Activity 'Lösche Testnachrichten' -Completed
+        function Remove-MessageBlock {
+            param([object[]]$Ids)
+            # Typisierte Liste: ein PowerShell-Array aus object[] bindet nicht an
+            # IEnumerable<ItemId>, DeleteItems scheitert dann an der Signatur.
+            $liste = New-Object 'System.Collections.Generic.List[Microsoft.Exchange.WebServices.Data.ItemId]'
+            foreach ($id in $Ids) { $liste.Add($id) }
+            # HardDelete, damit der Platz wirklich frei wird. Bei Litigation Hold oder
+            # Single Item Recovery bleiben die Elemente dennoch in Recoverable Items.
+            $antworten = $script:svc.DeleteItems($liste, [Microsoft.Exchange.WebServices.Data.DeleteMode]::HardDelete, $null, $null)
+            $weg = 0
+            foreach ($a in $antworten) {
+                if ("$($a.Result)" -eq 'Error') { Write-Warning "Nicht gelöscht: $($a.ErrorMessage)" } else { $weg++ }
+            }
             return $weg
         }
 
@@ -435,8 +446,18 @@ try {
     # ------------------------------------------------------------------------------ Hauptlauf
     if ($Remove) {
         Write-Host ("Lösche Testnachrichten aus {0} / {1}" -f $TargetMailbox, $Folder)
-        $weg = Remove-TestMessages
+        # Erst vollständig suchen, dann löschen: Was die Suche liefert und nicht uns gehört oder
+        # sich nicht löschen lässt, würde eine Schleife "suchen, bis nichts mehr kommt" nie beenden.
+        $eigene = @(Find-TestMessages | Where-Object { Test-OwnSubject $_.Subject })
+        $weg = 0
+        for ($i = 0; $i -lt $eigene.Count; $i += 100) {
+            $block = @($eigene[$i..([Math]::Min($i + 99, $eigene.Count - 1))] | ForEach-Object { $_.Id })
+            $weg += Remove-MessageBlock -Ids $block
+            Write-Progress -Activity 'Lösche Testnachrichten' -Status "$weg von $($eigene.Count) gelöscht"
+        }
+        Write-Progress -Activity 'Lösche Testnachrichten' -Completed
         Write-Host "Fertig: $weg Nachrichten gelöscht"
+        if ($weg -lt $eigene.Count) { throw "$($eigene.Count - $weg) von $($eigene.Count) Testnachrichten ließen sich nicht löschen." }
         return
     }
 

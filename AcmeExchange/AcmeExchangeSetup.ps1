@@ -343,7 +343,7 @@ function Write-GuiLog($msg) {
     }
 }
 
-# Background-capture plumbing: quick actions run hidden and their output is tailed from
+# Background-capture plumbing: quick actions run minimized and their output is tailed from
 # temp files by this timer (on the UI thread) so the window never freezes.
 $script:Cap = @{ Proc = $null; Out = $null; Err = $null; OutPos = 0; ErrPos = 0; DoneMsg = $null }
 $logTimer = New-Object System.Windows.Forms.Timer
@@ -528,7 +528,7 @@ function Start-Engine([string[]]$engineArgs) {
     Start-Process powershell.exe -ArgumentList ($full -join ' ')
 }
 
-# Quick actions (status, task, test mail) run hidden and stream their output into the
+# Quick actions (status, task, test mail) run minimized and stream their output into the
 # log WITHOUT blocking the UI: the child writes to temp files, and the WinForms timer
 # above tails them on the UI thread, so the window stays responsive and lines appear
 # as they arrive (instead of the window freezing and dumping everything at the end).
@@ -564,7 +564,7 @@ function Start-EngineCapture([string[]]$engineArgs, [string]$DoneMsg) {
     $out = Join-Path $env:TEMP ("acme-out-{0}.log" -f [guid]::NewGuid())
     $err = Join-Path $env:TEMP ("acme-err-{0}.log" -f [guid]::NewGuid())
     $script:Cap.Out = $out; $script:Cap.Err = $err; $script:Cap.OutPos = 0; $script:Cap.ErrPos = 0; $script:Cap.DoneMsg = $DoneMsg
-    $script:Cap.Proc = Start-Process powershell.exe -ArgumentList ($psArgs -join ' ') -WindowStyle Hidden -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+    $script:Cap.Proc = Start-Process powershell.exe -ArgumentList ($psArgs -join ' ') -WindowStyle Minimized -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
     $logTimer.Start()
 }
 
