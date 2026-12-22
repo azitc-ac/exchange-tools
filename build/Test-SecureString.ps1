@@ -13,6 +13,8 @@
       S2  SecureStringToBSTR verschachtelt (Ergebnis nicht in einer Variablen) ist
           verboten - dann kann es niemand mehr freigeben.
       S3  PtrToStringAuto ist verboten (auf einem BSTR ist PtrToStringBSTR richtig).
+      S4  certutil mit -p: das Kennwort stünde auf der Befehlszeile und damit in Prozess-
+          listen und Befehlszeilen-Protokollen. Ohne -p fragt certutil selbst verdeckt.
     Empfohlen ist ohnehin
         (New-Object PSCredential('x', $sec)).GetNetworkCredential().Password
     - dort gibt .NET den Zwischenspeicher selbst frei.
@@ -108,6 +110,12 @@ function Get-SecureStringFunde {
                 $funde.Add([pscustomobject]@{ Regel = 'S1'; Datei = $sk.Datei; Zeile = $a.Extent.StartLineNumber; Grund = "ZeroFreeBSTR(`$$ziel) fehlt in einem finally" })
             }
         }
+        # S4: certutil mit Kennwortparameter
+        foreach ($c in $sk.Baum.FindAll({ param($a) $a -is [System.Management.Automation.Language.CommandAst] }, $true)) {
+            if ($c.GetCommandName() -notmatch '^certutil(\.exe)?$') { continue }
+            $kp = @($c.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $_.ParameterName -eq 'p' })
+            if ($kp.Count) { $funde.Add([pscustomobject]@{ Regel = 'S4'; Datei = $sk.Datei; Zeile = $c.Extent.StartLineNumber; Grund = 'certutil -p: Kennwort auf der Befehlszeile' }) }
+        }
     }
     return ,$funde
 }
@@ -122,6 +130,12 @@ function F([securestring]$pw) {
     try { $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
     finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
 }
+'@ }
+    'gut_certutil'     = @{ Soll = ''; Code = @'
+& certutil.exe -csp 'Microsoft RSA SChannel Cryptographic Provider' -importpfx $pfxPath
+'@ }
+    'schlecht_certutilKennwort' = @{ Soll = 'S4'; Code = @'
+certutil -p $klartext -importpfx $pfxPath
 '@ }
     'gut_credential'   = @{ Soll = ''; Code = @'
 $k = (New-Object System.Management.Automation.PSCredential('x', $sec)).GetNetworkCredential().Password
@@ -154,10 +168,22 @@ foreach ($n in $proben.Keys) {
 }
 
 # --------------------------------------------------------------------------- Repo, Regeln
+# Bekannte Stellen je "Regel|Datei" mit Begründung. Ein erledigter Eintrag macht die
+# Prüfung rot, damit die Liste nicht still veraltet.
+$Bekannt = @{
+    'S4|AcmeExchange\Invoke-AcmeExchangeCert.ps1' = 'KSP-Ausweichimport läuft unbeaufsichtigt (Aufgabe/WinRM) - keine Konsole für die Kennwortabfrage'
+}
 $alle = @(Get-Skripte -Root $Repo)
+$mitFund = @{}
 foreach ($f in (Get-SecureStringFunde -Skripte $alle)) {
+    $schluessel = "$($f.Regel)|$($f.Datei)"
+    $mitFund[$schluessel] = $true
+    if ($Bekannt.ContainsKey($schluessel)) { Write-Output ("  bekannt {0} Zeile {1}: {2}" -f $schluessel, $f.Zeile, $Bekannt[$schluessel]); continue }
     $fail++
     Write-Output ("  FEHL {0} {1} Zeile {2}: {3}" -f $f.Regel, $f.Datei, $f.Zeile, $f.Grund)
+}
+foreach ($k in $Bekannt.Keys) {
+    if (-not $mitFund.ContainsKey($k)) { $fail++; Write-Output ("  FEHL {0} steht in `$Bekannt, ist aber erledigt - Eintrag entfernen" -f $k) }
 }
 
 # --------------------------------------------------------------------------- Verhalten
@@ -191,7 +217,7 @@ foreach ($sk in ($alle | Where-Object { $_.Datei -notmatch '^[^\\]+\\tests\\' })
         else { $fail++; Write-Output ("  FEHL Umwandlung {0} Zeile {1}: '{2}' statt '{3}'" -f $sk.Datei, $t.Extent.StartLineNumber, $ergebnis, $text) }
     }
 }
-if ($ausdruecke -lt 4) { $fail++; Write-Output "  FEHL nur $ausdruecke Umwandlungen gefunden, erwartet mindestens 4 (TestMailboxFiller 1, ExchangeCertFix 3)" }
+if ($ausdruecke -lt 3) { $fail++; Write-Output "  FEHL nur $ausdruecke Umwandlungen gefunden, erwartet mindestens 3 (TestMailboxFiller 1, ExchangeCertFix 2)" }
 
 Write-Output ("  {0} Skripte geprüft, {1} Umwandlungen getestet, {2} Funde" -f $alle.Count, $ausdruecke, $fail)
 if ($Rueckbau) {

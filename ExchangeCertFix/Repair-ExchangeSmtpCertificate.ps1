@@ -912,14 +912,22 @@ if ($issues -contains 'CngProvider') {
                         -Impact 'Installs the certificate into LocalMachine\My with an explicitly forced legacy CSP.'
 
                     if ($ok2) {
-                        # certutil braucht das Kennwort im Klartext - erst hier umwandeln, nicht vorhalten.
-                        $certutilOut = certutil -p ((New-Object System.Management.Automation.PSCredential('pfx', $pfxPassword)).GetNetworkCredential().Password) -csp 'Microsoft RSA SChannel Cryptographic Provider' -importpfx $pfxPath 2>&1 | Out-String
-                        Write-Host $certutilOut -ForegroundColor DarkGray
-                        Add-ChangeLogEntry 'Forced CSP import via certutil'
+                        # Kein -p: das Kennwort stünde sonst auf der Befehlszeile und damit in
+                        # Prozesslisten und Befehlszeilen-Protokollen. Ohne -p fragt certutil
+                        # selbst verdeckt an der Konsole; die Ausgabe darf dafür nicht umgeleitet sein.
+                        Write-Info 'certutil now asks for the temporary PFX password you entered above.'
+                        & certutil.exe -csp 'Microsoft RSA SChannel Cryptographic Provider' -importpfx $pfxPath
+                        $certutilExit = $LASTEXITCODE
+                        if ($certutilExit -ne 0) {
+                            Write-Problem ("certutil import failed (exit code {0})." -f $certutilExit)
+                        }
+                        Add-ChangeLogEntry ("Forced CSP import via certutil (exit code {0})" -f $certutilExit)
 
                         $recheck = Get-CertificateProviderName -Thumbprint $activeThumbprint
                         if ($recheck.IsCng) {
-                            Write-Problem 'CSP conversion failed. Manual intervention required.'
+                            Write-Problem 'CSP conversion failed.'
+                            Write-Info    'Request a new certificate with New-ExchangeCertificate -GenerateRequest;'
+                            Write-Info    'its key is then created in a legacy CSP from the start.'
                         }
                         else {
                             Write-Ok "Provider is now: $($recheck.ProviderName)"
