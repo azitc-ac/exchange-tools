@@ -167,7 +167,9 @@ function Test-DeliveryPort {
 Section '1. Warteschlangen und letzter Fehler'
 foreach ($s in $servers) {
     Write-Host "$s" -ForegroundColor White
-    $q = @(Get-Queue -Server $s -ErrorAction SilentlyContinue | Where-Object { $_.MessageCount -gt 0 -or $_.Status -ne 'Ready' })
+    # Eine gescheiterte Abfrage ist kein "keine auffälligen Warteschlangen".
+    try { $q = @(Get-Queue -Server $s -ErrorAction Stop | Where-Object { $_.MessageCount -gt 0 -or $_.Status -ne 'Ready' }) }
+    catch { Line "Warteschlangen nicht prüfbar: $($_.Exception.Message)" 'WARN'; continue }
     if (-not $q.Count) { Line 'keine auffälligen Warteschlangen' 'OK' }
     foreach ($item in $q) {
         $lvl = if ($item.LastError) { 'BAD' } else { 'INFO' }
