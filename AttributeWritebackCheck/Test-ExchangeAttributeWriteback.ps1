@@ -1,4 +1,5 @@
 ﻿#Requires -Version 5.1
+
 <#
 .SYNOPSIS
     Read-only check: do the Exchange attributes in on-premises AD match Exchange Online?
@@ -30,7 +31,8 @@
     The script changes nothing, neither in AD nor in Exchange Online.
 
 .PARAMETER BeforeWriteback
-    Run BEFORE setting up the writeback. Findings are worded as a preview ("the writeback would change
+    Run BEFORE setting up the writeback. Without any parameter the script asks for it; use
+    -BeforeWriteback:$false to say "already set up" without being asked. Findings are worded as a preview ("the writeback would change
     this in AD") instead of a result. Limit: the writeback reads its source values from Entra ID; a
     stale recipient type there is not visible from outside. As a last check before "Start provisioning",
     run "Provision on demand" for one or two test users (this really writes for those users).
@@ -51,8 +53,9 @@
     Optional: admin account for the Exchange Online sign-in.
 
 .EXAMPLE
-    .\Test-ExchangeAttributeWriteback.ps1 -BeforeWriteback
     .\Test-ExchangeAttributeWriteback.ps1
+    .\Test-ExchangeAttributeWriteback.ps1 -BeforeWriteback
+    .\Test-ExchangeAttributeWriteback.ps1 -BeforeWriteback:$false
     .\Test-ExchangeAttributeWriteback.ps1 -ExtraServer dc01.fabrikam.com -Credential (Get-Credential)
 
 .NOTES
@@ -71,18 +74,192 @@ param(
 
 $script:Version = '1.0.0'
 $ErrorActionPreference = 'Stop'
+# Keep the window open after "Run with PowerShell", so that the reason can be read.
+trap { Write-Host "$_" -ForegroundColor Red; Wait-ToolWindow; break }
 
 # Prerequisites. The block between the markers comes from build/Prolog.Exo.ps1
 # and is maintained by build/Sync-Prolog.ps1 - do not edit by hand.
 $script:RequiredModuleVersion = '3.6.0'
 $script:RequiredCmdlets       = @('Get-Mailbox')
 $script:ToolIsGui             = $false
-# <prolog:exo v1 - Quelle: build/Prolog.Exo.ps1, eingefügt von build/Sync-Prolog.ps1.
+$script:ToolLanguage = 'en'
+# <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
+#                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
+# Erwartet davor gesetzt:
+#   $script:ToolLanguage = 'de'|'en'      (Sprache der Rückfragen, Vorgabe de)
+#   $script:ToolIsGui    = $true|$false   (bei $true keine Konsolenausgabe)
+
+function Get-ToolText([string]$De, [string]$En) { if ($script:ToolLanguage -eq 'en') { $En } else { $De } }
+
+# Kann hier jemand antworten? Geplante Aufgaben, Dienste, -NonInteractive und umgeleitete Eingaben nicht.
+function Test-ToolInteractive {
+    if (-not [Environment]::UserInteractive) { return $false }
+    if (@([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^[-/]noni' }).Count) { return $false }
+    try { return -not [Console]::IsInputRedirected } catch { return $true }
+}
+
+# Fragt einen Wert ab, bis er passt. -Check gibt bei einem Fehler den Hinweistext zurück, sonst nichts.
+function Read-ToolValue {
+    param(
+        [Parameter(Mandatory)][string]$Prompt,
+        [string]$Default,
+        [scriptblock]$Check,
+        [switch]$Optional,
+        [string]$ParameterName
+    )
+    if (-not (Test-ToolInteractive)) {
+        if ($Optional -or $Default) { return $Default }
+        throw (Get-ToolText "Ohne Rückfrage muss die Angabe als Parameter -$ParameterName kommen. Es fehlt: $Prompt" `
+                            "Without a prompt, the value must be passed as parameter -$ParameterName. Missing: $Prompt")
+    }
+    $hint = if ($Default) { " [$Default]" } elseif ($Optional) { Get-ToolText ' (leer = überspringen)' ' (empty = skip)' } else { '' }
+    while ($true) {
+        # Anführungszeichen entfernen: "Als Pfad kopieren" im Explorer setzt sie um den Pfad.
+        $value = "$(Read-Host "$Prompt$hint")".Trim().Trim('"')
+        if (-not $value) { $value = $Default }
+        if (-not $value) {
+            if ($Optional) { return '' }
+            Write-Host (Get-ToolText '  Hier wird eine Angabe gebraucht.' '  A value is needed here.') -ForegroundColor Yellow
+            continue
+        }
+        $problem = if ($Check) { & $Check $value }
+        if (-not $problem) { return $value }
+        Write-Host "  $problem" -ForegroundColor Yellow
+    }
+}
+
+# Auswahl aus einer nummerierten Liste, gibt den Index ab 0 zurück.
+function Read-ToolChoice {
+    param(
+        [Parameter(Mandatory)][string]$Prompt,
+        [Parameter(Mandatory)][string[]]$Options,
+        [int]$Default = 0,
+        [string]$ParameterName
+    )
+    if (-not (Test-ToolInteractive)) {
+        throw (Get-ToolText "Ohne Rückfrage muss die Auswahl als Parameter kommen: $ParameterName. Es fehlt: $Prompt" `
+                            "Without a prompt, the choice must be passed as a parameter: $ParameterName. Missing: $Prompt")
+    }
+    Write-Host "`n$Prompt" -ForegroundColor Cyan
+    for ($i = 0; $i -lt $Options.Count; $i++) { Write-Host ('  {0}  {1}' -f ($i + 1), $Options[$i]) }
+    while ($true) {
+        $value = "$(Read-Host "$(Get-ToolText 'Nummer' 'Number') [$($Default + 1)]")".Trim()
+        if (-not $value) { return $Default }
+        $number = 0
+        if ([int]::TryParse($value, [ref]$number) -and $number -ge 1 -and $number -le $Options.Count) { return $number - 1 }
+        Write-Host (Get-ToolText "  Bitte eine Zahl von 1 bis $($Options.Count)." "  Please enter a number from 1 to $($Options.Count).") -ForegroundColor Yellow
+    }
+}
+
+# Ja/Nein-Frage. Ohne Bediener gilt die Vorgabe, deshalb bei Änderungen -DefaultYes weglassen.
+function Read-ToolYesNo {
+    param([Parameter(Mandatory)][string]$Prompt, [switch]$DefaultYes)
+    if (-not (Test-ToolInteractive)) { return [bool]$DefaultYes }
+    $hint = if ($DefaultYes) { Get-ToolText '[J/n]' '[Y/n]' } else { Get-ToolText '[j/N]' '[y/N]' }
+    while ($true) {
+        $value = "$(Read-Host "$Prompt $hint")".Trim()
+        if (-not $value) { return [bool]$DefaultYes }
+        if ($value -match '^(j|ja|y|yes)$') { return $true }
+        if ($value -match '^(n|nein|no)$') { return $false }
+    }
+}
+
+# Bietet am Ende an, einen Bericht oder Ordner zu öffnen. Ohne Bediener geschieht nichts.
+function Open-ToolResult([string]$Path) {
+    if (-not (Test-ToolInteractive) -or -not (Test-Path -LiteralPath $Path)) { return }
+    if (Read-ToolYesNo -Prompt (Get-ToolText 'Ergebnis jetzt öffnen?' 'Open the result now?') -DefaultYes) { Invoke-Item -LiteralPath $Path }
+}
+
+# Sorgt dafür, dass ein Modul aus der PowerShell Gallery in ausreichender Fassung da ist.
+# Fehlt es, wird es für den angemeldeten Benutzer installiert. Gibt das Modul zurück, sonst Abbruch mit Grund.
+function Install-ToolModule {
+    param([Parameter(Mandatory)][string]$Name, [string]$MinimumVersion = '0.0')
+    $find = { Get-Module -ListAvailable $Name | Where-Object { $_.Version -ge [Version]$MinimumVersion } |
+              Sort-Object Version -Descending | Select-Object -First 1 }
+    $module = & $find
+    if ($module) { return $module }
+
+    $text = Get-ToolText "Das Modul $Name fehlt oder ist zu alt und wird jetzt für deinen Benutzer installiert. Das dauert etwa eine Minute." `
+                         "The module $Name is missing or too old and is now being installed for your user. This takes about a minute."
+    if (-not $script:ToolIsGui) { Write-Host $text -ForegroundColor Cyan }
+    Write-Progress -Activity $Name -Status $text
+    try {
+        if ($PSVersionTable.PSEdition -ne 'Core') {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            # Ohne diesen Anbieter fragt Install-Module nach, in einem Fenster ohne Konsole bliebe es dabei stehen.
+            if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [Version]'2.8.5.201' })) {
+                $null = Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force -ErrorAction Stop
+            }
+        }
+        Install-Module -Name $Name -MinimumVersion $MinimumVersion -Scope CurrentUser -Repository PSGallery -Force -AllowClobber -ErrorAction Stop
+    } catch {
+        throw (Get-ToolText "Das Modul $Name ließ sich nicht installieren: $($_.Exception.Message)`n`nOhne Internetzugang auf einem anderen Rechner laden (Save-Module $Name) und in einen Ordner aus `$env:PSModulePath kopieren." `
+                            "The module $Name could not be installed: $($_.Exception.Message)`n`nWithout internet access, download it on another computer (Save-Module $Name) and copy it to a folder in `$env:PSModulePath.")
+    } finally { Write-Progress -Activity $Name -Completed }
+
+    $module = & $find
+    if (-not $module) {
+        throw (Get-ToolText "Das Modul $Name wurde installiert, ist aber nicht auffindbar. Bitte ein neues PowerShell-Fenster öffnen und erneut starten." `
+                            "The module $Name was installed but cannot be found. Please open a new PowerShell window and start again.")
+    }
+    $module
+}
+
+# Nach "Mit PowerShell ausführen" schließt sich das Fenster sofort. Dann auf Enter warten, sonst nicht.
+function Wait-ToolWindow {
+    if (-not (Test-ToolInteractive)) { return }
+    try {
+        $me = Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction Stop
+        $parent = Get-Process -Id $me.ParentProcessId -ErrorAction Stop
+        if ($parent.ProcessName -ne 'explorer' -or $me.CommandLine -notmatch '\.ps1' -or $me.CommandLine -match '-noe') { return }
+    } catch { return }
+    $null = Read-Host (Get-ToolText "`nFertig. Enter schließt das Fenster" "`nDone. Press Enter to close the window")
+}
+# </prolog:start>
+
+# --- Before the sign-in -----------------------------------------------------------------------
+
+function Test-ElevatedSession {
+    $me = New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())
+    $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Test-ServerSystem { (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).ProductType -ne 1 }
+
+# The ActiveDirectory module is a Windows feature, not a gallery module. With elevated rights the
+# script offers to install it, otherwise it names the command.
+function Initialize-AdModule {
+    if (Get-Command Get-ADUser -ErrorAction SilentlyContinue) { return }
+    if (Get-Module -ListAvailable ActiveDirectory) { Import-Module ActiveDirectory -ErrorAction Stop; return }
+
+    $server  = Test-ServerSystem
+    $command = if ($server) { 'Install-WindowsFeature RSAT-AD-PowerShell' }
+               else { 'Add-WindowsCapability -Online -Name Rsat.ActiveDirectory.DS-LDS.Tools~~~~0.0.1.0' }
+    if ((Test-ElevatedSession) -and (Read-ToolYesNo -Prompt "The ActiveDirectory module (RSAT) is missing. Install it now? This takes a few minutes.`n  $command`n")) {
+        try {
+            if ($server) { $null = Install-WindowsFeature RSAT-AD-PowerShell -ErrorAction Stop }
+            else { $null = Add-WindowsCapability -Online -Name 'Rsat.ActiveDirectory.DS-LDS.Tools~~~~0.0.1.0' -ErrorAction Stop }
+            Import-Module ActiveDirectory -ErrorAction Stop
+        } catch { throw "The ActiveDirectory module could not be installed: $($_.Exception.Message)`nBy hand, in an elevated PowerShell window: $command" }
+        return
+    }
+    throw "The ActiveDirectory module (RSAT) is missing. Install it in an elevated PowerShell window, then start again:`n    $command"
+}
+Initialize-AdModule
+
+# The wrong mode turns a normal finding into a wrong RED, so it is asked for and always shown.
+if ($PSBoundParameters.Count -eq 0 -and (Test-ToolInteractive)) {
+    $BeforeWriteback = -not (Read-ToolYesNo -Prompt 'Is the writeback ("EXO to AD attribute sync" job) already set up?')
+    Write-Host "Next time directly: .\Test-ExchangeAttributeWriteback.ps1 -BeforeWriteback$(if (-not $BeforeWriteback) { ':$false' })" -ForegroundColor DarkGray
+}
+
+# <prolog:exo v2 - Quelle: build/Prolog.Exo.ps1, eingefügt von build/Sync-Prolog.ps1.
 #                  NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
 # Erwartet davor gesetzt:
 #   $script:RequiredModuleVersion = '3.6.0'            (Mindestversion ExchangeOnlineManagement)
 #   $script:RequiredCmdlets       = @('Get-MailContact')  (Cmdlets, die das Werkzeug wirklich braucht)
 #   $script:ToolIsGui             = $true|$false       (bei $true kommen Fehler als MessageBox)
+#   Start-Prolog                                        (liefert Install-ToolModule)
 #   $UserPrincipalName                                  (optional, aus dem param-Block)
 function Initialize-ExoPrerequisite {
     [CmdletBinding()]
@@ -99,7 +276,7 @@ function Initialize-ExoPrerequisite {
         if ($Gui) {
             try {
                 Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
-                [void][System.Windows.Forms.MessageBox]::Show($Text, 'Voraussetzung fehlt', 'OK', 'Warning')
+                [void][System.Windows.Forms.MessageBox]::Show($Text, (Get-ToolText 'Voraussetzung fehlt' 'Prerequisite missing'), 'OK', 'Warning')
             } catch { Write-Warning $Text }
         }
         throw $Text
@@ -107,7 +284,8 @@ function Initialize-ExoPrerequisite {
 
     # 1. Windows PowerShell 5.1 oder PowerShell 7+ - dazwischen gibt es nichts Brauchbares.
     if ($PSVersionTable.PSVersion -lt [Version]'5.1') {
-        Stop-WithReason "Dieses Werkzeug braucht mindestens Windows PowerShell 5.1, gefunden: $($PSVersionTable.PSVersion)."
+        Stop-WithReason (Get-ToolText "Dieses Werkzeug braucht mindestens Windows PowerShell 5.1, gefunden: $($PSVersionTable.PSVersion)." `
+                                      "This tool needs at least Windows PowerShell 5.1, found: $($PSVersionTable.PSVersion).")
     }
 
     # 2. PowerShell 5.1 spricht ohne Zutun noch TLS 1.0 - die PowerShell Gallery und
@@ -117,18 +295,14 @@ function Initialize-ExoPrerequisite {
             [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     }
 
-    # 3. Modul vorhanden und neu genug?
+    # 3. Modul vorhanden und neu genug? Sonst installieren (Install-ToolModule aus dem Start-Prolog).
     $min = [Version]$MinimumVersion
-    $mod = Get-Module -ListAvailable ExchangeOnlineManagement |
-           Sort-Object Version -Descending | Select-Object -First 1
-    if (-not $mod) {
-        Stop-WithReason ("Das Modul ExchangeOnlineManagement fehlt (mindestens $MinimumVersion nötig).`n`n" +
-                         "Installieren mit:`n    Install-Module ExchangeOnlineManagement -Scope CurrentUser -MinimumVersion $MinimumVersion")
-    }
-    if ($mod.Version -lt $min) {
-        Stop-WithReason ("ExchangeOnlineManagement $($mod.Version) ist zu alt, mindestens $MinimumVersion nötig.`n`n" +
-                         "Aktualisieren mit:`n    Update-Module ExchangeOnlineManagement`n" +
-                         "oder:`n    Install-Module ExchangeOnlineManagement -Scope CurrentUser -MinimumVersion $MinimumVersion -Force")
+    try { $null = Install-ToolModule -Name ExchangeOnlineManagement -MinimumVersion $MinimumVersion }
+    catch { Stop-WithReason $_.Exception.Message }
+    $loaded = Get-Module ExchangeOnlineManagement | Sort-Object Version -Descending | Select-Object -First 1
+    if ($loaded -and $loaded.Version -lt $min) {
+        Stop-WithReason (Get-ToolText "In diesem Fenster ist noch ExchangeOnlineManagement $($loaded.Version) geladen, gebraucht wird $MinimumVersion. Bitte ein neues PowerShell-Fenster öffnen und erneut starten." `
+                                      "This window still has ExchangeOnlineManagement $($loaded.Version) loaded, $MinimumVersion is needed. Please open a new PowerShell window and start again.")
     }
     # Gezielt die passende Version laden - sonst greift bei mehreren installierten
     # Fassungen die zuerst gefundene, die auch die alte sein kann.
@@ -145,7 +319,7 @@ function Initialize-ExoPrerequisite {
         Connect-ExchangeOnline @p
         $live = Get-ConnectionInformation -ErrorAction SilentlyContinue |
                 Where-Object { $_.State -eq 'Connected' -and $_.TokenStatus -eq 'Active' }
-        if (-not $live) { Stop-WithReason 'Die Anmeldung an Exchange Online ist nicht zustande gekommen.' }
+        if (-not $live) { Stop-WithReason (Get-ToolText 'Die Anmeldung an Exchange Online ist nicht zustande gekommen.' 'The sign-in to Exchange Online did not succeed.') }
     }
 
     # 5. Modul geladen heißt noch nicht berechtigt: in Exchange Online bringt RBAC nur die
@@ -153,9 +327,11 @@ function Initialize-ExoPrerequisite {
     #    das soll hier stehen und nicht später als "Begriff wird nicht erkannt".
     $fehlt = @($Cmdlets | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) })
     if ($fehlt) {
-        Stop-WithReason ("Angemeldet als $($live.UserPrincipalName) an $($live.Organization), aber diese Cmdlets fehlen:`n" +
+        Stop-WithReason ((Get-ToolText "Angemeldet als $($live.UserPrincipalName) an $($live.Organization), aber diese Cmdlets fehlen:`n" `
+                                        "Signed in as $($live.UserPrincipalName) to $($live.Organization), but these cmdlets are missing:`n") +
                          ("    " + ($fehlt -join "`n    ")) +
-                         "`n`nDas ist eine Frage der RBAC-Rolle, nicht der Installation.")
+                         (Get-ToolText "`n`nDas ist eine Frage der RBAC-Rolle, nicht der Installation." `
+                                       "`n`nThis is a matter of the RBAC role, not of the installation."))
     }
 
     $live | Select-Object -First 1
@@ -232,7 +408,7 @@ function Get-FindingCatalog {
     }
     if ($BeforeWriteback) {
         $c['OK-Cloud'].Text =
-            'Cloud-managed; AD, mail and primary address already match Exchange Online. The writeback would change nothing here.'
+            'Cloud-managed; recipient type, mail and primary address already match. Other attributes were not compared.'
         $c['TYPE-WRONG-Cloud'].Severity = 'WARN'
         $c['TYPE-WRONG-Cloud'].Text =
             'Cloud-managed, but AD does not yet hold the remote type that matches Exchange Online. Without writeback it stays like this; ' +
@@ -323,7 +499,7 @@ function Get-MailboxFinding {
 
 function Get-OverallVerdict {
     # Returns verdict, exit code and the sentence to print.
-    param([object[]]$Finding, [int]$SearchedServers, [switch]$BeforeWriteback)
+    param([object[]]$Finding, [int]$SearchedServers, [switch]$BeforeWriteback, [string]$Organization)
     $all       = @($Finding)
     $fail      = @($all | Where-Object Severity -eq 'FAIL').Count
     $warn      = @($all | Where-Object Severity -eq 'WARN').Count
@@ -332,6 +508,10 @@ function Get-OverallVerdict {
     $cloudOk   = @($all | Where-Object Finding -eq 'OK-Cloud').Count
     $total     = $all.Count
 
+    if (-not $total) {
+        return @{ Verdict = 'NOT EVALUABLE'; ExitCode = 3; Text =
+            "Exchange Online returned no directory-synced mailbox. Connected to $Organization - right tenant?" }
+    }
     if (-not $SearchedServers -or -not $evaluated) {
         return @{ Verdict = 'NOT EVALUABLE'; ExitCode = 3; Text =
             'Not a single mailbox could be compared with AD (AD not readable or no matches). This is NOT green.' }
@@ -351,7 +531,7 @@ function Get-OverallVerdict {
             'This is NOT green: add the missing domains/forests (-ExtraServer) or clarify the reason first.' }
     }
     $t = if ($BeforeWriteback) {
-        "All $cloudOk cloud-managed mailboxes already match Exchange Online in AD; addresses match for all $evaluated evaluated mailboxes. The writeback would change nothing that matters. Last check before 'Start provisioning': 'Provision on demand' for one or two test users."
+        "All $cloudOk cloud-managed mailboxes already match Exchange Online in AD; addresses match for all $evaluated evaluated mailboxes. Other attributes were not compared. Last check before 'Start provisioning': 'Provision on demand' for one or two test users."
     } else {
         "All $cloudOk cloud-managed mailboxes have the right remote type and matching addresses in AD; addresses match for all $evaluated evaluated mailboxes."
     }
@@ -360,10 +540,7 @@ function Get-OverallVerdict {
 
 # --- Main -----------------------------------------------------------------------------------
 
-if (-not (Get-Command Get-ADUser -ErrorAction SilentlyContinue)) {
-    try { Import-Module ActiveDirectory -ErrorAction Stop }
-    catch { throw 'The ActiveDirectory module is missing (RSAT: Active Directory Domain Services tools). Install it or run the script on a DC/admin host.' }
-}
+Write-Host "Connected to Exchange Online: $($script:ExoConnection.Organization) as $($script:ExoConnection.UserPrincipalName)" -ForegroundColor Cyan
 
 $catalog = Get-FindingCatalog -BeforeWriteback:$BeforeWriteback
 
@@ -395,13 +572,19 @@ foreach ($srv in @($AdServer) + @($ExtraServer)) {
 $index = New-AdIndex -AdUser $adUsers.ToArray()
 
 $result = @(foreach ($m in $exo) { Get-MailboxFinding -Mailbox $m -Index $index -Catalog $catalog })
-$result | Export-Csv $OutFile -NoTypeInformation -Encoding UTF8
+# A folder without write access must not cost the report, so the error is shown at the end.
+$csvError = $null
+try {
+    $OutFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutFile)
+    $result | Export-Csv -LiteralPath $OutFile -NoTypeInformation -Encoding UTF8 -ErrorAction Stop
+} catch { $csvError = $_.Exception.Message }
 
 # --- Report ---------------------------------------------------------------------------------
 $color = @{ OK = 'Green'; INFO = 'Cyan'; WARN = 'Yellow'; FAIL = 'Red'; NOMATCH = 'Magenta' }
 Write-Host ''
 Write-Host "Searched AD domains/servers: $($searched -join ', ')"
 if ($BeforeWriteback) { Write-Host 'Mode: preview BEFORE setting up the writeback' }
+else { Write-Host 'Mode: check AFTER setting up the writeback (not set up yet? Use -BeforeWriteback)' }
 Write-Host ''
 foreach ($code in $catalog.Keys) {
     $hits = @($result | Where-Object Finding -eq $code)
@@ -414,12 +597,12 @@ foreach ($code in $catalog.Keys) {
             Write-Host ("    - {0}  (EXO: {1}, AD actual: {2}, AD expected: {3}, mail: {4}, primary proxy: {5}, matched by: {6})" -f
                 $_.UPN, $_.ExoType, $_.AdTypeActual, $_.AdTypeExpected, $_.MailAd, $_.PrimaryProxyAd, $(if ($_.MatchedBy) { $_.MatchedBy } else { '-' }))
         }
-        if ($hits.Count -gt 20) { Write-Host "    ... more in $OutFile" }
+        if ($hits.Count -gt 20) { Write-Host "    ... $($hits.Count - 20) more$(if (-not $csvError) { " in $OutFile" })" }
     }
     Write-Host ''
 }
 
-$verdict = Get-OverallVerdict -Finding $result -SearchedServers $searched.Count -BeforeWriteback:$BeforeWriteback
+$verdict = Get-OverallVerdict -Finding $result -SearchedServers $searched.Count -BeforeWriteback:$BeforeWriteback -Organization "$($script:ExoConnection.Organization)"
 $vColor = @{ GREEN = 'Green'; YELLOW = 'Yellow'; RED = 'Red'; INCOMPLETE = 'Magenta'; 'NOT EVALUABLE' = 'Magenta' }
 Write-Host '=== Verdict ==='
 Write-Host ("{0}: {1}" -f $verdict.Verdict, $verdict.Text) -ForegroundColor $vColor[$verdict.Verdict]
@@ -429,5 +612,7 @@ if ($cleanup) {
 }
 Write-Host ('Limit of this check: it shows the current state. Whether the writeback actively writes mail is only proven ' +
             'if the address changed after the switch.')
-Write-Host "Details: $OutFile"
+if ($csvError) { Write-Warning "The CSV file could not be written: $csvError Choose another folder with -OutFile." }
+else { Write-Host "Details: $OutFile" }
+Wait-ToolWindow
 exit $verdict.ExitCode

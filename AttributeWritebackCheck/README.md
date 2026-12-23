@@ -10,14 +10,22 @@ Cloud-Sync-Job „EXO to AD attribute sync“: **vorher** als Vorschau, was der 
 würde, **nachher** als Kontrolle, ob alles passt.
 
 ```powershell
-.\Test-ExchangeAttributeWriteback.ps1 -BeforeWriteback   # vor dem Einrichten: Vorschau
-.\Test-ExchangeAttributeWriteback.ps1                    # nach dem Einrichten: Befund
+.\Test-ExchangeAttributeWriteback.ps1                           # fragt, ob der Writeback schon läuft
+.\Test-ExchangeAttributeWriteback.ps1 -BeforeWriteback          # vor dem Einrichten: Vorschau
+.\Test-ExchangeAttributeWriteback.ps1 -BeforeWriteback:$false   # nach dem Einrichten: Befund
 .\Test-ExchangeAttributeWriteback.ps1 -ExtraServer dc01.fabrikam.com -Credential (Get-Credential)   # weiterer Forest
 ```
+
+**Ohne Parameter** stellt das Skript eine einzige Frage: Ist der Writeback schon eingerichtet? Vorgabe ist
+Nein, also die Vorschau. Ein Befund im falschen Modus wäre sonst unnötig ROT. Danach zeigt es den fertigen
+Befehl für das nächste Mal. Mit Parametern oder ohne Bediener (geplante Aufgabe) fragt es nichts und prüft
+ohne `-BeforeWriteback` den Zustand nach dem Einrichten. Der Modus und die verbundene Organisation stehen
+immer in der Ausgabe.
 
 Ohne bestehende Sitzung meldet es sich selbst an Exchange Online an (gemeinsamer Prolog,
 `-UserPrincipalName` optional). Durchsucht werden alle Domänen des eigenen Forests, weitere über
 `-ExtraServer`. Das Ergebnis steht zusätzlich als CSV im aktuellen Ordner (`-OutFile`).
+Lässt sich die Datei nicht schreiben, erscheinen Bericht und Urteil trotzdem, dazu eine Warnung.
 
 ## Warum
 
@@ -64,7 +72,10 @@ Ergebnissen und macht das Urteil ROT.
 | GELB | 1 | mindestens eine Adressabweichung (oder vorab ein falscher Typ) |
 | ROT | 2 | mindestens ein Warnfall nach dem Writeback |
 | UNVOLLSTÄNDIG | 3 | Postfächer ohne AD-Gegenstück, sonst unauffällig – ausdrücklich kein Grün |
-| NICHT BEWERTBAR | 3 | AD nicht lesbar oder kein einziges Postfach zugeordnet |
+| NICHT BEWERTBAR | 3 | AD nicht lesbar oder kein einziges Postfach zugeordnet; oder Exchange Online liefert kein synchronisiertes Postfach (falscher Mandant?) |
+
+Verglichen werden nur Empfängertyp, `mail` und primäre Adresse. Weitere Attribute, die der Writeback schreibt,
+prüft das Skript nicht, auch nicht bei GRÜN.
 
 Grenze der Prüfung: Sie zeigt den heutigen Zustand. Ob der Writeback `mail` aktiv schreibt, belegt
 sie nur, wenn sich die Adresse seit der Umstellung geändert hat. Vorab gilt außerdem: Der Writeback
@@ -75,7 +86,10 @@ Testbenutzer – das schreibt für diese Benutzer wirklich.
 ## Voraussetzungen
 
 Windows PowerShell 5.1 oder PowerShell 7, das Modul `ExchangeOnlineManagement` **ab 3.6.0**
-(prüft der gemeinsame Prolog) und das AD-Modul aus den RSAT. Lesende Rechte im AD und in Exchange
+und das AD-Modul aus den RSAT. Fehlt `ExchangeOnlineManagement` oder ist es zu alt, installiert das Skript es für
+den angemeldeten Benutzer. Das AD-Modul prüft es vor der Anmeldung: In einem Fenster mit erhöhten Rechten bietet
+es die Installation an (Server `Install-WindowsFeature`, Client `Add-WindowsCapability`), sonst nennt es den
+Befehl. Lesende Rechte im AD und in Exchange
 Online genügen.
 
 ## Tests
