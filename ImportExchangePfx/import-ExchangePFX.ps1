@@ -311,10 +311,14 @@ function Invoke-PfxImportDialog {
 # Die EXE fordert Administratorrechte selbst an, das Skript startet sich dafür neu.
 $ich = New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $ich.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    if (-not $PSCommandPath) { throw 'Der Import braucht Administratorrechte. Bitte als Administrator starten.' }
-    $argumente = @('-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"")
+    # In der EXE ist $PSCommandPath leer, dort startet der Prozess sich selbst neu.
+    $programm = 'powershell.exe'; $argumente = @()
+    if ($PSCommandPath) { $argumente += @('-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"") }
+    else { $programm = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName }
     if ($PfxPath) { $argumente += @('-PfxPath', "`"$PfxPath`"") }
-    Start-Process -FilePath powershell.exe -Verb RunAs -ArgumentList $argumente
+    $start = @{ FilePath = $programm; Verb = 'RunAs' }
+    if ($argumente) { $start.ArgumentList = $argumente }
+    Start-Process @start
     return
 }
 if (-not [Environment]::UserInteractive) { throw 'Der Import braucht jemanden, der Datei, Kennwort und Rückfrage beantwortet. Unbeaufsichtigt: AcmeExchange mit -ImportPfx.' }
