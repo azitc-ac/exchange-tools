@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     Reads organization, mailboxes, permissions, statistics, groups, transport, policies, public folders and
-    recipients and writes them to .\EXO-Documentation\<TenantName>. It only reads.
+    recipients and writes them to EXO-Documentation\<TenantName> next to the script. It only reads.
 
     A query that fails does not stop the run. The file then contains NOT DETERMINED with the reason, and
     <TenantName>_Errors.csv lists all failed queries.

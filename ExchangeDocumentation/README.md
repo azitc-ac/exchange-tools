@@ -4,12 +4,12 @@ Nimmt eine Exchange-Organisation vollständig auf und schreibt sie als CSV- und 
 heraus – einmal für on-premises, einmal für Exchange Online. Gedacht für Übernahmen, vor
 Migrationen und als regelmäßige Bestandsaufnahme.
 
+## Starten
+
 | Skript | Ziel |
 |---|---|
 | `Get-ExchangeDocumentation.ps1` | Exchange on-premises, läuft in der Verwaltungsshell auf einem Server |
 | `Get-ExchangeOnlineDocumentation.ps1` | Exchange Online, verbindet sich bei Bedarf selbst |
-
-## Aufrufen
 
 ```powershell
 # on-premises
@@ -22,7 +22,7 @@ Migrationen und als regelmäßige Bestandsaufnahme.
 ```
 
 Ohne Parameter fragen beide Skripte nur nach den langsamen Teilen, nennen den fertigen Befehl fürs nächste Mal und
-bieten am Ende an, den Ausgabeordner zu öffnen. Ohne Bediener läuft der Standardumfang ohne Frage. Beide Skripte lesen nur.
+bieten am Ende an, den Ausgabeordner zu öffnen. Ohne Bediener läuft der Standardumfang ohne Frage.
 
 Die drei Schalter der on-prem-Fassung sind bewusst nicht voreingestellt: Ordnerrechte,
 Posteingangsregeln und Mobilgeräte werden je Postfach einzeln abgefragt und dauern bei großen
@@ -31,11 +31,20 @@ entgegen – Postfachrechte und Empfänger sind dort an, Ordnerrechte aus.
 
 Die on-prem-Fassung liest die ganze Gesamtstruktur, auch weitere Domänen, und schreibt nach `EXOnprem-Doku` neben dem
 Skript. Die Online-Fassung meldet sich an, wenn noch keine Verbindung zu Exchange Online besteht – eine offene
-Exchange-Verwaltungsshell zählt nicht als solche –, und legt ihre Ausgabe unter `.\EXO-Documentation\<Tenant>\` ab.
+Exchange-Verwaltungsshell zählt nicht als solche –, und legt ihre Ausgabe unter `EXO-Documentation\<Tenant>\` neben dem Skript ab.
 
-## Was herauskommt
+## Was sich ändert
 
-On-prem rund 45 Dateien je Lauf, thematisch gruppiert (die Online-Fassung deckt dieselben Themen ab, benennt sie aber anders):
+Nur lesend: Beide Skripte ändern nichts an der Organisation, weder auf dem Server noch im Tenant.
+
+- Sie schreiben ihre Dateien in den Ausgabeordner neben dem Skript. Ein neuer Lauf überschreibt die Dateien des vorigen;
+  willst du einen Stand behalten, kopiere den Ordner vorher weg.
+- Die Online-Fassung installiert das Modul `ExchangeOnlineManagement` für deinen Benutzer, falls es fehlt oder zu alt ist.
+- Die on-prem-Fassung stellt nur die eigene Sitzung auf die ganze Gesamtstruktur um und am Ende wieder zurück.
+
+## Ergebnis
+
+On-prem rund 50 Dateien je Lauf, thematisch gruppiert (die Online-Fassung deckt dieselben Themen ab, benennt sie aber anders):
 
 | Gruppe | Inhalt |
 |---|---|
@@ -51,6 +60,11 @@ On-prem rund 45 Dateien je Lauf, thematisch gruppiert (die Online-Fassung deckt 
 Mehrwertige Felder stehen in einer Zelle, getrennt durch `§`. Das Zeichen wird im Skript aus
 seinem Zeichencode gebaut, damit die Datei selbst reines ASCII bleibt und eine falsche Kodierung
 beim Kopieren nichts kaputt macht.
+
+## Voraussetzungen
+
+Windows PowerShell 5.1. On-prem: Exchange-Verwaltungsshell auf dem Server. Online: Modul
+`ExchangeOnlineManagement` ab 3.6.0 (fehlt es, wird es für deinen Benutzer installiert) und ein Konto mit Leserechten in der Organisation.
 
 ## Wenn eine Abfrage scheitert
 
@@ -73,8 +87,3 @@ sonst `(not determined: <Grund>)`.
 
 Beide Skripte nennen beim Start ihren internen Stand (on-prem v3.2, online v3.1). Die
 Release-Version des Pakets steht in `$script:Version` der on-prem-Fassung.
-
-## Voraussetzungen
-
-Windows PowerShell 5.1. On-prem: Exchange-Verwaltungsshell auf dem Server. Online: Modul
-`ExchangeOnlineManagement` ab 3.6.0 (fehlt es, wird es für deinen Benutzer installiert) und ein Konto mit Leserechten in der Organisation.
