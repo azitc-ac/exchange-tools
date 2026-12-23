@@ -3725,8 +3725,8 @@ function Add-FbExplain {
         Add-FbLog "    Steps 2-5 run server-to-server and leave no trace in this log — only their outcome does." 'dim'
     } else {
         Add-FbLog "  What happens behind this single request:" 'dim'
-        Add-FbLog "    1. we authenticate to Exchange Online ourselves (device code, see above)" 'dim'
-        Add-FbLog "    2. Exchange Online receives GetUserAvailability for an on-prem address" 'dim'
+        Add-FbLog "    1. we sign in as the EXO mailbox user (device code, see above)" 'dim'
+        Add-FbLog "    2. we ask Microsoft Graph (getSchedule); Exchange Online gets the on-prem address" 'dim'
         Add-FbLog "    3. it resolves the target via its organisation relationship to the on-prem org" 'dim'
         Add-FbLog "    4. it calls the on-prem EWS endpoint published to the internet and asks there" 'dim'
         Add-FbLog "    5. the on-prem server validates the OAuth token (partner application, AuthServer)" 'dim'
@@ -3757,6 +3757,13 @@ function Add-FbWhereToLook {
         }
         return
     }
+    if ($R.Route -eq 'Graph' -and $R.Http -gt 0 -and $R.Http -notin 200, 401) {
+        Add-FbLog "  Microsoft Graph refused the request itself. This says nothing about the on-prem side. Candidates:" 'fail'
+        Add-FbLog "    - the account you signed in with has no mailbox in Exchange Online" 'dim'
+        Add-FbLog "    - 403: Conditional Access or a policy of the tenant blocks the app Microsoft Office" 'dim'
+        Add-FbLog "    - 429 or 5xx: Graph is busy, run the test again" 'dim'
+        return
+    }
     if ($R.Http -eq 401) {
         Add-FbLog "  HTTP 401 — the request never got past authentication. Candidates:" 'fail'
         if ($onprem) {
@@ -3774,13 +3781,16 @@ function Add-FbWhereToLook {
             Add-FbLog "  Compare a few appointments with the real calendar: on the Graph route, a known issue" 'dim'
             Add-FbLog "  (KB 5125804) shifted busy times by the requester's UTC offset without any error;" 'dim'
             Add-FbLog "  fixed in KB5121608 (September 2026)." 'dim'
+        } elseif ($R.SlotsBusy -eq 0) {
+            Add-FbLog "  The mailbox shows as free for the whole week. Repeat with a mailbox that has appointments" 'dim'
+            Add-FbLog "  to see that they come through." 'dim'
         }
         return
     }
     if ($R.ResponseCode -or $R.Fault) {
         $txt = "$($R.ResponseCode) $($R.Message) $($R.Fault)"
         Add-FbLog "  The other side answered with an error. Candidates:" 'fail'
-        if ($onprem -and $txt -notmatch '(?i)not found|no mailbox|recipient') {
+        if ($onprem -and $txt -notmatch '(?i)not found|no mailbox|recipient|InvalidUser') {
             # On-Prem -> EXO: the on-prem server fetches the token itself. Partner application
             # and LinkedAccount belong to the opposite direction and do not apply here.
             Add-FbLog "    - the on-prem server could not query Exchange Online. Check on-prem, in this order:" 'dim'
@@ -3802,7 +3812,7 @@ function Add-FbWhereToLook {
             Add-FbLog "      Get-IntraOrganizationConnector | fl Name,Enabled,TargetAddressDomains" 'dim'
             Add-FbLog "    - verify end to end: Test-OAuthConnectivity -Service EWS -TargetUri <ews url> -Mailbox <mbx>" 'dim'
             Add-FbLog "    - after any change recycle MSExchangeServicesAppPool, the token cache is sticky" 'dim'
-        } elseif ($txt -match '(?i)not found|no mailbox|recipient') {
+        } elseif ($txt -match '(?i)not found|no mailbox|recipient|InvalidUser') {
             Add-FbLog "    - the target address is unknown to the answering side — check spelling, and that the" 'dim'
             Add-FbLog "      mail user / remote mailbox object carries this address" 'dim'
         } elseif ($txt -match '(?i)certificate|SSL|TLS|trust') {
@@ -3868,26 +3878,94 @@ function New-FreeBusySoap {
         '</m:GetUserAvailabilityRequest></soap:Body></soap:Envelope>')
 }
 
-# POST GetUserAvailability via WinHTTP. $Mode: 'win' (Windows creds / logged-in)
-# or 'bearer' (OAuth). Returns @{Http; ResponseCode; ViewType; Message; Fault; Raw}.
-function Invoke-FreeBusyProbe {
-    param([string]$EwsUrl, [string]$Target, [string]$Mode, [string]$User, [string]$Pass, [string]$Token, [bool]$IgnoreCert)
-    if ($Mode -eq 'bearer') {
-        if (-not (Test-ExoTokenUrl $EwsUrl)) { throw "The Exchange Online token is not sent to $EwsUrl." }
-        $IgnoreCert = $false
+# Free/busy of one mailbox via Microsoft Graph (getSchedule), as the signed-in Exchange Online user.
+# For an on-prem mailbox Exchange Online asks the on-prem server. Same result object as Invoke-FreeBusyProbe.
+function Invoke-GraphFreeBusyProbe {
+    param([string]$Target, [string]$Token)
+    $url  = 'https://graph.microsoft.com/v1.0/me/calendar/getSchedule'
+    $zone = [TimeZoneInfo]::Local
+    $from = (Get-Date).Date
+    $json = @{
+        schedules = @($Target); availabilityViewInterval = 60
+        startTime = @{ dateTime = $from.ToString('yyyy-MM-ddTHH:mm:ss'); timeZone = $zone.Id }
+        endTime   = @{ dateTime = $from.AddDays(7).ToString('yyyy-MM-ddTHH:mm:ss'); timeZone = $zone.Id }
+    } | ConvertTo-Json -Depth 4
+    $r = @{ Route = 'Graph'; Http = -1; ResponseCode = ''; ViewType = ''; Message = ''; Fault = ''; Raw = ''
+            Merged = ''; SlotsTotal = 0; SlotsBusy = 0; EventCount = 0; Events = '' }
+    Add-FbLog "POST $url" 'step'
+    Add-FbLog "  target = $Target, window = 7 days, interval = 60 minutes" 'dim'
+    Add-FbLog "  Time zone    : $($zone.DisplayName) — all times below are local times of this computer" 'dim'
+    Add-FbLog "  Authorization: Bearer token (OAuth2, length $($Token.Length))" 'dim'
+    $wh = $null
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        $wh = New-Object -ComObject 'WinHttp.WinHttpRequest.5.1'
+        $wh.Open('POST', $url, $false)
+        $wh.SetTimeouts(30000, 30000, 30000, 60000)
+        $wh.Option(6) = $false
+        $wh.SetRequestHeader('Content-Type', 'application/json; charset=utf-8')
+        $wh.SetRequestHeader('Prefer', "outlook.timezone=`"$($zone.Id)`"")
+        $wh.SetRequestHeader('Authorization', $Token)
+        $wh.Send($json)
+        $r.Http = [int]$wh.Status
+        $r.Raw  = try { "$($wh.ResponseText)" } catch { '' }
+        Add-FbLog ("  GetLastError=0; httpStatus={0}. {1}  ({2} ms, {3} bytes)" -f $r.Http, "$($wh.StatusText)", $sw.ElapsedMilliseconds, $r.Raw.Length) $(if ($r.Http -eq 200) { 'ok' } else { 'fail' })
+        $id = try { "$($wh.GetResponseHeader('request-id'))" } catch { '' }
+        if ($id) { Add-FbLog "  request-id   : $id" 'dim' }
+    } catch {
+        $r.Fault = "WinHTTP: $($_.Exception.Message)"
+        Add-FbLog "  WinHTTP error after $($sw.ElapsedMilliseconds) ms: $($_.Exception.Message)" 'fail'
+        return $r
+    } finally {
+        if ($wh) { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($wh) }
     }
+    Read-GraphSchedule $r
+    if ($r.ResponseCode) { Add-FbLog "  Result       : $($r.ResponseCode)" $(if ($r.ResponseCode -eq 'NoError') { 'ok' } else { 'fail' }) }
+    if ($r.Message)      { Add-FbLog "  Message      : $($r.Message)" 'warn' }
+    if ($r.SlotsTotal)   { Add-FbLog "  AvailabilityView: $($r.SlotsBusy) of $($r.SlotsTotal) hourly slots not free" 'dim' }
+    if ($r.EventCount)   { Add-FbLog "  scheduleItems: $($r.EventCount) returned" 'dim' }
+    return $r
+}
+
+# Reads a getSchedule answer into the result object. An error of the mailbox comes with HTTP 200.
+function Read-GraphSchedule {
+    param([hashtable]$R)
+    $j = try { $R.Raw | ConvertFrom-Json } catch { $null }
+    if ($j.error) { $R.ResponseCode = "$($j.error.code)"; $R.Message = "$($j.error.message)"; return }
+    $entry = @($j.value | Where-Object { $_ })
+    if ($R.Http -ne 200 -or $entry.Count -ne 1) { return }
+    if ($entry[0].error) {
+        $R.ResponseCode = if ($entry[0].error.responseCode) { "$($entry[0].error.responseCode)" } else { 'Error without a code' }
+        $R.Message = "$($entry[0].error.message)"
+        return
+    }
+    $R.ResponseCode = 'NoError'
+    $R.Merged       = "$($entry[0].availabilityView)"
+    $R.ViewType     = if ($R.Merged) { 'availabilityView' } else { 'None' }
+    $R.SlotsTotal   = $R.Merged.Length
+    $R.SlotsBusy    = @($R.Merged.ToCharArray() | Where-Object { $_ -ne '0' }).Count
+    $local = {
+        param($t)
+        $d = [datetime]::SpecifyKind([datetime]::Parse("$($t.dateTime)", [Globalization.CultureInfo]::InvariantCulture), 'Unspecified')
+        if ($t.timeZone -eq 'UTC') { [TimeZoneInfo]::ConvertTimeFromUtc($d, [TimeZoneInfo]::Local) } else { $d }
+    }
+    $lines = @(foreach ($i in $entry[0].scheduleItems) {
+        if ($i) { '  {0:yyyy-MM-dd HH:mm}–{1:HH:mm}  {2}' -f (& $local $i.start), (& $local $i.end), $i.status }
+    })
+    $R.EventCount = $lines.Count
+    $R.Events     = $lines -join "`r`n"
+}
+
+# POST GetUserAvailability to the on-prem EWS via WinHTTP, as the logged-in Windows user.
+# Returns @{Http; ResponseCode; ViewType; Message; Fault; Raw; ...}.
+function Invoke-FreeBusyProbe {
+    param([string]$EwsUrl, [string]$Target, [bool]$IgnoreCert)
     $soap = New-FreeBusySoap -Target $Target
     $wh = $null
     Add-FbLog "POST $EwsUrl" 'step'
     Add-FbLog "  SOAP action : GetUserAvailability (Exchange2013), target = $Target, window = 7 days, view = DetailedMerged" 'dim'
     Add-FbLog "  Time zone    : $([TimeZoneInfo]::Local.DisplayName) — all times below are local times of this computer" 'dim'
-    switch ($Mode) {
-        'bearer' { Add-FbLog "  Authorization: Bearer token (OAuth2, length $($Token.Length))" 'dim' }
-        default  {
-            if ($User) { Add-FbLog "  Authorization: explicit credentials for $User (NTLM/Negotiate via WinHTTP)" 'dim' }
-            else       { Add-FbLog "  Authorization: logged-in Windows user, SetAutoLogonPolicy(0) — NTLM/Negotiate via WinHTTP (handles Extended Protection)" 'dim' }
-        }
-    }
+    Add-FbLog "  Authorization: logged-in Windows user, SetAutoLogonPolicy(0) — NTLM/Negotiate via WinHTTP (handles Extended Protection)" 'dim'
     if ($IgnoreCert) { Add-FbLog "  TLS          : certificate errors ignored (Option 4 = 13056)" 'warn' }
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     try {
@@ -3897,9 +3975,7 @@ function Invoke-FreeBusyProbe {
         if ($IgnoreCert) { $wh.Option(4) = 13056 }
         $wh.Option(6) = $false
         $wh.SetRequestHeader('Content-Type', 'text/xml; charset=utf-8')
-        if ($Mode -eq 'bearer') { $wh.SetRequestHeader('Authorization', $Token) }
-        elseif ($User)          { $wh.SetCredentials($User, $Pass, 0) }
-        else                    { $wh.SetAutoLogonPolicy(0) }
+        $wh.SetAutoLogonPolicy(0)
         $wh.Send($soap)
         $code = [int]$wh.Status
         $body = try { "$($wh.ResponseText)" } catch { '' }
@@ -4005,11 +4081,12 @@ function Get-OnPremEwsUrl {
     return $null
 }
 
-# Device-code sign-in for an Exchange Online EWS token (UI thread). Returns "Bearer …" or $null.
-function Get-ExoEwsToken {
+# Device-code sign-in for a Microsoft Graph token (UI thread). Returns "Bearer …" or $null.
+# This client gets Graph only through .default; a single permission is refused (AADSTS65002).
+function Get-FbGraphToken {
     Add-FbLog "Exchange Online sign-in: device code flow (Microsoft Office, public client)" 'step'
-    $signIn = Invoke-DeviceCodeSignIn -ClientId 'd3590ed6-52b3-4102-aeff-aad2292ab01c' -Scope 'https://outlook.office365.com/EWS.AccessAsUser.All offline_access' `
-        -Tenant 'organizations' -Title 'Sign in to Exchange Online (EWS)' -As 'the EXO mailbox user' -Log { param($t) Add-FbLog "  $t" 'dim' }
+    $signIn = Invoke-DeviceCodeSignIn -ClientId 'd3590ed6-52b3-4102-aeff-aad2292ab01c' -Scope 'https://graph.microsoft.com/.default' `
+        -Tenant 'organizations' -Title 'Sign in to Exchange Online (Microsoft Graph)' -As 'the EXO mailbox user' -Log { param($t) Add-FbLog "  $t" 'dim' }
     if ($signIn.Error) {
         Add-FbLog "  Sign-in failed." 'fail'
         [System.Windows.Forms.MessageBox]::Show("Sign-in error: $($signIn.Error)", "Auth Error", 0, 16) | Out-Null
@@ -4149,8 +4226,10 @@ function Add-FbRow {
     } elseif ($R.ResponseCode) {
         $extra = if ($R.Message) { " — $($R.Message)" } else { '' }
         $hint = ''
-        if ($Direction -eq 'A') {
-            if ("$($R.ResponseCode) $($R.Message)" -notmatch '(?i)not found|no mailbox|recipient') {
+        if ($R.Route -eq 'Graph' -and $R.Http -ne 200) {
+            $hint = "  Hint: Microsoft Graph refused the request itself, the on-prem side was not tested. Sign in with an account whose mailbox is in Exchange Online."
+        } elseif ($Direction -eq 'A') {
+            if ("$($R.ResponseCode) $($R.Message)" -notmatch '(?i)not found|no mailbox|recipient|InvalidUser') {
                 $hint = "  Hint: the on-prem server could not query Exchange Online — check the dedicated hybrid app on-prem (Get-SettingOverride ExchangeOnpremAsThirdPartyAppId, Get-AuthServer, Test-OAuthConnectivity). Details in the Log tab."
             }
         } elseif ($R.ResponseCode -match 'Proxy' -or "$($R.Message)" -match 'linked account|RBAC|OAuth|partner') {
@@ -4230,7 +4309,7 @@ $fbBtnTest.Add_Click({
         Add-FbExplain 'A'
         if ($ewsOnprem) {
             [System.Windows.Forms.Application]::DoEvents()
-            $rA = Invoke-FreeBusyProbe -EwsUrl $ewsOnprem -Target $exoMbx -Mode 'win' -User '' -Pass '' -Token '' -IgnoreCert $ign
+            $rA = Invoke-FreeBusyProbe -EwsUrl $ewsOnprem -Target $exoMbx -IgnoreCert $ign
             Add-FbWhereToLook 'A' $rA
             Add-FbRow "On-Prem → EXO" $rA "$ewsOnprem  →  $exoMbx  (as logged-in Windows user)" -Direction A
         } else {
@@ -4238,18 +4317,18 @@ $fbBtnTest.Add_Click({
             Add-FbSkip "On-Prem → EXO" "On-prem EWS host not provided."
         }
 
-        # Direction B: EXO → On-Prem (EXO EWS with OAuth, target = on-prem mailbox)
+        # Direction B: EXO → On-Prem (Microsoft Graph, target = on-prem mailbox)
         Add-FbLog "" ''
         Add-FbLog "Direction B — EXO -> On-Prem: Exchange Online looks up the on-prem mailbox" 'step'
         $fbForm.Cursor = [System.Windows.Forms.Cursors]::Default
-        $tok = Get-ExoEwsToken
+        $tok = Get-FbGraphToken
         $fbForm.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
         if ($tok) {
             Add-FbExplain 'B'
             [System.Windows.Forms.Application]::DoEvents()
-            $rB = Invoke-FreeBusyProbe -EwsUrl 'https://outlook.office365.com/EWS/Exchange.asmx' -Target $onpMbx -Mode 'bearer' -User '' -Pass '' -Token $tok -IgnoreCert $ign
+            $rB = Invoke-GraphFreeBusyProbe -Target $onpMbx -Token $tok
             Add-FbWhereToLook 'B' $rB
-            Add-FbRow "EXO → On-Prem" $rB "Exchange Online EWS  →  $onpMbx" -Direction B
+            Add-FbRow "EXO → On-Prem" $rB "Microsoft Graph  →  Exchange Online  →  $onpMbx" -Direction B
         } else {
             Add-FbLog "  skipped — no access token." 'warn'
             Add-FbSkip "EXO → On-Prem" "Exchange Online sign-in cancelled or failed."

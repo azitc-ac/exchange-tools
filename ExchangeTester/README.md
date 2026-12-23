@@ -173,7 +173,7 @@ Results use the same reachability verdict, colouring and CSV export as Additiona
 
 ## 4. Free/Busy (Cross-Premises)
 
-Tests hybrid **availability sharing** with real mailboxes, in both directions, using the standard EWS `GetUserAvailability` operation (a documented SOAP call — reliable, unlike the internal MRSProxy binding). Enter just **two mailboxes** — one on-premises and one Exchange Online — then **Test**. Everything else is worked out automatically:
+Tests hybrid **availability sharing** with real mailboxes, in both directions, using documented calls: EWS `GetUserAvailability` on-premises and Microsoft Graph `getSchedule` for Exchange Online. Enter just **two mailboxes** — one on-premises and one Exchange Online — then **Test**. Everything else is worked out automatically:
 
 - The **on-prem EWS URL** is discovered via AutoDiscover from the on-prem mailbox. If it can't be determined, the tool asks you for the on-prem host.
 - **On-Prem → EXO** runs as the **logged-in Windows user**.
@@ -182,13 +182,15 @@ Tests hybrid **availability sharing** with real mailboxes, in both directions, u
 | Direction | How | Auth |
 |---|---|---|
 | **On-Prem → EXO** | on-prem EWS queries the free/busy of the **EXO mailbox** | logged-in Windows user (NTLM/Negotiate via WinHTTP — handles Extended Protection) |
-| **EXO → On-Prem** | Exchange Online EWS queries the free/busy of the **on-prem mailbox** | OAuth — device-code sign-in as the EXO mailbox user |
+| **EXO → On-Prem** | Microsoft Graph (`getSchedule`) has Exchange Online query the free/busy of the **on-prem mailbox** | OAuth — device-code sign-in as the EXO mailbox user |
 
-Each row interprets the EWS response:
+**EXO → On-Prem** does not use EWS in Exchange Online, which Microsoft switches off for good on 1 April 2027. Behind the scenes Exchange Online still asks the on-prem server through its EWS endpoint, so that one has to stay published. The sign-in uses the Microsoft app *Microsoft Office* with the Graph permissions Microsoft has preset for it. They include more than reading calendars; the tool only sends this one read request and does not keep the token.
+
+Each row interprets the response:
 
 | Result | Meaning |
 |---|---|
-| **OK** | `ResponseCode NoError` + a real `FreeBusyViewType` → cross-premises free/busy works |
+| **OK** | `NoError` + availability data (`FreeBusyViewType` or, with Graph, `availabilityView`) → cross-premises free/busy works |
 | **WARN** | `NoError` but `FreeBusyViewType None` → call succeeded but no data (missing cross-org access or calendar permission) |
 | **FAIL** | an EWS error code / SOAP fault (shown), HTTP 401 (auth failed), or any other answer without free/busy data (e.g. 403, 503, a sign-in page) |
 
@@ -281,6 +283,9 @@ For a hard error the hints depend on the direction:
   on-prem (`Get-PartnerApplication | fl Name,Enabled,LinkedAccount` — an empty `LinkedAccount`
   breaks exactly this call, plus `Test-OAuthConnectivity` to verify and the app-pool recycle that
   any change needs).
+
+  If Graph refuses the request itself (any HTTP status other than 200), the on-prem side was not
+  tested. The usual cause is a sign-in with an account that has no mailbox in Exchange Online.
 
 A 401 means the request never got past authentication, and no HTTP response at all points at
 name resolution, firewall or TLS.
