@@ -234,8 +234,8 @@ Submit-Renewal                      (Posh-ACME renews only inside the renewal wi
      4. iisreset X /noforce                                   (remote via RPC)
      5. verify: SslStream against :443 and STARTTLS against :25 must present the new thumbprint
         - SMTP still stale?  -> restart MSExchangeTransport once, re-check
-        - HTTPS fails?       -> fallback: remove, re-import via certutil into the CNG Key
-                                Storage Provider (WinRM needed for remote servers), re-check
+        - HTTPS fails?       -> fallback: remove, re-import with Import-PfxCertificate, which
+                                creates the key anew (WinRM needed for remote servers), re-check
    connectors: every Send/Receive connector whose TlsCertificateName ends with <S>CN=<domain>
                is rewritten to "<I><new issuer><S><subject>"
    remove superseded certificates with the same subject (never self-signed ones)
@@ -267,7 +267,9 @@ Observed behaviour on Exchange 2019 CU15:
   and then binding in IIS Manager skips that step - the classic "Exchange could not load the
   certificate from the personal store" failure.
 * The handshake verification plus the KSP fallback exist because a corrupted key object can
-  still slip through; re-creating the key heals it.
+  still slip through; re-creating the key heals it. A PFX without provider attributes then lands in
+  the CNG Key Storage Provider; a PFX that names a provider (possible with `-ImportPfx`) stays in
+  that one. The PFX password is passed as a SecureString, never on a command line.
 
 ## Multi-server
 

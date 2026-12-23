@@ -170,9 +170,7 @@ foreach ($n in $proben.Keys) {
 # --------------------------------------------------------------------------- Repo, Regeln
 # Bekannte Stellen je "Regel|Datei" mit Begründung. Ein erledigter Eintrag macht die
 # Prüfung rot, damit die Liste nicht still veraltet.
-$Bekannt = @{
-    'S4|AcmeExchange\Invoke-AcmeExchangeCert.ps1' = 'KSP-Ausweichimport läuft unbeaufsichtigt (Aufgabe/WinRM) - keine Konsole für die Kennwortabfrage'
-}
+$Bekannt = @{}
 $alle = @(Get-Skripte -Root $Repo)
 $mitFund = @{}
 foreach ($f in (Get-SecureStringFunde -Skripte $alle)) {

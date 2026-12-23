@@ -678,7 +678,7 @@ function Install-CertificateOnServer {
     if (Test-HttpsPresented -Server $Server -Thumbprint $Thumbprint) { return $true }
 
     # 6. Fallback: re-import with CNG KSP (only when HTTPS could not present the key)
-    Write-Log "[$($Server.Name)] HTTPS verification failed. Trying fallback: re-import into CNG Key Storage Provider." WARN
+    Write-Log "[$($Server.Name)] HTTPS verification failed. Trying fallback: remove and re-import with a new key." WARN
     $script:UsedFallback += $Server.Name
     $ok = Invoke-KspFallback -Server $Server -PfxBytes $PfxBytes -PfxPassword $PfxPassword -Thumbprint $Thumbprint
     if (-not $ok) { return $false }
@@ -802,20 +802,28 @@ function Invoke-KspFallback {
     }
     try { Remove-ExchangeCertificate -Server $Server.Name -Thumbprint $Thumbprint -Confirm:$false -ErrorAction Stop }
     catch { Write-Log "[$($Server.Name)] Remove before fallback import: $($_.Exception.Message)" WARN }
-    $plain = [Net.NetworkCredential]::new('', $PfxPassword).Password
+    # In-process import: the password stays a SecureString (also through WinRM) and never appears on
+    # a command line, where the process list and process auditing would show it.
     $sb = {
-        param($bytes, $pw, $tp)
+        param($bytes, $pw, $tp, $exportable)
         $tmp = Join-Path $env:TEMP ("acme-{0}.pfx" -f [guid]::NewGuid())
         try {
             [IO.File]::WriteAllBytes($tmp, $bytes)
-            $out = certutil -f -csp 'Microsoft Software Key Storage Provider' -p $pw -importPFX My $tmp 2>&1
-            $prov = certutil -store My $tp 2>&1 | Select-String 'Provider ='
-            return "$($out | Select-Object -Last 1) / $prov"
-        } finally { if (Test-Path $tmp) { Remove-Item $tmp -Force } }
+            Import-PfxCertificate -FilePath $tmp -CertStoreLocation Cert:\LocalMachine\My -Password $pw -Exportable:$exportable -ErrorAction Stop | Out-Null
+            $cert = Get-Item "Cert:\LocalMachine\My\$tp" -ErrorAction SilentlyContinue
+            if (-not $cert) { return 'certificate is not in the store after the import' }
+            if (-not $cert.HasPrivateKey) { return 'certificate has no private key after the import' }
+            return 'OK'
+        } catch { return $_.Exception.Message }
+        finally { if (Test-Path $tmp) { Remove-Item $tmp -Force } }
     }
-    $r = Invoke-OnServer -Server $Server -ScriptBlock $sb -ArgumentList @($PfxBytes, $plain, $Thumbprint)
-    Write-Log "[$($Server.Name)] KSP fallback import: $r" INFO
-    return ($null -ne $r)
+    $r = Invoke-OnServer -Server $Server -ScriptBlock $sb -ArgumentList @($PfxBytes, $PfxPassword, $Thumbprint, [bool]$script:Config.Exchange.PrivateKeyExportable)
+    if ($r -ne 'OK') {
+        Write-Log "[$($Server.Name)] Fallback import failed: $r" ERROR
+        return $false
+    }
+    Write-Log "[$($Server.Name)] Fallback import done. Key provider: $(Get-KeyProviderInfo -Server $Server -Thumbprint $Thumbprint)" OK
+    return $true
 }
 
 function Update-ConnectorCertificates {
