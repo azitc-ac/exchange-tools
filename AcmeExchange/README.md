@@ -13,6 +13,8 @@ engine; the engine does the work.
 
 ### In the GUI: first run
 
+![Setup window with domains, DNS provider, servers, notifications and scheduled task](images/setup.png)
+
 1. Run **`Setup.exe`** elevated from the bundle folder on an Exchange mailbox server. It comes with the
    [release](https://github.com/azitc-ac/exchange-tools/releases).
 2. Fill in domains, DNS provider, servers and mail recipient. Then **1. Set up Azure (once)**, for other

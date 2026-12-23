@@ -4,6 +4,8 @@ Wertet die Protokolle eines Exchange-Servers aus, ohne dass man sich durch Textd
 muss: SMTP-Empfangsprotokolle, Nachrichtenverfolgung und IIS-Protokolle. Der Reiter **Statistics**
 zählt aus, der Reiter **Message search** findet einzelne Mails und zeigt ihren Weg über alle Server.
 
+![Reiter Message search: oben die gefundenen Mails, unten der Weg der gewählten Mail](images/message-search.png)
+
 ## Starten
 
 `ExchangeLogAnalyzer.exe` vom [Release](https://github.com/azitc-ac/exchange-tools/releases)

@@ -2,6 +2,8 @@
 
 Prüft die Schutzeinstellungen von Exchange Online Protection und Microsoft Defender for Office 365 gegen einen dokumentierten Sollzustand und setzt ihn auf Wunsch um. Dazu gehören 120 Prüfpunkte mit Sollwert, Begründung, PowerShell-Befehl und dem Fundort im Portal.
 
+![Bericht des Audits mit Sofortmaßnahmen, Fundort, Ist-Wert und Soll](images/audit-bericht.png)
+
 ## Inhalt
 
 | Datei | Zweck |

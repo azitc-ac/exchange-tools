@@ -3,6 +3,8 @@
 Copies public folders of an on-premises Exchange organization with items and permissions into shared mailboxes. It can be
 repeated for new items, switches the mail flow of the folders to the mailbox when you are ready, and can undo that switch.
 
+![Window after a copy run: folder tree, target mailboxes, settings and summary](images/window.png)
+
 ## Getting started
 
 ```powershell

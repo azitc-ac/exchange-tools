@@ -4,6 +4,8 @@ Alternative zum Queue Viewer der Exchange-Toolbox: Warteschlangen und Nachrichte
 bearbeiten. Eine einzelne EXE ohne MMC, mit Aktionen auf mehrere markierte Einträge, Wahl des NDR beim
 Leeren sowie Export als EML und CSV.
 
+![Liste der Warteschlangen mit Status, Anzahl der Nachrichten und letztem Fehler](images/queues.png)
+
 ## Starten
 
 `ExchangeQueueViewer.exe` vom [Release](https://github.com/azitc-ac/exchange-tools/releases) auf einem

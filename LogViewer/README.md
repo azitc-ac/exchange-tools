@@ -3,7 +3,7 @@
 Betrachter für Protokolldateien: CMTrace, CSV, W3C (IIS) und einfacher Text. Mit Live-
 Aktualisierung, Suche und Filter. Läuft eigenständig – keine Exchange-Shell, keine Installation.
 
-![Version](https://img.shields.io/badge/Version-3.1.2-informational)
+![LogViewer mit markierten Warnungen und Fehlern](images/logviewer.png)
 
 ## Starten
 

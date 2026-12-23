@@ -20,6 +20,9 @@
     Voraussetzungen (englisch: Getting started, What it changes, Result, Requirements).
     Weitere Abschnitte dürfen dazwischen und dahinter stehen.
 
+    Die vierte Regel gilt den Bildern: Jedes genannte Bild gibt es und hat eine Beschreibung, und
+    im Ordner images liegt keins, das kein README zeigt.
+
 .PARAMETER Rueckbau
     Baut den Fehler zurück (prüft gegen ein README mit einem erfundenen Skriptnamen) und
     erwartet, dass die Prüfung FEHLSCHLÄGT. Ohne diese Gegenprobe wäre der Test wertlos.
@@ -166,6 +169,30 @@ if (Get-AufbauFehler $muster) { Bad 'Gegenprobe: der richtige Aufbau wird beanst
 foreach ($falsch in $muster.Replace("## Ergebnis`n", ''), $muster.Replace('Ein Satz.', ''), $muster.Replace('## Starten', "## Hintergrund`n`n## Starten"),
                     $muster.Replace("## Ergebnis`n`n## Voraussetzungen", "## Voraussetzungen`n`n## Ergebnis")) {
     if (Get-AufbauFehler $falsch) { Ok 'Gegenprobe: falscher Aufbau fällt auf' } else { Bad 'Gegenprobe: falscher Aufbau bleibt unbemerkt' }
+}
+
+Write-Output "`n######## 4. Bilder: jedes genannte gibt es, jedes vorhandene wird gezeigt ########"
+function Get-BildFehler([string]$Text, [string]$Ordner) {
+    $genannt = @([regex]::Matches($Text, '!\[([^\]]*)\]\((?!https?:)([^)\s]+)\)'))
+    foreach ($g in $genannt) {
+        if (-not $g.Groups[1].Value.Trim()) { "'$($g.Groups[2].Value)' ohne Beschreibung" }
+        if (-not (Test-Path -LiteralPath (Join-Path $Ordner $g.Groups[2].Value) -PathType Leaf)) { "'$($g.Groups[2].Value)' gibt es nicht" }
+    }
+    $namen = @($genannt | ForEach-Object { $_.Groups[2].Value })
+    Get-ChildItem (Join-Path $Ordner 'images') -File -ErrorAction SilentlyContinue |
+        Where-Object { $namen -cnotcontains "images/$($_.Name)" } | ForEach-Object { "images/$($_.Name) wird nirgends gezeigt" }
+}
+$mitBild = $null
+foreach ($r in ($readmes | Where-Object { Test-Path (Join-Path $_.DirectoryName 'release.psd1') })) {
+    $kurz = $r.FullName.Replace("$Repo\", ''); $txt = [IO.File]::ReadAllText($r.FullName, [Text.Encoding]::UTF8)
+    $m = @(Get-BildFehler $txt $r.DirectoryName)
+    if ($m) { Bad "${kurz}: $($m -join '; ')" } else { Ok $kurz }
+    if (-not $mitBild -and $txt.Contains('](images/')) { $mitBild = @{ Text = $txt; Ordner = $r.DirectoryName } }
+}
+foreach ($g in @{ Was = 'fehlendes Bild'; Text = $mitBild.Text + "`n![x](images/gibt-es-nicht.png)" },
+               @{ Was = 'nicht gezeigtes Bild'; Text = $mitBild.Text.Replace('](images/', '](https://example.com/') },
+               @{ Was = 'Bild ohne Beschreibung'; Text = [regex]::Replace($mitBild.Text, '!\[[^\]]*\]\(images/', '![](images/') }) {
+    if (Get-BildFehler $g.Text $mitBild.Ordner) { Ok "Gegenprobe: $($g.Was) fällt auf" } else { Bad "Gegenprobe: $($g.Was) bleibt unbemerkt" }
 }
 
 if ($Rueckbau) { Remove-Item (Split-Path $rbDatei -Parent) -Recurse -Force -ErrorAction SilentlyContinue }

@@ -4,6 +4,8 @@ Wertet DMARC-Aggregate-Reports (RUA) aus und zeigt in einem Bericht, wer in dein
 das DMARC besteht. Er sagt auch, woran es hängt – an DKIM oder nur an SPF – und ob die Domain reif
 für die nächste Policy-Stufe ist.
 
+![DMARC-Bericht mit Fazit, Übersicht je Domain, Empfehlungen und Verlauf je Tag](images/bericht.png)
+
 ## Starten
 
 ```powershell

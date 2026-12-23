@@ -30,6 +30,10 @@ The tool opens on a **start screen** that asks what does not work and offers fou
 
 Closing any tool returns to the start screen; closing the start screen exits.
 
+![Start screen with the question what does not work](images/start.png)
+
+![Free/busy test with one result per direction](images/freebusy.png)
+
 ---
 
 ## What it changes

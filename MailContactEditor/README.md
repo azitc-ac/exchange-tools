@@ -4,6 +4,8 @@ Kleiner Dialog für Exchange Online: E-Mail-Kontakt aus einer filterbaren Liste 
 `PrimarySmtpAddress` und `ExternalEmailAddress` ansehen und ändern. Ersetzt das übliche
 `Get-MailContact | Out-GridView -PassThru` samt anschließendem `Set-MailContact` von Hand.
 
+![Liste der E-Mail-Kontakte, synchronisierte Kontakte sind grau](images/liste.png)
+
 ## Starten
 
 ```powershell
@@ -26,6 +28,8 @@ Ansehen ändert nichts. Erst **Speichern** im Fenster mit Vorher und Nachher sch
 - **in Exchange Online** am gewählten Kontakt: `EmailAddresses` samt primärer Adresse und `ExternalEmailAddress`, nur
   die geänderten Felder. Synchronisierte Kontakte lassen sich nicht ändern
 - **auf diesem Rechner** vorher die bisherigen Adressen in eine CSV-Datei, siehe [Sicherung und Rückweg](#sicherung-und-rückweg)
+
+![Fenster mit Vorher und Nachher vor dem Speichern](images/vorher-nachher.png)
 
 Fehlt das Modul `ExchangeOnlineManagement`, installiert das Werkzeug es beim Start für den angemeldeten Benutzer.
 
