@@ -20,12 +20,18 @@ Administratorrechte fordert das Werkzeug selbst an. Der Ablauf:
    Werkzeug noch einmal. Eine Datei ohne privaten Schlüssel wird abgelehnt.
 3. Name, Ablauf und Fingerabdruck prüfen und bestätigen. Vorgabe ist Nein: Vorher ändert sich nichts.
 
+## Was sich ändert
+
+Nach der Bestätigung kommt das Zertifikat samt privatem Schlüssel in den Zertifikatspeicher dieses Servers. Dienste,
+Bindungen und Connectoren bleiben unverändert, die PFX-Datei auch. In der Zwischenablage steht danach der Befehl für
+die Zuweisung.
+
 Importiert wird mit `-PrivateKeyExportable $true`, damit sich das Zertifikat später auf weitere
 Server verteilen lässt.
 
-## Danach
+## Ergebnis
 
-Das Zertifikat ist importiert, aber noch keinem Dienst zugewiesen. Der zweite Schritt bleibt
+Das Zertifikat ist importiert, aber noch keinem Dienst zugewiesen. Die Abschlussmeldung sagt das ausdrücklich. Der zweite Schritt bleibt
 bewusst von Hand, weil `Enable-ExchangeCertificate` bei SMTP den Dienstneustart und die Bindung an
 die Connectoren berührt. Der fertige Befehl steht in der Abschlussmeldung und liegt in der
 Zwischenablage:

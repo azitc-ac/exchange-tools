@@ -19,6 +19,27 @@ Fenster, was gerade geschieht.
 Der Titel der Liste nennt die Organisation, mit der du verbunden bist. Prüfe ihn, wenn du mehrere Mandanten
 verwaltest.
 
+## Was sich ändert
+
+Ansehen ändert nichts. Erst **Speichern** im Fenster mit Vorher und Nachher schreibt, und zwar:
+
+- **in Exchange Online** am gewählten Kontakt: `EmailAddresses` samt primärer Adresse und `ExternalEmailAddress`, nur
+  die geänderten Felder. Synchronisierte Kontakte lassen sich nicht ändern
+- **auf diesem Rechner** vorher die bisherigen Adressen in eine CSV-Datei, siehe [Sicherung und Rückweg](#sicherung-und-rückweg)
+
+Fehlt das Modul `ExchangeOnlineManagement`, installiert das Werkzeug es beim Start für den angemeldeten Benutzer.
+
+## Ergebnis
+
+Der Kontakt hat die neuen Adressen, die Zeile in der Liste zeigt den neu gelesenen Stand, und unten steht kurz
+„✔ Kontakt … gespeichert“. Der vorige Stand liegt in der Sicherungsdatei. Lehnt Exchange die Änderung ab, nennt ein
+Fenster den Grund, und der Dialog bleibt offen.
+
+## Voraussetzungen
+
+Windows PowerShell 5.1 und das Modul `ExchangeOnlineManagement` ab 3.6.0 (wird bei Bedarf installiert). Rechte zum Ändern von E-Mail-Kontakten, etwa über die Rolle `Mail Recipients`
+(enthalten in `Organization Management` und `Recipient Management`).
+
 ## Bedienung
 
 **Liste**
@@ -37,10 +58,7 @@ verwaltest.
 - **Speichern...** zeigt zuerst, was sich ändert (Vorher und Nachher) und wohin die bisherigen Werte gesichert
   werden. Erst **Speichern** in diesem Fenster ändert den Kontakt, **Abbrechen** führt zurück zum Bearbeiten
 - An Exchange gehen nur die Felder, die sich tatsächlich geändert haben
-- Option *Neue externe Adresse auch in EmailAddresses eintragen* (Vorgabe: an) – siehe unten
-- Nach dem Speichern wird der Kontakt neu gelesen, die Zeile aktualisiert und unten kurz
-  „✔ Kontakt … gespeichert“ angezeigt. Fehler erscheinen als Meldungsfenster, der Dialog bleibt
-  dann offen
+- Option *Neue externe Adresse auch in EmailAddresses eintragen* (Vorgabe: an), siehe Hintergrund
 
 **EmailAddresses direkt bearbeiten**
 
@@ -104,8 +122,3 @@ primäre Adresse bleibt als Zusatzadresse (`smtp:`) erhalten.
 Exchange den Kontakt erkennt. Eine geänderte externe Adresse landet deshalb nicht von selbst in
 `EmailAddresses`. Die Option im Dialog trägt sie zusätzlich ein – sinnvoll, wenn Mails an genau
 diese Adresse im Tenant als Kontakt aufgelöst werden sollen.
-
-## Voraussetzungen
-
-Windows PowerShell 5.1 und das Modul `ExchangeOnlineManagement` ab 3.6.0 (wird bei Bedarf installiert). Rechte zum Ändern von E-Mail-Kontakten, etwa über die Rolle `Mail Recipients`
-(enthalten in `Organization Management` und `Recipient Management`).

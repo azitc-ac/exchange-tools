@@ -2,12 +2,61 @@
 
 Zwei Werkzeuge für die Fälle, in denen Exchange ein Zertifikat **nicht** so behandelt, wie man es
 erwartet: das neue lässt sich nicht als SMTP-Standard durchsetzen, oder das alte lässt sich nicht
-löschen. Beide laufen auf dem Exchange-Server, beide ändern nichts ohne Rückfrage.
+löschen. Beide laufen auf dem Exchange-Server.
+
+## Starten
 
 | Skript | Wofür |
 |---|---|
 | `Repair-ExchangeSmtpCertificate.ps1` | Das neue Zertifikat wird nicht zum SMTP-Standard – Ursachen finden und beheben |
 | `Remove-SupersededExchangeCertificate.ps1` | Das alte Zertifikat lässt sich nicht entfernen, weil ein Connector auf denselben Namen verweist |
+
+Auf dem betroffenen Exchange-Server per Rechtsklick „Mit PowerShell ausführen“ oder in der
+Exchange-Verwaltungsshell. Zum Ansehen, ohne etwas zu ändern:
+
+```powershell
+.\Repair-ExchangeSmtpCertificate.ps1 -DiagnoseOnly
+```
+
+Beide Skripte fordern bei Bedarf Administratorrechte an und fragen nach dem Zertifikat, wenn keines angegeben ist.
+
+## Was sich ändert
+
+Ohne Zustimmung nichts: `Repair-ExchangeSmtpCertificate.ps1` fragt vor jedem Schritt einzeln,
+`Remove-SupersededExchangeCertificate.ps1` einmal vor dem Löschen. Ohne Bediener bleibt alles, wie es ist, ebenso mit
+`-DiagnoseOnly` (nur `Repair-ExchangeSmtpCertificate.ps1`).
+
+**`Repair-ExchangeSmtpCertificate.ps1`** ändert auf diesem Server, je nach Befund:
+
+- den privaten Schlüssel: Export in eine PFX-Datei im Ordner `-WorkingFolder` (Vorgabe `%TEMP%`), Neuimport in
+  einen Legacy-CSP, danach wird die Datei gelöscht. Der Fingerabdruck kann sich dabei ändern
+- das Leserecht für NETWORK SERVICE auf der Schlüsseldatei
+- die Dienste des Zielzertifikats: SMTP, auf Wunsch auch IIS, IMAP und POP. Mit IIS wechselt die Bindung der Default Web Site
+- abgelaufene, nicht selbstsignierte Zertifikate mit SMTP-Kennung: Ihnen werden alle Dienste entzogen, gelöscht werden sie nicht
+- das Standard-SMTP-Zertifikat im Active Directory; auf Wunsch entsteht dafür ein neues selbstsigniertes Zertifikat
+- die Bindung der Website „Exchange Back End“ (Port 444)
+- `TlsCertificateName` an Receive-Connectors dieses Servers
+- die Dienste `MSExchangeTransport` und `MSExchangeFrontEndTransport`: Neustart, der Mailfluss steht dabei kurz
+
+**`Remove-SupersededExchangeCertificate.ps1`** löscht die gewählten alten Zertifikate von diesem Server. Dafür
+leert es kurz `TlsCertificateName` an den verweisenden Send- und Receive-Connectors und trägt den Wert wieder ein.
+
+## Ergebnis
+
+**`Repair-ExchangeSmtpCertificate.ps1`** zeigt den Stand vorher und nachher, dazwischen die Befunde
+(`Issues found`), das Änderungsprotokoll (`Change log`) und unter `Not checked`, was sich nicht abfragen ließ. Zum
+Schluss steht der Befehl, mit dem du das vorgezeigte Zertifikat von außen prüfst.
+
+**`Remove-SupersededExchangeCertificate.ps1`** nennt jedes entfernte Zertifikat und jeden wiederhergestellten
+Connector. `NOT restored` heißt: Dort `TlsCertificateName` von Hand setzen, der Wert steht in der Meldung.
+
+Alles steht nur in der Konsole, eine Berichtsdatei gibt es nicht.
+
+## Voraussetzungen
+
+Exchange Server 2013 oder neuer, Windows PowerShell 5.1, Ausführung **auf dem Server**.
+Beide Skripte starten sich bei Bedarf selbst neu mit Administratorrechten und laden das
+Exchange-Snap-in, „Mit PowerShell ausführen“ genügt also.
 
 ## Repair-ExchangeSmtpCertificate
 
@@ -51,6 +100,8 @@ Geprüft und behoben werden die Ursachen, die in der Praxis dahinterstecken:
 5. **Die Website „Exchange Back End“ (Port 444)** hängt an einem abgelaufenen oder gelöschten
    Zertifikat – typisch, wenn das selbstsignierte Zertifikat nach 5 Jahren abläuft. Das Skript
    bindet sie auf Wunsch an ein gültiges selbstsigniertes Zertifikat um (nur Port 444).
+6. **Abgelaufene Zertifikate, die noch die SMTP-Kennung tragen.** Das Skript nimmt sie ihnen auf Wunsch ab,
+   selbstsignierte bleiben unberührt.
 
 ### Standard-SMTP-Zertifikat – was soll es sein?
 
@@ -115,12 +166,6 @@ nur an, was sich gefahrlos entfernen lässt. Dann prüft es, fragt, entfernt und
 > Änderungen an Send-Connectors gelten organisationsweit und betreffen alle Quellserver. Solange
 > `TlsCertificateName` geleert ist, kann ausgehendes TLS ein anderes Zertifikat vorzeigen als das,
 > welches die Gegenstelle erwartet – deshalb in einer ruhigen Zeit ausführen.
-
-## Voraussetzungen
-
-Exchange Server 2013 oder neuer, Windows PowerShell 5.1, Ausführung **auf dem Server**.
-Beide Skripte starten sich bei Bedarf selbst neu mit Administratorrechten und laden das
-Exchange-Snap-in, „Mit PowerShell ausführen“ genügt also.
 
 ## Verwandt
 

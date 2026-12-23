@@ -2,8 +2,10 @@
 
 Prüft auf dem Exchange-Server Schritt für Schritt, was Frei/Gebucht von **on-premises nach
 Exchange Online** braucht – im Modell mit der **Dedicated Exchange Hybrid App**, das seit dem
-31.10.2025 Pflicht ist. Das Skript liest nur. Für jeden Befund nennt es den Befehl, der ihn
-behebt, als Vorschlag zum Kopieren.
+31.10.2025 Pflicht ist. Für jeden Befund nennt es den
+nächsten Handgriff, wo es geht als fertigen Befehl.
+
+## Starten
 
 ```powershell
 .\Test-HybridFreeBusy.ps1                                   # fragt nach den beiden Postfächern
@@ -24,12 +26,38 @@ behebt, als Vorschlag zum Kopieren.
 des angemeldeten Benutzers vor. Enter ohne Vorschlag überspringt den Teil. Danach zeigt es den fertigen
 Befehl für das nächste Mal. Mit Parametern oder ohne Bediener (geplante Aufgabe) fragt es nichts.
 
+In der Exchange-Verwaltungsshell auf dem Exchange-Server ausführen, am besten als Administrator. Auch „Mit PowerShell
+ausführen“ geht, das Fenster bleibt dann bis Enter offen.
+
+## Was sich ändert
+
+Nur lesend. Befehle, die einen Befund beheben, zeigt das Skript an und führt sie nicht aus. Es fordert ein Token an
+(`Test-OAuthConnectivity`) und öffnet Testverbindungen auf Port 443. Eine Datei entsteht nur mit `-OutputPath`; fehlt der
+Ordner, wird er angelegt.
+
+## Ergebnis
+
+Eine Tabelle mit Schritt, Status, Prüfung und Befund, darunter unter `What to do` die Handgriffe zu jedem `FAIL` und `WARN`.
+Die Ausgabe ist englisch.
+
 Die letzte Zeile fasst zusammen: `RESULT: first broken step is 5 (…)` nennt den Schritt, der zuerst zu
 beheben ist. Ohne Fehler steht dort, was **nicht geprüft** wurde, etwa der Token-Test ohne Postfach.
 
-In der Exchange-Verwaltungsshell auf dem Exchange-Server ausführen, am besten als Administrator: Ist das
-EWS-Log nicht lesbar, erscheinen dessen Prüfungen als `SKIP`, alle anderen Ergebnisse bleiben.
-Auch „Mit PowerShell ausführen“ geht, das Fenster bleibt dann bis Enter offen. **Exitcode** `0` = kein FAIL, `1` = mindestens ein FAIL.
+| Status | Bedeutung |
+|---|---|
+| `OK` | in Ordnung |
+| `INFO` | Hinweis, kein Handlungsbedarf |
+| `WARN` | ansehen, kann stören |
+| `FAIL` | verhindert Frei/Gebucht oder ließ sich nicht abfragen |
+| `SKIP` | nicht geprüft, der Grund steht dabei |
+
+**Exitcode** `0` = kein FAIL, `1` = mindestens ein FAIL.
+
+## Voraussetzungen
+
+Exchange Server 2016, 2019 oder SE, Windows PowerShell 5.1 und die Exchange-Verwaltungsshell; das Snap-in lädt das
+Skript selbst. Ohne Administratorrechte ist das EWS-Log meist nicht lesbar: Dessen Prüfungen erscheinen dann als `SKIP`,
+alle anderen Ergebnisse bleiben. Fehlt ein nötiges Cmdlet, reicht die RBAC-Rolle des Kontos nicht, und das Skript nennt es.
 
 ## Was geprüft wird
 

@@ -3,7 +3,9 @@
 Ist die Postfachdatenbank wirklich leer? `Remove-MailboxDatabase` und die Deinstallation des
 letzten Exchange-Servers scheitern, solange noch irgendein Postfach darin liegt – und „irgendein“
 heißt mehr als Benutzerpostfächer. Das Skript sucht alle Arten zusammen und schlägt für jeden Rest
-den Befehl vor, der ihn entfernt. Es ändert selbst nichts.
+den Befehl vor, der ihn entfernt.
+
+## Starten
 
 ```powershell
 .\Test-MailboxDatabaseEmpty.ps1                          # Auswahl im Dialog, auf Server Core als nummerierte Liste
@@ -13,6 +15,39 @@ den Befehl vor, der ihn entfernt. Es ändert selbst nichts.
 
 Ohne Parameter fragt das Skript, welche Datenbanken es prüfen soll, und nennt danach den Befehl für
 das nächste Mal. In einer geplanten Aufgabe fragt es nie: Ohne `-Database` endet es dort mit Exitcode 2.
+
+## Was sich ändert
+
+Nur lesend. Die vorgeschlagenen Befehle führt das Skript nicht aus.
+
+Die laufende PowerShell-Sitzung wird auf den ganzen Forest gestellt (`Set-ADServerSettings -ViewEntireForest $true`),
+sonst fehlen bei mehreren Domänen Postfächer aus den anderen. Das betrifft
+nur diese Sitzung.
+
+## Ergebnis
+
+Je Datenbank eine Tabelle (Typ, Detail, Name, Blockiert), die Anzahl der blockierenden und der unklaren
+Postfächer und darunter die Befehle zum Kopieren. Hinweise stehen in eigenen Zeilen mit `#`.
+Mit `-PassThru` kommen die Funde zusätzlich als Objekte mit `Database`, `Typ`, `Detail`, `Name`,
+`Identity`, `Blockiert`, `Befehl` und `Hinweis`. `Befehl` ist leer, wo nur ein Hinweis passt.
+
+| Exitcode | Bedeutung |
+|---|---|
+| 0 | keine blockierenden Postfächer in den gewählten Datenbanken |
+| 1 | mindestens ein Postfach blockiert oder ist unklar |
+| 2 | nichts geprüft: keine Auswahl getroffen oder Datenbank unbekannt |
+| 3 | mindestens eine Datenbank ist nicht prüfbar, weil eine Abfrage gescheitert ist |
+
+Blockiert in einer anderen Datenbank ein Postfach, gilt 1 vor 3. Welche Datenbank nicht prüfbar war, steht dann in
+der Ausgabe.
+
+Scheitert eine Abfrage, steht dort „NICHT PRÜFBAR“ mit dem Grund, nie „Leer“. Eine nicht eingehängte
+Datenbank wird ebenfalls nicht als leer gemeldet: Getrennte Postfächer lassen sich dann nicht lesen.
+
+## Voraussetzungen
+
+Windows PowerShell 5.1 mit der Exchange-Verwaltungsshell, Exchange 2013 bis SE. Der gemeinsame
+Prolog prüft Snap-in und Cmdlets vorab.
 
 ## Was geprüft wird
 
@@ -39,31 +74,6 @@ dort nicht – deshalb „unklar“ statt einer Behauptung.
 Archive fragt Microsofts Anleitung auf zwei Wegen ab: `Get-Mailbox -Archive -Database` und alle
 Postfächer, deren `ArchiveDatabase` auf die Datenbank zeigt. Das Skript übernimmt beide und zählt
 Doppelte einmal. Für den zweiten Weg wird die Organisation einmal gelesen, nicht je Datenbank.
-
-## Ausgabe und Exitcode
-
-Je Datenbank eine Tabelle (Typ, Detail, Name, Blockiert), die Anzahl der blockierenden und der unklaren
-Postfächer und darunter die Befehle zum Kopieren. Hinweise stehen in eigenen Zeilen mit `#`.
-Mit `-PassThru` kommen die Funde zusätzlich als Objekte mit `Database`, `Typ`, `Detail`, `Name`,
-`Identity`, `Blockiert`, `Befehl` und `Hinweis`. `Befehl` ist leer, wo nur ein Hinweis passt.
-
-| Exitcode | Bedeutung |
-|---|---|
-| 0 | keine blockierenden Postfächer in den gewählten Datenbanken |
-| 1 | mindestens ein Postfach blockiert oder ist unklar |
-| 2 | nichts geprüft: keine Auswahl getroffen oder Datenbank unbekannt |
-| 3 | mindestens eine Datenbank ist nicht prüfbar, weil eine Abfrage gescheitert ist |
-
-Scheitert eine Abfrage, steht dort „NICHT PRÜFBAR“ mit dem Grund, nie „Leer“. Eine nicht eingehängte
-Datenbank wird ebenfalls nicht als leer gemeldet: Getrennte Postfächer lassen sich dann nicht lesen.
-
-Die Sitzung wird auf den ganzen Forest gestellt (`Set-ADServerSettings -ViewEntireForest $true`),
-sonst fehlen bei mehreren Domänen Postfächer aus den anderen.
-
-## Voraussetzungen
-
-Windows PowerShell 5.1 mit der Exchange-Verwaltungsshell, Exchange 2013 bis SE. Der gemeinsame
-Prolog prüft Snap-in und Cmdlets vorab.
 
 ## Tests
 
