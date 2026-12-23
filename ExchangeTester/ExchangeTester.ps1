@@ -135,11 +135,23 @@ $pnlModernSub.Controls.Add($radDCF)
 
 $radACF = New-Object System.Windows.Forms.RadioButton
 $radACF.Text     = "Own 'Exchange Tester' app and Auth Code Flow"
-$radACF.Location = New-Object System.Drawing.Point(2, 22)
+$radACF.Location = New-Object System.Drawing.Point(2, 44)
 $radACF.Size     = New-Object System.Drawing.Size(354, 18)
 $radACF.Checked  = $false
-$radACF.TabIndex = 1
+$radACF.TabIndex = 2
+$radACF.Visible  = $false
 $pnlModernSub.Controls.Add($radACF)
+
+# Shows or hides the own app registration (radACF, Client ID, Tenant ID, Register App).
+$btnAdvanced = New-Object System.Windows.Forms.Button
+$btnAdvanced.Location  = New-Object System.Drawing.Point(0, 20)
+$btnAdvanced.Size      = New-Object System.Drawing.Size(356, 22)
+$btnAdvanced.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+$btnAdvanced.FlatAppearance.BorderSize = 0
+$btnAdvanced.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+$btnAdvanced.TabIndex  = 1
+$pnlModernSub.Controls.Add($btnAdvanced)
+$script:AdvancedOpen = $false
 #endregion
 
 #region --- WIA sub-option ---
@@ -1839,15 +1851,27 @@ function Update-AuthMode {
 }
 
 # Repositions standalone options, separator, progress bar, and tab control
-# based on whether ACF rows are visible
+# based on whether the Advanced section and the ACF rows are visible
 function Update-Layout {
+    # A selected own app never hides behind a closed section.
+    if ($radACF.Checked) { $script:AdvancedOpen = $true }
+    $btnAdvanced.Enabled = -not $radACF.Checked
+    $btnAdvanced.Text    = "$(if ($script:AdvancedOpen) { [char]0x25BE } else { [char]0x25B8 }) Advanced: use your own app registration"
+    $radACF.Visible      = $script:AdvancedOpen
+    $extra               = if ($script:AdvancedOpen) { 22 } else { 0 }
+    $pnlModernSub.Height = 42 + $extra
     $showACF = $radACF.Checked -and $radModernAuth.Checked
     $lblClientId.Visible  = $showACF
     $txtClientId.Visible  = $showACF
     $btnCreateApp.Visible = $showACF
     $lblTenantId.Visible  = $showACF
     $txtTenantId.Visible  = $showACF
-    $y = if ($showACF) { 179 } else { 133 }
+    $lblClientId.Top  = 135 + $extra
+    $txtClientId.Top  = 133 + $extra
+    $btnCreateApp.Top = 133 + $extra
+    $lblTenantId.Top  = 159 + $extra
+    $txtTenantId.Top  = 157 + $extra
+    $y = $extra + $(if ($showACF) { 179 } else { 133 })
     $chkIgnoreCert.Top = $y
     $chkUseSCP.Top     = $y
     $pnlSep.Top        = $y + 23
@@ -1893,6 +1917,7 @@ $radModernAuth.Add_CheckedChanged({ if ($radModernAuth.Checked) { Update-AuthMod
 $radWIA.Add_CheckedChanged({        if ($radWIA.Checked)        { Update-AuthMode } })
 $radDCF.Add_CheckedChanged({        if ($radDCF.Checked)        { Update-Layout  } })
 $radACF.Add_CheckedChanged({        if ($radACF.Checked)        { Update-Layout; Resolve-TenantId } })
+$btnAdvanced.Add_Click({ $script:AdvancedOpen = -not $script:AdvancedOpen; Update-Layout })
 $txtEmail.Add_Leave({ Resolve-TenantId })
 
 $chkUseCurrentUser.Add_CheckedChanged({
@@ -2568,10 +2593,20 @@ $hybForm.Controls.Add($hybLblEmail)
 
 $hybTxtEmail = New-Object System.Windows.Forms.TextBox
 $hybTxtEmail.Location = New-Object System.Drawing.Point(140, 11)
-$hybTxtEmail.Size     = New-Object System.Drawing.Size(622, 22)
+$hybTxtEmail.Size     = New-Object System.Drawing.Size(340, 22)
 $hybTxtEmail.TabIndex = 0
 $hybTxtEmail.Anchor   = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right)
 $hybForm.Controls.Add($hybTxtEmail)
+
+$hybLblEmailHint = New-Object System.Windows.Forms.Label
+$hybLblEmailHint.Text         = "(on-prem user)"
+$hybLblEmailHint.Location     = New-Object System.Drawing.Point(486, 14)
+$hybLblEmailHint.Size         = New-Object System.Drawing.Size(276, 20)
+$hybLblEmailHint.TextAlign    = [System.Drawing.ContentAlignment]::MiddleLeft
+$hybLblEmailHint.ForeColor    = [System.Drawing.Color]::Gray
+$hybLblEmailHint.AutoEllipsis = $true
+$hybLblEmailHint.Anchor       = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right)
+$hybForm.Controls.Add($hybLblEmailHint)
 #endregion
 
 #region --- Row 2: MRS endpoint FQDN ---
@@ -3522,9 +3557,10 @@ $hybForm.Add_FormClosing({
 if (Test-Path $script:configPath) {
     try {
         $cfg = Get-Content $script:configPath -Raw | ConvertFrom-Json
-        if ($cfg.ClientId) { $txtClientId.Text = $cfg.ClientId }
+        if ($cfg.ClientId) { $txtClientId.Text = $cfg.ClientId; $script:AdvancedOpen = $true }
     } catch {}
 }
+Update-Layout
 
 # Detect domain-joined status and set SCP checkbox accordingly
 $chkUseSCP.Checked = $false
@@ -3578,9 +3614,12 @@ if (-not $upn) {
 }
 
 if ($upn) {
-    $txtEmail.Text    = $upn
-    $hybTxtEmail.Text = $upn
+    $txtEmail.Text = $upn
 }
+# The on-prem mailbox fields stay empty: the admin account often has no on-prem mailbox, and testing with it
+# misleads. The hint names the domain instead.
+$onPremHint = if ($upn -match '@([^@\s]+)$') { "(on-prem user, e.g. name@$($Matches[1]))" } else { '(on-prem user)' }
+$hybLblEmailHint.Text = $onPremHint
 
 #region ======================================================================
 #  HYBRID CONNECTIVITY TEST  (AutoDiscover / OAuth / Free-Busy / Health)
@@ -4122,20 +4161,20 @@ $fbLblOnp = New-Object System.Windows.Forms.Label
 $fbLblOnp.Text = "On-Prem Mailbox"; $fbLblOnp.Location = New-Object System.Drawing.Point(8, 14); $fbLblOnp.Size = New-Object System.Drawing.Size(140, 20)
 $fbForm.Controls.Add($fbLblOnp)
 $fbTxtOnp = New-Object System.Windows.Forms.TextBox
-$fbTxtOnp.Location = New-Object System.Drawing.Point(152, 11); $fbTxtOnp.Size = New-Object System.Drawing.Size(552, 22); $fbTxtOnp.Anchor = $fbAnchLR; $fbTxtOnp.TabIndex = 0
+$fbTxtOnp.Location = New-Object System.Drawing.Point(152, 11); $fbTxtOnp.Size = New-Object System.Drawing.Size(392, 22); $fbTxtOnp.Anchor = $fbAnchLR; $fbTxtOnp.TabIndex = 0
 $fbForm.Controls.Add($fbTxtOnp)
 $fbLblOnpHint = New-Object System.Windows.Forms.Label
-$fbLblOnpHint.Text = "(on-prem user)"; $fbLblOnpHint.Location = New-Object System.Drawing.Point(712, 14); $fbLblOnpHint.Size = New-Object System.Drawing.Size(140, 20); $fbLblOnpHint.ForeColor = [System.Drawing.Color]::Gray; $fbLblOnpHint.Anchor = $fbAnchTR
+$fbLblOnpHint.Text = "(on-prem user)"; $fbLblOnpHint.Location = New-Object System.Drawing.Point(552, 14); $fbLblOnpHint.Size = New-Object System.Drawing.Size(300, 20); $fbLblOnpHint.AutoEllipsis = $true; $fbLblOnpHint.ForeColor = [System.Drawing.Color]::Gray; $fbLblOnpHint.Anchor = $fbAnchTR
 $fbForm.Controls.Add($fbLblOnpHint)
 
 $fbLblExo = New-Object System.Windows.Forms.Label
 $fbLblExo.Text = "EXO Mailbox"; $fbLblExo.Location = New-Object System.Drawing.Point(8, 42); $fbLblExo.Size = New-Object System.Drawing.Size(140, 20)
 $fbForm.Controls.Add($fbLblExo)
 $fbTxtExo = New-Object System.Windows.Forms.TextBox
-$fbTxtExo.Location = New-Object System.Drawing.Point(152, 39); $fbTxtExo.Size = New-Object System.Drawing.Size(552, 22); $fbTxtExo.Anchor = $fbAnchLR; $fbTxtExo.TabIndex = 1
+$fbTxtExo.Location = New-Object System.Drawing.Point(152, 39); $fbTxtExo.Size = New-Object System.Drawing.Size(392, 22); $fbTxtExo.Anchor = $fbAnchLR; $fbTxtExo.TabIndex = 1
 $fbForm.Controls.Add($fbTxtExo)
 $fbLblExoHint = New-Object System.Windows.Forms.Label
-$fbLblExoHint.Text = "(Exchange Online user)"; $fbLblExoHint.Location = New-Object System.Drawing.Point(712, 42); $fbLblExoHint.Size = New-Object System.Drawing.Size(140, 20); $fbLblExoHint.ForeColor = [System.Drawing.Color]::Gray; $fbLblExoHint.Anchor = $fbAnchTR
+$fbLblExoHint.Text = "(Exchange Online user)"; $fbLblExoHint.Location = New-Object System.Drawing.Point(552, 42); $fbLblExoHint.Size = New-Object System.Drawing.Size(300, 20); $fbLblExoHint.ForeColor = [System.Drawing.Color]::Gray; $fbLblExoHint.Anchor = $fbAnchTR
 $fbForm.Controls.Add($fbLblExoHint)
 
 $fbChkIgnore = New-Object System.Windows.Forms.CheckBox
@@ -4356,8 +4395,7 @@ $fbBtnTest.Add_Click({
     }
 })
 
-# Pre-fill the on-prem mailbox from the detected UPN
-if ($upn) { $fbTxtOnp.Text = $upn }
+$fbLblOnpHint.Text = $onPremHint
 #endregion
 
 #region ======================================================================

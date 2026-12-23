@@ -36,7 +36,8 @@ ExchangeTester.bat
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File ExchangeTester.ps1
 ```
 
-The e-mail field is pre-filled with the logged-in user's UPN where it can be detected.
+The **E-Mail Address** field is pre-filled with the logged-in user's UPN where it can be detected. **On-Prem Mailbox** stays
+empty, because an admin account often has no on-premises mailbox; the hint next to it names your domain.
 
 ---
 
@@ -66,12 +67,13 @@ Each step is logged with HTTP status codes identical to Outlook's protocol log (
 
 ### Authentication
 
-Pick the top-level mode, then a sub-option:
+Pick the top-level mode, then a sub-option. Your own app is under **Advanced**, which is open from the start if a Client ID
+is saved, and stays open while your own app is selected:
 
 | Mode | Sub-option | Behaviour |
 |------|-----------|-----------|
 | **Modern Auth (OAuth2)** | Public Office app + **Device Code Flow** *(default)* | Shows a short code; you sign in at `microsoft.com/devicelogin` in any browser (MFA supported). No app registration required. A saved Client ID or Tenant ID of your own app is not used here. |
-| **Modern Auth (OAuth2)** | Own "Exchange Tester" app + **Auth Code Flow (PKCE)** | Opens your browser automatically and redirects to a local listener — no code to copy. Requires a one-time app registration (see below). |
+| **Modern Auth (OAuth2)** | **Advanced** → Own "Exchange Tester" app + **Auth Code Flow (PKCE)** | Opens your browser automatically and redirects to a local listener — no code to copy. Requires a one-time app registration (see below). |
 | **Windows Integrated Auth** | Use logged-in user *(default)* | Current Windows credentials via Kerberos / NTLM. |
 | **Windows Integrated Auth** | Uncheck + enter password | Sends e-mail address + password as explicit credentials. |
 
@@ -87,7 +89,7 @@ servers with Hybrid Modern Authentication therefore answer 401 here; use **Windo
 
 ### Registering your own app (Auth Code Flow)
 
-The **Register App** button (shown when "Own Exchange Tester app" is selected) does everything via Microsoft Graph:
+The **Register App** button (under **Advanced**, shown when "Own 'Exchange Tester' app" is selected) does everything via Microsoft Graph:
 
 1. Enter your e-mail; the **Tenant ID** is detected automatically. An ID you typed yourself is kept.
 2. Click **Register App** and sign in as an **Application Administrator** or **Global Admin**.

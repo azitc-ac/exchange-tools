@@ -19,7 +19,12 @@ function Pruefe([string]$Name, [scriptblock]$Bedingung) {
 $text = [IO.File]::ReadAllText($src)
 $kopie = Join-Path ([IO.Path]::GetTempPath()) ("start-{0}.ps1" -f [guid]::NewGuid())
 [IO.File]::WriteAllText($kopie, $text.Substring(0, $text.IndexOf('while ($true) {')), (New-Object Text.UTF8Encoding $true))
-try { . $kopie } finally { Remove-Item $kopie -Force }
+# Das Werkzeug liest seine Einstellungen neben dem Skript; ohne Datei startet es wie beim ersten Mal.
+$ordner = Join-Path ([IO.Path]::GetTempPath()) ("start-{0}" -f [guid]::NewGuid())
+$null = New-Item -ItemType Directory -Path $ordner
+Move-Item $kopie $ordner; $kopie = Join-Path $ordner (Split-Path $kopie -Leaf)
+$env:USERPRINCIPALNAME = 'eva@contoso.example'
+. $kopie
 $ErrorActionPreference = 'Continue'
 
 function Warte([scriptblock]$Bis, [int]$Sekunden = 8) {
@@ -52,6 +57,28 @@ Pruefe 'Häkchen nicht gesetzt: nicht OK, sondern offen' { $hybForm.Text -match 
 Pruefe 'die Zeile sagt, was zu tun ist' { @($hybLvwResults.Items | Where-Object { $_.SubItems[1].Text -eq 'SKIP' -and $_.SubItems[2].Text -match "Tick 'Verify from Exchange Online'" }).Count -eq 1 }
 $hybForm.Hide()
 
+'--- eigenes Konto nicht als On-Prem Mailbox ---'
+Pruefe 'On-Prem Mailbox ist in beiden Fenstern leer' { $upn -and $txtEmail.Text -eq $upn -and $hybTxtEmail.Text -eq '' -and $fbTxtOnp.Text -eq '' }
+Pruefe 'der Hinweis nennt die Domäne' { $d = [regex]::Escape(($upn -split '@')[-1]); $hybLblEmailHint.Text -match "name@$d\)" -and $fbLblOnpHint.Text -match "name@$d\)" }
+
+'--- Advanced ---'
+$radModernAuth.Checked = $true
+Zeige $form
+$eigene = $lblClientId, $txtClientId, $btnCreateApp, $lblTenantId, $txtTenantId
+function Sichtbar { @($eigene | Where-Object Visible).Count }
+Pruefe 'ohne gespeicherte App zugeklappt' { -not $radACF.Visible -and (Sichtbar) -eq 0 -and $radDCF.Checked -and $chkIgnoreCert.Top -eq 133 }
+$btnAdvanced.PerformClick()
+Pruefe 'Klick klappt auf, die Anmeldung bleibt' { $radACF.Visible -and $radDCF.Checked -and (Sichtbar) -eq 0 }
+$txtEmail.Text = ''; $radACF.Checked = $true
+Pruefe 'eigene App gewählt: alle Felder da, Zuklappen gesperrt' { (Sichtbar) -eq 5 -and -not $btnAdvanced.Enabled }
+Pruefe 'nichts überlappt' { $pnlModernSub.Bottom -le $txtClientId.Top -and $radACF.Bottom -le $pnlModernSub.Height -and $txtClientId.Bottom -le $txtTenantId.Top -and $txtTenantId.Bottom -le $chkIgnoreCert.Top + 1 -and $chkIgnoreCert.Bottom -le $tabCtrl.Top }
+$radDCF.Checked = $true; $btnAdvanced.PerformClick()
+Pruefe 'wieder zugeklappt wie am Anfang' { -not $radACF.Visible -and (Sichtbar) -eq 0 -and $chkIgnoreCert.Top -eq 133 }
+$radACF.Checked = $true
+Pruefe 'eine gewählte eigene App bleibt nie verdeckt' { $radACF.Visible -and (Sichtbar) -eq 5 }
+$radDCF.Checked = $true
+$form.Hide()
+
 '--- AutoDiscover ohne Treffer ---'
 Zeige $form
 $script:TestScript = { param($sync) $sync.Done = $true }
@@ -76,6 +103,14 @@ Pruefe 'danach die Ergebnisse' { $fbTabCtrl.SelectedTab.Text -eq 'Results' -and 
 Pruefe 'On-Prem → EXO gescheitert: Verweis auf HybridFreeBusyCheck in Zeile und Log' { $fbLvw.Items[0].SubItems[2].Text -match 'HybridFreeBusyCheck' -and $fbRtbLog.Text -match 'Test-HybridFreeBusy\.ps1' }
 Pruefe 'Anmeldung verlangt nicht das Konto des Postfachs' { $text -notmatch "-As 'the EXO mailbox user'" }
 $fbForm.Hide()
+
+'--- gespeicherte eigene App ---'
+[IO.File]::WriteAllText((Join-Path $ordner 'ExchangeTester.config'), '{"ClientId":"eigene-app"}')
+try { . $kopie } finally { Remove-Item $ordner -Recurse -Force }
+$ErrorActionPreference = 'Continue'
+Zeige $form
+Pruefe 'aufgeklappt, Vorgabe der Anmeldung unverändert' { $radACF.Visible -and $radDCF.Checked -and $txtClientId.Text -eq 'eigene-app' }
+$form.Hide()
 
 "$script:ok bestanden, $script:fehler fehlgeschlagen"
 if ($script:fehler) { exit 1 } else { exit 0 }
