@@ -4,8 +4,10 @@
 
 .DESCRIPTION
     Zeigt alle E-Mail-Kontakte zum Filtern und Bearbeiten: primäre Adresse, externe Adresse und
-    weitere Adressen. Geändert wird erst mit "Speichern". Fehlt das Modul ExchangeOnlineManagement,
-    wird es für den angemeldeten Benutzer installiert.
+    weitere Adressen. Vor dem Speichern zeigt ein Fenster Vorher und Nachher, die bisherigen Werte
+    gehen in eine CSV-Datei unter Dokumente\MailContactEditor. Aus dem lokalen Active Directory
+    synchronisierte Kontakte sind nur lesbar. Fehlt das Modul ExchangeOnlineManagement, wird es für
+    den angemeldeten Benutzer installiert.
 
 .PARAMETER UserPrincipalName
     Konto für die Anmeldung. Ohne Angabe fragt die Anmeldung danach.
@@ -284,7 +286,12 @@ catch {
 }
 
 $font    = New-Object System.Drawing.Font('Segoe UI', 9)
-$columns = 'Name', 'Alias', 'PrimarySmtpAddress', 'ExternalEmailAddress'
+$columns = 'Name', 'Alias', 'PrimarySmtpAddress', 'ExternalEmailAddress', 'Herkunft'
+
+# Eine Sicherungsdatei je Sitzung; angelegt wird sie erst beim ersten Speichern.
+$dokumente = [Environment]::GetFolderPath('MyDocuments')
+if (-not $dokumente) { $dokumente = $env:USERPROFILE }
+$script:BackupPath = Join-Path $dokumente "MailContactEditor\Sicherung_$(Get-Date -Format 'yyyy-MM-dd_HHmmss').csv"
 
 function ConvertTo-PlainAddress($address) {
     "$address" -replace '^smtp:', ''
@@ -342,11 +349,46 @@ function Add-ExternalEntry([System.Collections.ArrayList]$Entries, [string]$Addr
     [void]$Entries.Add([pscustomobject]@{ Prefix = 'smtp'; Address = $wert; IsPrimary = $false; IsSmtp = $true })
 }
 
+# In Exchange Online gelten Kontakte aus dem lokalen Active Directory als synchronisiert; geändert
+# werden sie dort, wo sie herkommen.
+function Test-SyncedContact($Contact) { "$($Contact.IsDirSynced)" -eq 'True' }
+
+# Vergleicht alte und neue Werte und liefert je Änderung eine Zeile mit Feld, Vorher und Nachher.
+function Get-ContactChange([string[]]$OldAddresses, [string[]]$NewAddresses, [string]$OldExternal, [string]$NewExternal) {
+    $zeile = { param($Feld, $Vorher, $Nachher) [pscustomobject]@{ Feld = $Feld; Vorher = $Vorher; Nachher = $Nachher } }
+    $altPrimaer = ConvertTo-PlainAddress ($OldAddresses -clike 'SMTP:*' | Select-Object -First 1)
+    $neuPrimaer = ConvertTo-PlainAddress ($NewAddresses -clike 'SMTP:*' | Select-Object -First 1)
+    if ($altPrimaer -cne $neuPrimaer)   { & $zeile 'PrimarySmtpAddress' $altPrimaer $neuPrimaer }
+    if ($OldExternal -cne $NewExternal) { & $zeile 'ExternalEmailAddress' $OldExternal $NewExternal }
+    foreach ($alt in $OldAddresses) {
+        $neu = $NewAddresses | Where-Object { $_ -ieq $alt } | Select-Object -First 1
+        if (-not $neu)          { & $zeile 'EmailAddresses' $alt '(entfernt)' }
+        elseif ($neu -cne $alt) { & $zeile 'EmailAddresses' $alt $neu }
+    }
+    foreach ($neu in $NewAddresses) { if ($OldAddresses -notcontains $neu) { & $zeile 'EmailAddresses' '(nicht vorhanden)' $neu } }
+}
+
+# Hängt die Adressfelder eines Kontakts an die Sicherungsdatei an. Trennzeichen in EmailAddresses ist
+# der senkrechte Strich, weil X400-Adressen Semikolons enthalten.
+function Save-ContactBackup($Contact) {
+    $null = New-Item -ItemType Directory -Path (Split-Path $script:BackupPath -Parent) -Force -ErrorAction Stop
+    [pscustomobject]@{
+        Zeit                 = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+        Guid                 = "$($Contact.Guid)"
+        Name                 = "$($Contact.Name)"
+        PrimarySmtpAddress   = "$($Contact.PrimarySmtpAddress)"
+        WindowsEmailAddress  = "$($Contact.WindowsEmailAddress)"
+        ExternalEmailAddress = "$($Contact.ExternalEmailAddress)"
+        EmailAddresses       = @($Contact.EmailAddresses | ForEach-Object { "$_" }) -join '|'
+    } | Export-Csv -LiteralPath $script:BackupPath -Append -Delimiter ';' -NoTypeInformation -Encoding UTF8 -ErrorAction Stop
+}
+
 function Set-ContactRow([System.Data.DataRow]$Row, $Contact) {
     $Row['Name']                 = $Contact.Name
     $Row['Alias']                = $Contact.Alias
     $Row['PrimarySmtpAddress']   = "$($Contact.PrimarySmtpAddress)"
     $Row['ExternalEmailAddress'] = ConvertTo-PlainAddress $Contact.ExternalEmailAddress
+    $Row['Herkunft']             = if (Test-SyncedContact $Contact) { 'Synchronisiert' } else { 'Cloud' }
 }
 
 function ConvertTo-LikeLiteral([string]$Text) {
@@ -413,6 +455,71 @@ function Show-AddressPrompt {
 }
 #endregion
 
+#region Vorher/Nachher
+# Zeigt die Änderungen und den Ort der Sicherung. Liefert $true nur nach "Speichern".
+function Show-ChangePreview([string]$Name, [object[]]$Changes) {
+    $dlg = New-Object System.Windows.Forms.Form -Property @{
+        Text            = "Änderungen speichern - $Name"
+        ClientSize      = New-Object System.Drawing.Size(860, 300)
+        StartPosition   = 'CenterParent'
+        FormBorderStyle = 'FixedDialog'
+        MaximizeBox     = $false
+        MinimizeBox     = $false
+        Font            = $font
+        AutoScaleMode   = 'Font'
+    }
+    $dlg.Controls.Add((New-Object System.Windows.Forms.Label -Property @{
+                Text = "Das ändert sich am Kontakt '$Name':"; UseMnemonic = $false
+                Location = New-Object System.Drawing.Point(12, 12); AutoSize = $true }))
+
+    $liste = New-Object System.Windows.Forms.ListView -Property @{
+        Location         = New-Object System.Drawing.Point(12, 38)
+        Size             = New-Object System.Drawing.Size(836, 160)
+        View             = 'Details'
+        FullRowSelect    = $true
+        GridLines        = $true
+        ShowItemToolTips = $true
+    }
+    [void]$liste.Columns.Add('Feld', 150)
+    [void]$liste.Columns.Add('Vorher', 330)
+    [void]$liste.Columns.Add('Nachher', 330)
+    foreach ($c in $Changes) {
+        $it = New-Object System.Windows.Forms.ListViewItem($c.Feld)
+        [void]$it.SubItems.Add($c.Vorher)
+        [void]$it.SubItems.Add($c.Nachher)
+        $it.ToolTipText = "$($c.Vorher)`n$($c.Nachher)"
+        [void]$liste.Items.Add($it)
+    }
+    $dlg.Controls.Add($liste)
+
+    $dlg.Controls.Add((New-Object System.Windows.Forms.Label -Property @{
+                Text = 'Die bisherigen Werte werden vorher gesichert in:'
+                Location = New-Object System.Drawing.Point(12, 208); AutoSize = $true }))
+    # Textfeld statt Label: Der Pfad lässt sich markieren und kopieren.
+    $dlg.Controls.Add((New-Object System.Windows.Forms.TextBox -Property @{
+                Text = $script:BackupPath; ReadOnly = $true; TabStop = $false
+                Location = New-Object System.Drawing.Point(12, 230); Width = 836 }))
+
+    $ja   = New-Object System.Windows.Forms.Button -Property @{
+        Text = 'Speichern'; Location = New-Object System.Drawing.Point(670, 264); Width = 85; DialogResult = 'OK' }
+    $nein = New-Object System.Windows.Forms.Button -Property @{
+        Text = 'Abbrechen'; Location = New-Object System.Drawing.Point(763, 264); Width = 85; DialogResult = 'Cancel' }
+    $dlg.Controls.AddRange(@($ja, $nein))
+    $dlg.AcceptButton  = $ja
+    $dlg.CancelButton  = $nein
+    $dlg.ActiveControl = $ja
+
+    # Größe aus dem Inhalt, gleicher Grund wie im Bearbeiten-Dialog.
+    $rechts = ($dlg.Controls | ForEach-Object { $_.Right }  | Measure-Object -Maximum).Maximum
+    $unten  = ($dlg.Controls | ForEach-Object { $_.Bottom } | Measure-Object -Maximum).Maximum
+    $dlg.ClientSize = New-Object System.Drawing.Size(($rechts + 12), ($unten + 12))
+
+    $r = $dlg.ShowDialog()
+    $dlg.Dispose()
+    $r -eq 'OK'
+}
+#endregion
+
 #region Bearbeiten-Dialog
 function Show-ContactEditDialog([System.Data.DataRow]$Row) {
     # Frisch lesen statt aus der Tabelle: die Adressliste kann sich seit dem Laden
@@ -423,13 +530,16 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
             'Fehler', 'OK', 'Error') | Out-Null
         return $false
     }
+    # Die Felder unten zeigen die Zeile; sie soll denselben Stand haben wie $kontakt.
+    Set-ContactRow $Row $kontakt
+    $nurLesen = Test-SyncedContact $kontakt
 
     # Arbeitskopie der Adressen; das Original wird erst beim Speichern angefasst.
     $adressen = New-Object System.Collections.ArrayList
     foreach ($p in $kontakt.EmailAddresses) { [void]$adressen.Add((ConvertFrom-ProxyAddress "$p")) }
 
     $form = New-Object System.Windows.Forms.Form -Property @{
-        Text            = "Kontakt bearbeiten - $($Row['Name'])"
+        Text            = "Kontakt $(if ($nurLesen) { 'ansehen' } else { 'bearbeiten' }) - $($Row['Name'])"
         ClientSize      = New-Object System.Drawing.Size(620, 466)
         StartPosition   = 'CenterParent'
         FormBorderStyle = 'FixedDialog'
@@ -440,6 +550,19 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
     }
 
     $y = 15
+    if ($nurLesen) {
+        $lblSync = New-Object System.Windows.Forms.Label -Property @{
+            Text        = "Nur lesbar: Dieser Kontakt wird aus dem lokalen Active Directory synchronisiert. Ändere ihn dort, " +
+                          "am besten auf dem lokalen Exchange-Server mit Set-MailContact oder im Exchange Admin Center. " +
+                          "Die nächste Synchronisierung überträgt die Änderung nach Exchange Online."
+            Location    = New-Object System.Drawing.Point(12, 12)
+            MaximumSize = New-Object System.Drawing.Size(596, 0)
+            AutoSize    = $true
+            ForeColor   = [System.Drawing.Color]::Firebrick
+        }
+        $form.Controls.Add($lblSync)
+        $y = $lblSync.Bottom + 12
+    }
     $fields = @{}
     foreach ($f in @(
             @{ Key = 'Name';                 Label = 'Name:';                 ReadOnly = $true  }
@@ -449,7 +572,7 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
                     Text = $f.Label; Location = New-Object System.Drawing.Point(12, ($y + 3)); AutoSize = $true }))
         $tb = New-Object System.Windows.Forms.TextBox -Property @{
             Text     = $Row[$f.Key]
-            ReadOnly = $f.ReadOnly
+            ReadOnly = $f.ReadOnly -or $nurLesen
             Location = New-Object System.Drawing.Point(160, $y)
             Width    = 448
         }
@@ -460,7 +583,8 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
 
     $chkAddProxy = New-Object System.Windows.Forms.CheckBox -Property @{
         Text     = 'Neue externe Adresse auch in EmailAddresses eintragen'
-        Checked  = $true
+        Checked  = -not $nurLesen
+        Enabled  = -not $nurLesen
         Location = New-Object System.Drawing.Point(160, $y)
         AutoSize = $true
     }
@@ -500,12 +624,17 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
     $form.Controls.Add($lblInfo)
 
     $btnSave = New-Object System.Windows.Forms.Button -Property @{
-        Text = 'Speichern'; Location = New-Object System.Drawing.Point(430, $y); Width = 85 }
+        Text = 'Speichern...'; Location = New-Object System.Drawing.Point(430, $y); Width = 85 }
     $btnCancel = New-Object System.Windows.Forms.Button -Property @{
         Text = 'Abbrechen'; Location = New-Object System.Drawing.Point(523, $y); Width = 85; DialogResult = 'Cancel' }
     $form.Controls.AddRange(@($btnSave, $btnCancel))
     $form.AcceptButton = $btnSave
     $form.CancelButton = $btnCancel
+    if ($nurLesen) {
+        $btnSave.Visible   = $false
+        $btnCancel.Text    = 'Schließen'
+        $form.AcceptButton = $btnCancel
+    }
 
     # --- Liste und Primärfeld halten sich gegenseitig aktuell ---------------------
     function Update-AddressList([switch]$KeepPrimaryField) {
@@ -536,7 +665,8 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
 
     function Update-ButtonState {
         $e = Get-SelectedEntry
-        $istSmtp = ($null -ne $e -and $e.IsSmtp)
+        $istSmtp = ($null -ne $e -and $e.IsSmtp -and -not $nurLesen)
+        $btnAdd.Enabled     = -not $nurLesen
         $btnEdit.Enabled    = $istSmtp
         $btnDel.Enabled     = ($istSmtp -and -not $e.IsPrimary)   # die primäre nie ersatzlos entfernen
         $btnPrimary.Enabled = ($istSmtp -and -not $e.IsPrimary)
@@ -618,10 +748,22 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
 
             $neueListe = @($adressen | ForEach-Object { ConvertTo-ProxyAddress $_ })
             $alteListe = @($kontakt.EmailAddresses | ForEach-Object { "$_" })
+            $alteExterne = ConvertTo-PlainAddress $kontakt.ExternalEmailAddress
             $adressenGeaendert = @(Compare-Object $alteListe $neueListe -CaseSensitive).Count -gt 0
-            $externalChanged   = $newExternal -cne (ConvertTo-PlainAddress $kontakt.ExternalEmailAddress)
+            $externalChanged   = $newExternal -cne $alteExterne
 
             if (-not ($adressenGeaendert -or $externalChanged)) { $form.DialogResult = 'Cancel'; return }
+
+            $aenderungen = @(Get-ContactChange $alteListe $neueListe $alteExterne $newExternal)
+            if (-not (Show-ChangePreview $Row['Name'] $aenderungen)) { return }
+            # Ohne Sicherung kein Speichern: Die alten Adressen stünden sonst nirgends mehr.
+            try { Save-ContactBackup $kontakt }
+            catch {
+                [System.Windows.Forms.MessageBox]::Show(
+                    "Die Sicherung ließ sich nicht schreiben, deshalb wurde nichts gespeichert:`n`n$($script:BackupPath)`n`n$($_.Exception.Message)",
+                    'Fehler', 'OK', 'Error') | Out-Null
+                return
+            }
 
             # EXO kennt bei Set-MailContact kein -PrimarySmtpAddress. Die vollständige
             # Sammlung mit genau einem gross geschriebenen SMTP: setzt sie mit - und
@@ -722,6 +864,13 @@ $btnClearFilter = New-Object System.Windows.Forms.Button -Property @{
     TabStop  = $false
 }
 $topPanel.Controls.AddRange(@($txtFilter, $btnClearFilter))
+
+# Synchronisierte Kontakte grau: Sie lassen sich hier nur ansehen.
+$grid.Add_CellFormatting({
+        if ($_.RowIndex -ge 0 -and $grid.Rows[$_.RowIndex].Cells['Herkunft'].Value -eq 'Synchronisiert') {
+            $_.CellStyle.ForeColor = [System.Drawing.SystemColors]::GrayText
+        }
+    })
 
 $bottomPanel = New-Object System.Windows.Forms.Panel -Property @{ Dock = 'Bottom'; Size = New-Object System.Drawing.Size(1100, 42) }
 $lblCount = New-Object System.Windows.Forms.Label -Property @{

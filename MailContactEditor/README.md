@@ -23,7 +23,9 @@ verwaltest.
 
 **Liste**
 
-- Filterzeile über alle Spalten (Name, Alias, beide Adressen), filtert beim Tippen
+- Filterzeile über alle Spalten (Name, Alias, beide Adressen, Herkunft), filtert beim Tippen
+- Die Spalte *Herkunft* unterscheidet `Cloud` und `Synchronisiert`. Synchronisierte Kontakte stammen aus dem
+  lokalen Active Directory, stehen grau in der Liste und lassen sich nur ansehen, siehe unten
 - `Esc` oder ✕ leert den Filter, `↓` springt in die Liste
 - Doppelklick, `Enter` oder **Bearbeiten...** öffnet den Bearbeiten-Dialog; die Liste bleibt offen, mehrere
   Kontakte lassen sich nacheinander ändern. **Schließen** beendet das Werkzeug
@@ -32,6 +34,8 @@ verwaltest.
 
 - Beide Adressen werden vor dem Speichern auf gültiges Format geprüft; bei einer
   ungültigen Adresse wird nichts gespeichert. Auch `Enter` direkt im Adressfeld übernimmt die Eingabe
+- **Speichern...** zeigt zuerst, was sich ändert (Vorher und Nachher) und wohin die bisherigen Werte gesichert
+  werden. Erst **Speichern** in diesem Fenster ändert den Kontakt, **Abbrechen** führt zurück zum Bearbeiten
 - An Exchange gehen nur die Felder, die sich tatsächlich geändert haben
 - Option *Neue externe Adresse auch in EmailAddresses eintragen* (Vorgabe: an) – siehe unten
 - Nach dem Speichern wird der Kontakt neu gelesen, die Zeile aktualisiert und unten kurz
@@ -58,6 +62,36 @@ lässt sie bearbeiten:
 
 Gespeichert wird die vollständige Sammlung in einem Zug (`Set-MailContact -EmailAddresses`).
 Das setzt zugleich die primäre Adresse, ein separates `-WindowsEmailAddress` ist dafür nicht nötig.
+
+## Sicherung und Rückweg
+
+Vor jeder Änderung schreibt das Werkzeug die bisherigen Adressen des Kontakts in eine CSV-Datei, eine Datei je
+Sitzung: `Dokumente\MailContactEditor\Sicherung_<Datum>_<Uhrzeit>.csv`. Die Spalten sind Zeit, Guid, Name,
+`PrimarySmtpAddress`, `WindowsEmailAddress`, `ExternalEmailAddress` und `EmailAddresses` (mehrere Adressen durch
+`|` getrennt). Lässt sich die Datei nicht schreiben, etwa weil sie in Excel offen ist, wird nichts gespeichert und
+eine Meldung nennt den Grund. Lehnt Exchange eine Änderung ab, steht die Zeile trotzdem in der Datei.
+
+Zurück geht es in einer PowerShell mit Verbindung zu Exchange Online. Suche zuerst die Zeile mit dem richtigen
+Kontakt und der richtigen Zeit, dann setze die alten Werte:
+
+```powershell
+$datei = "$([Environment]::GetFolderPath('MyDocuments'))\MailContactEditor\Sicherung_2026-01-15_093000.csv"
+$zeilen = Import-Csv $datei -Delimiter ';' -Encoding UTF8
+$zeilen | Format-Table Zeit, Name, PrimarySmtpAddress, ExternalEmailAddress
+
+$alt = $zeilen | Where-Object { $_.Name -eq 'Max Mustermann' } | Select-Object -First 1
+Set-MailContact -Identity $alt.Guid -ExternalEmailAddress $alt.ExternalEmailAddress -EmailAddresses ($alt.EmailAddresses -split '\|')
+```
+
+`-First 1` nimmt den ältesten Stand der Sitzung, `-Last 1` den vor der letzten Änderung. Die Adressen werden
+vollständig ersetzt: Was nach der Sicherung dazukam, entfällt.
+
+## Synchronisierte Kontakte
+
+Kontakte, die Entra Connect oder Cloud Sync aus dem lokalen Active Directory überträgt (`IsDirSynced`), werden dort
+verwaltet. Ändere sie auf dem lokalen Exchange-Server mit `Set-MailContact` oder im Exchange Admin Center; die nächste
+Synchronisierung überträgt die Änderung. Soll ein Kontakt künftig in der Cloud verwaltet werden, beschreibt Microsoft
+die [Übertragung der Source of Authority für Kontakte](https://learn.microsoft.com/entra/identity/hybrid/how-to-user-source-of-authority-configure#configure-contact-soa).
 
 ## Hintergrund
 

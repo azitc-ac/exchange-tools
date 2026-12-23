@@ -1,6 +1,7 @@
 ﻿<#
 .SYNOPSIS
-    Prüft im Bearbeiten-Dialog, dass keine Eingabe still verloren geht, dazu Titel und Knöpfe der Liste.
+    Prüft im Bearbeiten-Dialog, dass keine Eingabe still verloren geht, die Vorschau mit Sicherung vor dem
+    Speichern und die Nur-Lese-Ansicht synchronisierter Kontakte, dazu Titel und Knöpfe der Liste.
 .DESCRIPTION
     Der Prolog mit der Anmeldung wird aus einer Kopie herausgeschnitten, Get-MailContact und
     Set-MailContact sind Funktionen dieses Skripts. Meldungsfenster werden mitgeschrieben statt gezeigt,
@@ -25,6 +26,11 @@ $anmeldung = 'if ($global:AnmeldeFehler) { & $global:AnmeldeFehler }; $script:Ex
 $text = $text.Substring(0, $i) + $anmeldung + $text.Substring($j)
 $text = $text.Replace('[System.Windows.Forms.MessageBox]::Show(', '$global:Meldung.Show(')
 $text = [regex]::Replace($text, "StartPosition\s*= 'Center\w+'", "StartPosition = 'Manual'; Location = (New-Object System.Drawing.Point(-3000, 100))")
+# Die Sicherung geht in einen Wegwerfordner, nicht in die Dokumente.
+$ablage = Join-Path ([IO.Path]::GetTempPath()) ('mce-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+$ort = "[Environment]::GetFolderPath('MyDocuments')"
+if (-not $text.Contains($ort)) { throw 'Ort der Sicherung nicht gefunden' }
+$text = $text.Replace($ort, "'$ablage'")
 $kopie = Join-Path ([IO.Path]::GetTempPath()) ('mce-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.ps1')
 [IO.File]::WriteAllText($kopie, $text, (New-Object Text.UTF8Encoding $true))
 
@@ -33,24 +39,35 @@ $global:Meldung = New-Object psobject
 $global:Meldung | Add-Member ScriptMethod Show { $global:Meldungen += "$($args[0])"; 'OK' }
 $original = 'SMTP:max@contoso.com', 'smtp:m.mustermann@contoso.com', 'X500:/o=Contoso/cn=max'
 function Get-MailContact { [CmdletBinding()] param($Identity, $ResultSize)
-    [pscustomobject]@{ Name = 'Max Mustermann'; Alias = 'max'; Guid = 'g1'; PrimarySmtpAddress = 'max@contoso.com'; ExternalEmailAddress = 'SMTP:max@fabrikam.com'; EmailAddresses = $original } }
+    [pscustomobject]@{ Name = 'Max Mustermann'; Alias = 'max'; Guid = 'g1'; PrimarySmtpAddress = 'max@contoso.com'; ExternalEmailAddress = $(if ($Identity -and $global:Inzwischen) { $global:Inzwischen } else { 'SMTP:max@fabrikam.com' }); EmailAddresses = $original; IsDirSynced = [bool]$global:Synchron } }
 function Set-MailContact { [CmdletBinding()] param($Identity, $ExternalEmailAddress, $EmailAddresses)
+    $global:DateiBeimSpeichern = Test-Path (Join-Path $ablage '*\*.csv')
     $global:Gespeichert = [pscustomobject]@{ External = $ExternalEmailAddress; Adressen = @($EmailAddresses) } }
 
 # Startet das Werkzeug, öffnet den ersten Kontakt, füllt die Felder und löst Speichern aus wie die
 # Enter-Taste: AcceptButton, ohne dass das Feld den Fokus verliert.
-function Lauf([string]$Primaer, [string]$Extern) {
+function Lauf([string]$Primaer, [string]$Extern, [switch]$Verwerfen) {
     $global:Gespeichert = $null; $global:Meldungen = @(); $global:Bild = @{}
     $uhr = New-Object System.Windows.Forms.Timer; $uhr.Interval = 150
-    $global:Stand = @{ Schritt = 0; Primaer = $Primaer; Extern = $Extern }
+    $global:Stand = @{ Schritt = 0; Primaer = $Primaer; Extern = $Extern; Verwerfen = $Verwerfen }
     $uhr.Add_Tick({
         $offen = @([System.Windows.Forms.Application]::OpenForms)
-        $dialog = $offen | Where-Object { $_.Text -like 'Kontakt bearbeiten*' } | Select-Object -First 1
-        $liste  = $offen | Where-Object { $_.CancelButton -and $_.Text -notlike 'Kontakt bearbeiten*' } | Select-Object -First 1
+        $dialog = $offen | Where-Object { $_.Text -match '^Kontakt (bearbeiten|ansehen)' } | Select-Object -First 1
+        $liste  = $offen | Where-Object { $_.CancelButton -and $_.Text -like 'E-Mail-Kontakte*' } | Select-Object -First 1
         $s = $global:Stand; $s.Schritt++
+        $vorschau = $offen | Where-Object { $_.Text -like 'Änderungen speichern*' } | Select-Object -First 1
         if ($s.Schritt -gt 40) { $offen | ForEach-Object { $_.Close() }; return }
-        if ($dialog -and -not $s.Gefuellt) {
+        if ($vorschau) {
+            $global:Bild.Vorschau = @($vorschau.Controls | Where-Object { $_ -is [System.Windows.Forms.ListView] } | ForEach-Object { $_.Items } | ForEach-Object { @($_.SubItems | ForEach-Object Text) -join ' > ' })
+            $global:Bild.Ort = @($vorschau.Controls | Where-Object { $_ -is [System.Windows.Forms.TextBox] })[0].Text
+            $global:Bild.Ja = $vorschau.AcceptButton.Text
+            $(if ($s.Verwerfen) { $vorschau.CancelButton } else { $vorschau.AcceptButton }).PerformClick()
+        } elseif ($dialog -and -not $s.Gefuellt) {
             $s.Gefuellt = $true
+            $global:Bild.Dialog = $dialog.Text
+            $global:Bild.Texte = @($dialog.Controls | Where-Object { $_ -is [System.Windows.Forms.Label] } | ForEach-Object Text) -join ' '
+            $global:Bild.Aktiv = @($dialog.Controls | Where-Object { $_ -is [System.Windows.Forms.ButtonBase] -and $_.Visible -and $_.Enabled } | ForEach-Object Text) -join ','
+            $global:Bild.Schreibbar = @($dialog.Controls | Where-Object { $_ -is [System.Windows.Forms.TextBox] -and -not $_.ReadOnly }).Count
             $felder = @($dialog.Controls | Where-Object { $_ -is [System.Windows.Forms.TextBox] })
             if ($s.Primaer) { $dialog.ActiveControl = $felder[1]; $felder[1].Text = $s.Primaer }
             if ($s.Extern)  { $dialog.ActiveControl = $felder[2]; $felder[2].Text = $s.Extern }
@@ -61,6 +78,8 @@ function Lauf([string]$Primaer, [string]$Extern) {
             $global:Bild.Titel = $liste.Text
             $global:Bild.Knoepfe = @($liste.Controls | ForEach-Object { $_.Controls } | Where-Object { $_ -is [System.Windows.Forms.Button] } | ForEach-Object { $_.Text })
             $global:Bild.Fenster = $offen.Count
+            $gitter = $liste.Controls | Where-Object { $_ -is [System.Windows.Forms.DataGridView] }
+            $global:Bild.Herkunft = $gitter.Rows[0].Cells['Herkunft'].Value
             ($liste.Controls | ForEach-Object { $_.Controls } | Where-Object { $_.Text -in 'Bearbeiten...', 'OK' } | Select-Object -First 1).PerformClick()
         } elseif ($liste -and $s.Gefuellt) { $liste.Close() }
     })
@@ -82,11 +101,49 @@ try {
     Lauf '' 'max@example.com'
     Pruefe 'neue externe Adresse auch in EmailAddresses'    ($global:Gespeichert.External -eq 'max@example.com' -and $global:Gespeichert.Adressen -ccontains 'smtp:max@example.com')
 
+    '--- Vorschau und Sicherung ---'
+    Remove-Item -LiteralPath $ablage -Recurse -Force
+    Lauf 'neu@contoso.com' '' -Verwerfen
+    Pruefe 'Abbrechen in der Vorschau: nichts gespeichert, nichts gesichert' ($null -eq $global:Gespeichert -and $global:Bild.Vorschau -and -not (Test-Path $ablage))
+    Pruefe 'danach ist der Bearbeiten-Dialog noch offen'    ([bool]$global:Bild.Offen)
+    Lauf 'neu@contoso.com' 'max@example.com'
+    $erwartet = 'PrimarySmtpAddress > max@contoso.com > neu@contoso.com', 'ExternalEmailAddress > max@fabrikam.com > max@example.com',
+        'EmailAddresses > SMTP:max@contoso.com > smtp:max@contoso.com', 'EmailAddresses > (nicht vorhanden) > SMTP:neu@contoso.com', 'EmailAddresses > (nicht vorhanden) > smtp:max@example.com'
+    Pruefe 'Vorschau zeigt genau die Änderungen'            (($global:Bild.Vorschau -join '|') -ceq ($erwartet -join '|'))
+    $datei = @(Get-ChildItem -Path $ablage -Recurse -Filter *.csv)
+    Pruefe 'Vorschau nennt die Datei und den Knopf Speichern' ($datei.Count -eq 1 -and $global:Bild.Ort -eq $datei[0].FullName -and $global:Bild.Ja -eq 'Speichern')
+    Pruefe 'gesichert ist vor Set-MailContact'              ([bool]$global:DateiBeimSpeichern)
+    $zeile = @(Import-Csv -LiteralPath $datei[0].FullName -Delimiter ';' -Encoding UTF8)
+    Pruefe 'eine Zeile mit den alten Werten'                ($zeile.Count -eq 1 -and $zeile[0].Zeit -and $zeile[0].Guid -eq 'g1' -and $zeile[0].Name -eq 'Max Mustermann' -and $zeile[0].PrimarySmtpAddress -eq 'max@contoso.com' -and $zeile[0].ExternalEmailAddress -eq 'SMTP:max@fabrikam.com')
+    Pruefe 'EmailAddresses lassen sich vollständig zurücklesen' ((@($zeile[0].EmailAddresses -split '\|') -join "`n") -ceq ($original -join "`n"))
+
+    '--- Sicherung nicht möglich ---'
+    Remove-Item -LiteralPath $ablage -Recurse -Force
+    [IO.File]::WriteAllText($ablage, 'Datei statt Ordner')
+    Lauf 'neu@contoso.com' ''
+    Pruefe 'ohne Sicherung wird nicht gespeichert, die Meldung nennt den Grund' ($null -eq $global:Gespeichert -and $global:Bild.Offen -and ($global:Meldungen -join '') -match 'Sicherung ließ sich nicht schreiben')
+    Remove-Item -LiteralPath $ablage -Force
+
+    '--- synchronisierter Kontakt ---'
+    Pruefe 'Cloud-Kontakt ist in der Liste so benannt'      ($global:Bild.Herkunft -eq 'Cloud')
+    $global:Synchron = $true
+    Lauf '' ''
+    Pruefe 'Liste kennzeichnet ihn'                         ($global:Bild.Herkunft -eq 'Synchronisiert')
+    Pruefe 'Dialog ist nur lesend, nur Schließen geht'      ($global:Bild.Dialog -like 'Kontakt ansehen*' -and $global:Bild.Schreibbar -eq 0 -and $global:Bild.Aktiv -eq 'Schließen')
+    Pruefe 'Hinweis sagt, wo zu ändern ist'                 ($global:Bild.Texte -match 'aus dem lokalen Active Directory.*auf dem lokalen Exchange-Server')
+    Pruefe 'nichts gespeichert, keine Meldung'              ($null -eq $global:Gespeichert -and $global:Meldungen.Count -eq 0)
+    $global:Synchron = $false
+
     '--- ungültig und unverändert ---'
     Lauf 'kein at' ''
     Pruefe 'ungültige primäre: Meldung, nichts gespeichert, Dialog bleibt offen' ($null -eq $global:Gespeichert -and ($global:Meldungen -join '') -match "Ungültige primäre Adresse: 'kein at'" -and $global:Bild.Offen)
     Lauf '' ''
     Pruefe 'nichts geändert: nichts gespeichert'            ($null -eq $global:Gespeichert -and $global:Meldungen.Count -eq 0)
+
+    $global:Inzwischen = 'SMTP:neu@fabrikam.com'
+    Lauf '' ''
+    Pruefe 'inzwischen anderswo geändert: der alte Listenstand wird nicht zurückgeschrieben' ($null -eq $global:Gespeichert -and -not $global:Bild.Vorschau)
+    $global:Inzwischen = $null
 
     '--- gescheiterte Anmeldung ---'
     $global:Meldungen = @()
@@ -99,7 +156,8 @@ try {
     Pruefe 'vom Prolog gemeldeter Fehler erscheint nicht doppelt' ($abbruch -and $global:Meldungen.Count -eq 0)
     Pruefe 'kein Fenster bleibt stehen'                     ([System.Windows.Forms.Application]::OpenForms.Count -eq 0)
 } finally {
-    $global:AnmeldeFehler = $null
+    $global:AnmeldeFehler = $null; $global:Synchron = $false; $global:Inzwischen = $null
+    Remove-Item -LiteralPath $ablage -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $kopie -Force
 }
 
