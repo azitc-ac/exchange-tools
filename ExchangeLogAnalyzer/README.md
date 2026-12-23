@@ -18,6 +18,24 @@ Auf dem Exchange-Server als Administrator starten, sonst sind die Protokollordne
 Die Exchange-Verwaltungsshell wird **nicht** gebraucht – gelesen werden nur Dateien. Läuft daher
 auch auf einer Kopie der Protokolle abseits des Servers.
 
+## Was sich ändert
+
+Nur lesend. Das Werkzeug liest Protokolldateien und, für **All Exchange servers**, die Serverliste aus dem
+Active Directory. **Reverse DNS** stellt Anfragen an den DNS-Server. Eine Datei entsteht nur, wenn du eine
+Tabelle als CSV speicherst; den Ort wählst du dabei selbst.
+
+## Ergebnis
+
+- **Statistics** zeigt eine Tabelle je Abfrage. Der Zusatz „incomplete“ heißt: Mindestens ein Ordner ließ sich nicht lesen.
+- **Message search** zeigt je Mail eine Zeile mit dem Ausgang und darunter ihren Weg. Was die Ausgänge bedeuten, steht unter
+  [Nachrichtensuche](#nachrichtensuche-reiter-message-search).
+- **CSV Export** speichert die angezeigte Tabelle.
+
+## Voraussetzungen
+
+Windows PowerShell 4.0 oder neuer (also auch Windows Server 2012 R2 mit Exchange 2016).
+Leserecht auf den Protokollverzeichnissen.
+
 ## Auswertungen (Reiter Statistics)
 
 | Abfrage | Grundlage | Ergebnis |
@@ -32,7 +50,7 @@ auch auf einer Kopie der Protokolle abseits des Servers.
 
 **Abfragen je Protokoll** zeigen, wer Outlook (MAPI/HTTP, `/mapi/`), ActiveSync
 (`/Microsoft-Server-ActiveSync`) oder OWA (`/owa`) noch nutzt, zum Beispiel vor einer Migration
-oder vor dem Abschalten eines Protokolls. Den Zeitraum legt der Zeitraumfilter fest. Damit die
+oder vor dem Abschalten eines Protokolls. Den Zeitraum legt **Date Filter** fest. Damit die
 Zahlen stimmen, wird Folgendes weggelassen:
 
 - **Backend-Zugriffe (Port 444):** Jede Anfrage steht einmal im Frontend-Protokoll (Port 443,
@@ -54,6 +72,21 @@ Zugriffe unter „Anonymous“. Ob das bei Hybrid Modern Auth so ist, ist nicht 
 **SMTP-Receive Hits** beantwortet die Frage, wer über einen Connector tatsächlich einliefert –
 etwa vor dem Abschalten eines Relay-Connectors. Die Trennung nach EHLO und HELO zeigt nebenbei,
 welche Gegenstellen noch mit altem SMTP sprechen.
+
+## Bedienung (Reiter Statistics)
+
+- **Log Directories** werden beim Wechsel der Abfrage automatisch vorbelegt: die Protokollpfade
+  unter `TransportRoles\Logs\...` (FrontEnd, Hub, Edge) bzw. `inetpub\logs\LogFiles` auf allen
+  festen Laufwerken. Eigene Pfade lassen sich ergänzen, auch UNC; sie bleiben beim Wechsel der
+  Abfrage erhalten. Ist ein Ordner gesperrt oder nicht da, nennt ihn die Statuszeile, und ein
+  Ergebnis aus den übrigen Ordnern trägt den Zusatz „incomplete“.
+- **Include Subdirectories** ist voreingestellt und nötig, damit die `W3SVC*`-Ordner der
+  IIS-Websites mitkommen.
+- **Reverse DNS** löst die gefundenen Adressen auf – hilfreich zum Zuordnen, kostet aber Zeit.
+- **Connector Filter** (Teilzeichenfolge, Groß-/Kleinschreibung egal, Vorgabe `Relay`) und
+  **Date Filter** grenzen ein. Der Zeitraum greift zweistufig: zuerst über die Dateinamen
+  (`…yyyyMMdd-n.LOG` bzw. `u_exYYMMDD.log`), dann zeilenweise.
+- **CSV Export** schreibt das angezeigte Ergebnis heraus.
 
 ## Nachrichtensuche (Reiter Message search)
 
@@ -104,21 +137,6 @@ auf **Time** sortiert strikt nach Uhrzeit, ein Klick auf **#** stellt den Ablauf
 
 Einträge ohne Message-ID (zum Beispiel `NOTIFYMAPI`) lassen sich keiner Mail zuordnen und fehlen.
 
-## Bedienung (Reiter Statistics)
-
-- **Verzeichnisse** werden beim Wechsel der Abfrage automatisch vorbelegt: die Protokollpfade
-  unter `TransportRoles\Logs\...` (FrontEnd, Hub, Edge) bzw. `inetpub\logs\LogFiles` auf allen
-  festen Laufwerken. Eigene Pfade lassen sich ergänzen, auch UNC; sie bleiben beim Wechsel der
-  Abfrage erhalten. Ist ein Ordner gesperrt oder nicht da, nennt ihn die Statuszeile, und ein
-  Ergebnis aus den übrigen Ordnern trägt den Zusatz „incomplete“.
-- **Unterverzeichnisse einbeziehen** ist voreingestellt und nötig, damit die `W3SVC*`-Ordner der
-  IIS-Websites mitkommen.
-- **Reverse DNS** löst die gefundenen Adressen auf – hilfreich zum Zuordnen, kostet aber Zeit.
-- **Connector-Filter** (Teilzeichenfolge, Groß-/Kleinschreibung egal, Vorgabe `Relay`) und
-  **Zeitraumfilter** grenzen ein. Der Zeitraum greift zweistufig: zuerst über die Dateinamen
-  (`…yyyyMMdd-n.LOG` bzw. `u_exYYMMDD.log`), dann zeilenweise.
-- **CSV Export** schreibt das angezeigte Ergebnis heraus.
-
 ## Zum Tempo
 
 Gelesen und gezählt wird in .NET, parallel über alle Kerne; die Oberfläche bleibt dabei bedienbar.
@@ -164,9 +182,3 @@ Zwischenspeichers vor und nach einer Dateiänderung.
 `tests\Test-Nachrichtensuche.ps1` prüft die Nachrichtensuche an erfundenen Protokollen zweier Server:
 Treffer, Ergebnis je Empfänger, Reihenfolge des Verlaufs samt Uhrenversatz, Folgesuche, Zurück und
 Vor, Kopieren, CSV und die Meldungen zu Unlesbarem.
-
-## Voraussetzungen
-
-Windows PowerShell 4.0 oder neuer (also auch Windows Server 2012 R2 mit Exchange 2016).
-Leserecht auf den Protokollverzeichnissen. Die Prüfung für 4.0 ist statisch (`tests\Test-Ps4Kompat.ps1`
-sucht im Skript nach Neuerungen ab 5.0); die Testsuite läuft selbst unter 5.1.
