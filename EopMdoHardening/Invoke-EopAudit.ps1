@@ -1,4 +1,5 @@
 ﻿#Requires -Version 5.1
+
 <#
 .SYNOPSIS
     Liest den Ist-Zustand der EOP-/Microsoft-Defender-for-Office-365-Konfiguration aus
@@ -37,7 +38,8 @@
     Zielordner fuer die Ausgabedateien. Standard: aktuelles Verzeichnis.
 
 .PARAMETER CustomerName
-    Name des Kunden. Erscheint im HTML-Report und in den Dateinamen.
+    Name des Kunden. Erscheint im HTML-Report und in den Dateinamen. Ohne Angabe steht
+    dort die Organisation der Verbindung.
 
 .PARAMETER ExportJson
     Exportiert zusaetzlich alle gelesenen Policy-Objekte als JSON. Dringend empfohlen
@@ -59,6 +61,13 @@
 .PARAMETER UserPrincipalName
     UPN fuer die Anmeldung an Exchange Online.
 
+.PARAMETER PassThru
+    Gibt die Befunde zusaetzlich als Objekte zurueck.
+
+.EXAMPLE
+    .\Invoke-EopAudit.ps1
+    Fragt Name, Zielordner und Sicherung ab.
+
 .EXAMPLE
     .\Invoke-EopAudit.ps1 -CustomerName "Kunde" -ExportJson
 
@@ -76,16 +85,155 @@
 [CmdletBinding()]
 param(
     [string]$OutputFolder = (Get-Location).Path,
-    [string]$CustomerName = 'Kunde',
+    [string]$CustomerName,
     [switch]$ExportJson,
     [switch]$SkipConnect,
     [switch]$ForceNewConnection,
     [switch]$IncludeProtectionAlerts,
-    [string]$UserPrincipalName
+    [string]$UserPrincipalName,
+    [switch]$PassThru
 )
 
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
 $script:Version = '1.0.0'
+
+# Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
+$script:ToolLanguage = 'de'
+$script:ToolIsGui    = $false
+# <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
+#                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
+# Erwartet davor gesetzt:
+#   $script:ToolLanguage = 'de'|'en'      (Sprache der Rückfragen, Vorgabe de)
+#   $script:ToolIsGui    = $true|$false   (bei $true keine Konsolenausgabe)
+
+function Get-ToolText([string]$De, [string]$En) { if ($script:ToolLanguage -eq 'en') { $En } else { $De } }
+
+# Kann hier jemand antworten? Geplante Aufgaben, Dienste, -NonInteractive und umgeleitete Eingaben nicht.
+function Test-ToolInteractive {
+    if (-not [Environment]::UserInteractive) { return $false }
+    if (@([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^[-/]noni' }).Count) { return $false }
+    try { return -not [Console]::IsInputRedirected } catch { return $true }
+}
+
+# Fragt einen Wert ab, bis er passt. -Check gibt bei einem Fehler den Hinweistext zurück, sonst nichts.
+function Read-ToolValue {
+    param(
+        [Parameter(Mandatory)][string]$Prompt,
+        [string]$Default,
+        [scriptblock]$Check,
+        [switch]$Optional,
+        [string]$ParameterName
+    )
+    if (-not (Test-ToolInteractive)) {
+        if ($Optional -or $Default) { return $Default }
+        throw (Get-ToolText "Ohne Rückfrage muss die Angabe als Parameter -$ParameterName kommen. Es fehlt: $Prompt" `
+                            "Without a prompt, the value must be passed as parameter -$ParameterName. Missing: $Prompt")
+    }
+    $hint = if ($Default) { " [$Default]" } elseif ($Optional) { Get-ToolText ' (leer = überspringen)' ' (empty = skip)' } else { '' }
+    while ($true) {
+        # Anführungszeichen entfernen: "Als Pfad kopieren" im Explorer setzt sie um den Pfad.
+        $value = "$(Read-Host "$Prompt$hint")".Trim().Trim('"')
+        if (-not $value) { $value = $Default }
+        if (-not $value) {
+            if ($Optional) { return '' }
+            Write-Host (Get-ToolText '  Hier wird eine Angabe gebraucht.' '  A value is needed here.') -ForegroundColor Yellow
+            continue
+        }
+        $problem = if ($Check) { & $Check $value }
+        if (-not $problem) { return $value }
+        Write-Host "  $problem" -ForegroundColor Yellow
+    }
+}
+
+# Auswahl aus einer nummerierten Liste, gibt den Index ab 0 zurück.
+function Read-ToolChoice {
+    param(
+        [Parameter(Mandatory)][string]$Prompt,
+        [Parameter(Mandatory)][string[]]$Options,
+        [int]$Default = 0,
+        [string]$ParameterName
+    )
+    if (-not (Test-ToolInteractive)) {
+        throw (Get-ToolText "Ohne Rückfrage muss die Auswahl als Parameter kommen: $ParameterName. Es fehlt: $Prompt" `
+                            "Without a prompt, the choice must be passed as a parameter: $ParameterName. Missing: $Prompt")
+    }
+    Write-Host "`n$Prompt" -ForegroundColor Cyan
+    for ($i = 0; $i -lt $Options.Count; $i++) { Write-Host ('  {0}  {1}' -f ($i + 1), $Options[$i]) }
+    while ($true) {
+        $value = "$(Read-Host "$(Get-ToolText 'Nummer' 'Number') [$($Default + 1)]")".Trim()
+        if (-not $value) { return $Default }
+        $number = 0
+        if ([int]::TryParse($value, [ref]$number) -and $number -ge 1 -and $number -le $Options.Count) { return $number - 1 }
+        Write-Host (Get-ToolText "  Bitte eine Zahl von 1 bis $($Options.Count)." "  Please enter a number from 1 to $($Options.Count).") -ForegroundColor Yellow
+    }
+}
+
+# Ja/Nein-Frage. Ohne Bediener gilt die Vorgabe, deshalb bei Änderungen -DefaultYes weglassen.
+function Read-ToolYesNo {
+    param([Parameter(Mandatory)][string]$Prompt, [switch]$DefaultYes)
+    if (-not (Test-ToolInteractive)) { return [bool]$DefaultYes }
+    $hint = if ($DefaultYes) { Get-ToolText '[J/n]' '[Y/n]' } else { Get-ToolText '[j/N]' '[y/N]' }
+    while ($true) {
+        $value = "$(Read-Host "$Prompt $hint")".Trim()
+        if (-not $value) { return [bool]$DefaultYes }
+        if ($value -match '^(j|ja|y|yes)$') { return $true }
+        if ($value -match '^(n|nein|no)$') { return $false }
+    }
+}
+
+# Bietet am Ende an, einen Bericht oder Ordner zu öffnen. Ohne Bediener geschieht nichts.
+function Open-ToolResult([string]$Path) {
+    if (-not (Test-ToolInteractive) -or -not (Test-Path -LiteralPath $Path)) { return }
+    if (Read-ToolYesNo -Prompt (Get-ToolText 'Ergebnis jetzt öffnen?' 'Open the result now?') -DefaultYes) { Invoke-Item -LiteralPath $Path }
+}
+
+# Sorgt dafür, dass ein Modul aus der PowerShell Gallery in ausreichender Fassung da ist.
+# Fehlt es, wird es für den angemeldeten Benutzer installiert. Gibt das Modul zurück, sonst Abbruch mit Grund.
+function Install-ToolModule {
+    param([Parameter(Mandatory)][string]$Name, [string]$MinimumVersion = '0.0')
+    $find = { Get-Module -ListAvailable $Name | Where-Object { $_.Version -ge [Version]$MinimumVersion } |
+              Sort-Object Version -Descending | Select-Object -First 1 }
+    $module = & $find
+    if ($module) { return $module }
+
+    $text = Get-ToolText "Das Modul $Name fehlt oder ist zu alt und wird jetzt für deinen Benutzer installiert. Das dauert etwa eine Minute." `
+                         "The module $Name is missing or too old and is now being installed for your user. This takes about a minute."
+    if (-not $script:ToolIsGui) { Write-Host $text -ForegroundColor Cyan }
+    Write-Progress -Activity $Name -Status $text
+    try {
+        if ($PSVersionTable.PSEdition -ne 'Core') {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            # Ohne diesen Anbieter fragt Install-Module nach, in einem Fenster ohne Konsole bliebe es dabei stehen.
+            if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [Version]'2.8.5.201' })) {
+                $null = Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force -ErrorAction Stop
+            }
+        }
+        Install-Module -Name $Name -MinimumVersion $MinimumVersion -Scope CurrentUser -Repository PSGallery -Force -AllowClobber -ErrorAction Stop
+    } catch {
+        throw (Get-ToolText "Das Modul $Name ließ sich nicht installieren: $($_.Exception.Message)`n`nOhne Internetzugang auf einem anderen Rechner laden (Save-Module $Name) und in einen Ordner aus `$env:PSModulePath kopieren." `
+                            "The module $Name could not be installed: $($_.Exception.Message)`n`nWithout internet access, download it on another computer (Save-Module $Name) and copy it to a folder in `$env:PSModulePath.")
+    } finally { Write-Progress -Activity $Name -Completed }
+
+    $module = & $find
+    if (-not $module) {
+        throw (Get-ToolText "Das Modul $Name wurde installiert, ist aber nicht auffindbar. Bitte ein neues PowerShell-Fenster öffnen und erneut starten." `
+                            "The module $Name was installed but cannot be found. Please open a new PowerShell window and start again.")
+    }
+    $module
+}
+
+# Nach "Mit PowerShell ausführen" schließt sich das Fenster sofort. Dann auf Enter warten, sonst nicht.
+function Wait-ToolWindow {
+    if (-not (Test-ToolInteractive)) { return }
+    try {
+        $me = Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction Stop
+        $parent = Get-Process -Id $me.ParentProcessId -ErrorAction Stop
+        if ($parent.ProcessName -ne 'explorer' -or $me.CommandLine -notmatch '\.ps1' -or $me.CommandLine -match '-noe') { return }
+    } catch { return }
+    $null = Read-Host (Get-ToolText "`nFertig. Enter schließt das Fenster" "`nDone. Press Enter to close the window")
+}
+# </prolog:start>
+
 
 
 $ErrorActionPreference = 'Continue'
@@ -276,6 +424,15 @@ $script:LinkAliases = @{
     'TABL-Sender'      = 'TABL-02'
     'TABL-Url'         = 'TABL-04'
 }
+
+# Punkte der Checkliste, zu denen das Skript keinen Befund liefert. Sie stehen am Ende des Berichts.
+# tests\Test-Bericht.ps1 vergleicht die Liste mit den IDs, die das Skript vergibt.
+$script:ManualChecks = @(
+    'ASO-06', 'AUTH-03', 'AUTH-07', 'AUTH-09', 'AUTH-10', 'AUTH-11', 'AUTH-12', 'EF-02'
+    'EXT-02', 'GOV-01', 'HYB-01', 'HYB-02', 'HYB-03', 'HYB-04', 'HYB-07', 'OPS-01'
+    'OPS-02', 'OPS-03', 'OPS-04', 'P2-01', 'PRE-03', 'PRE-04', 'QUA-02', 'REP-01'
+    'REP-04', 'SA-05', 'TABL-01', 'VER-01', 'VER-02', 'VER-03'
+)
 
 $script:Prefixes = @(
     @{ Key = 'PRE'; Area = 'Preset Security Policies und Governance'; Desc = 'Voreingestellte Sicherheitsrichtlinien, Praezedenz, Configuration Analyzer' }
@@ -743,8 +900,8 @@ function Confirm-ExpectedAccount {
     if ([string]::IsNullOrWhiteSpace($upn)) { return $true }
     if ($upn -eq $Expected) { return $true }
     Write-Host ''
-    Write-Warning ('Die bestehende Verbindung laeuft unter ' + $upn + ', angegeben war ' + $Expected + '.')
-    Write-Warning 'Pruefen Sie, ob Sie im richtigen Tenant arbeiten. Mit -ForceNewConnection wird neu angemeldet.'
+    Write-Warning ('Die bestehende Verbindung läuft unter ' + $upn + ', angegeben war ' + $Expected + '.')
+    Write-Warning 'Prüfe, ob du im richtigen Tenant arbeitest. Mit -ForceNewConnection wird neu angemeldet.'
     Write-Host ''
     return $false
 }
@@ -753,23 +910,24 @@ $script:MinimumExoModuleVersion = '3.6.0'
 
 function Initialize-ExoModule {
     <# Modulpruefung samt Mindestversion, TLS 1.2 fuer PowerShell 5.1 und Import. #>
-    $min = [Version]$script:MinimumExoModuleVersion
-    $module = Get-Module -ListAvailable -Name ExchangeOnlineManagement |
-              Sort-Object Version -Descending | Select-Object -First 1
-    if ($null -eq $module) {
-        throw ('Das Modul ExchangeOnlineManagement wurde nicht gefunden. Installation: ' +
-               'Install-Module ExchangeOnlineManagement -Scope CurrentUser -MinimumVersion ' + $script:MinimumExoModuleVersion)
-    }
-    if ($module.Version -lt $min) {
-        throw ('ExchangeOnlineManagement ' + $module.Version.ToString() + ' ist zu alt, mindestens ' +
-               $script:MinimumExoModuleVersion + ' wird gebraucht. Aktualisieren mit: Update-Module ExchangeOnlineManagement')
-    }
+    $module = Install-ToolModule -Name ExchangeOnlineManagement -MinimumVersion $script:MinimumExoModuleVersion
     Write-Info ('Modulversion   : ' + $module.Version.ToString() + ' (mindestens ' + $script:MinimumExoModuleVersion + ')')
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     } catch { }
     Import-Module ExchangeOnlineManagement -MinimumVersion $script:MinimumExoModuleVersion -ErrorAction Stop
     return $module
+}
+
+function Test-OutputFolder {
+    <# Legt den Zielordner an und schreibt zur Probe. Gibt bei einem Fehler den Hinweis zurück, sonst nichts. #>
+    param([string]$Path)
+    try {
+        $voll = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+        $null = [IO.Directory]::CreateDirectory($voll)
+        $probe = Join-Path $voll ('probe-' + [guid]::NewGuid().ToString('N') + '.tmp')
+        [IO.File]::WriteAllText($probe, 'x'); [IO.File]::Delete($probe)
+    } catch { return ('In diesen Ordner lässt sich nicht schreiben: ' + $Path + ' (' + $_.Exception.GetBaseException().Message + ')') }
 }
 
 # ===================================================================================
@@ -780,9 +938,17 @@ Write-Host ''
 Write-Host '=============================================================' -ForegroundColor White
 Write-Host ' EOP / Microsoft Defender for Office 365 - Audit (nur lesend)' -ForegroundColor White
 Write-Host '=============================================================' -ForegroundColor White
-Write-Host (' Kunde  : ' + $CustomerName)
+if ($CustomerName) { Write-Host (' Kunde  : ' + $CustomerName) }
 Write-Host (' Datum  : ' + (Get-Date -Format 'dd.MM.yyyy HH:mm'))
 Write-Host (' PS     : ' + $PSVersionTable.PSVersion.ToString())
+
+# Ohne Parameter fragt das Skript nach dem Verbinden Name, Zielordner und Sicherung ab.
+$script:Fragen = $PSBoundParameters.Count -eq 0 -and (Test-ToolInteractive)
+if (-not $script:Fragen) {
+    # Vor den Abfragen prüfen: Sonst wäre bei gesperrtem Ordner der ganze Lauf umsonst.
+    $problem = Test-OutputFolder $OutputFolder
+    if ($problem) { throw $problem }
+}
 
 Write-Step 'Verbindung zu Exchange Online'
 
@@ -800,21 +966,51 @@ if ($null -ne $existing) {
     Write-ConnectionSummary -Connection $existing -Label 'Organisation  '
     $null = Confirm-ExpectedAccount -Connection $existing -Expected $UserPrincipalName
     $script:ConnectionWasReused = $true
+    if ($script:Fragen -and -not (Read-ToolYesNo -Prompt '   Diese Organisation prüfen?' -DefaultYes)) {
+        try { Disconnect-ExchangeOnline -Confirm:$false -ErrorAction SilentlyContinue } catch { }
+        $existing = $null
+        $script:ConnectionWasReused = $false
+    }
 }
+
+if ($null -ne $existing) { }
 elseif ($SkipConnect) {
     Write-Warning 'Keine bestehende Verbindung gefunden, und -SkipConnect verhindert den Verbindungsaufbau.'
-    Write-Warning 'Die Pruefungen werden weitgehend leer ausfallen. Skript ohne -SkipConnect erneut ausfuehren.'
+    Write-Warning 'Die Prüfungen werden weitgehend leer ausfallen. Skript ohne -SkipConnect erneut ausführen.'
 }
 else {
-    $null = Initialize-ExoModule
-    Write-Info 'Keine bestehende Verbindung - es wird eine neue aufgebaut.'
-    if ([string]::IsNullOrWhiteSpace($UserPrincipalName)) {
-        Connect-ExchangeOnline -ShowBanner:$false -ErrorAction Stop
-    } else {
-        Connect-ExchangeOnline -UserPrincipalName $UserPrincipalName -ShowBanner:$false -ErrorAction Stop
+    try {
+        $null = Initialize-ExoModule
+        Write-Info 'Keine bestehende Verbindung - es wird eine neue aufgebaut.'
+        if ([string]::IsNullOrWhiteSpace($UserPrincipalName)) {
+            Connect-ExchangeOnline -ShowBanner:$false -ErrorAction Stop
+        } else {
+            Connect-ExchangeOnline -UserPrincipalName $UserPrincipalName -ShowBanner:$false -ErrorAction Stop
+        }
     }
-    Write-ConnectionSummary -Connection (Get-ExoConnection) -Label 'Verbunden mit '
+    catch {
+        Write-Host ('   Abbruch: ' + $_.Exception.Message) -ForegroundColor Red
+        Wait-ToolWindow
+        throw
+    }
+    $existing = Get-ExoConnection
+    Write-ConnectionSummary -Connection $existing -Label 'Verbunden mit '
 }
+
+if ([string]::IsNullOrWhiteSpace($CustomerName)) {
+    $CustomerName = [string](Get-SafeProperty $existing 'Organization')
+    if ([string]::IsNullOrWhiteSpace($CustomerName)) { $CustomerName = [string](Get-SafeProperty $existing 'DelegatedOrganization') }
+    if ([string]::IsNullOrWhiteSpace($CustomerName)) { $CustomerName = 'unbekannt' }
+}
+if ($script:Fragen) {
+    Write-Host ''
+    $CustomerName = Read-ToolValue -Prompt 'Name im Bericht' -Default $CustomerName -ParameterName 'CustomerName'
+    $OutputFolder = Read-ToolValue -Prompt 'Zielordner' -Default (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'EOP-Audit') `
+        -Check { param($v) Test-OutputFolder $v } -ParameterName 'OutputFolder'
+    $ExportJson = Read-ToolYesNo -Prompt 'Einstellungen zusätzlich als JSON sichern (Grundlage zum Zurücksetzen)?' -DefaultYes
+}
+# Relative Angaben gelten ab dem PowerShell-Ort, nicht ab dem Arbeitsverzeichnis von .NET.
+$OutputFolder = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputFolder)
 
 if ($IncludeProtectionAlerts) {
     $existingIpps = Get-ExoConnection -Compliance
@@ -822,11 +1018,11 @@ if ($IncludeProtectionAlerts) {
         Write-Info 'Bestehende Security-&-Compliance-Verbindung gefunden - sie wird weiterverwendet.'
     }
     elseif ($SkipConnect) {
-        Write-Warning 'Keine Security-&-Compliance-Verbindung vorhanden - Alert Policies werden uebersprungen.'
+        Write-Warning 'Keine Security-&-Compliance-Verbindung vorhanden - Alert Policies werden übersprungen.'
         $IncludeProtectionAlerts = $false
     }
     else {
-        Write-Info 'Zweite Verbindung fuer Alert Policies (Security & Compliance) ...'
+        Write-Info 'Zweite Verbindung für Alert Policies (Security & Compliance) ...'
         try {
             if ([string]::IsNullOrWhiteSpace($UserPrincipalName)) {
                 Connect-IPPSSession -ErrorAction Stop
@@ -852,7 +1048,7 @@ if ($null -ne $acceptedDomains) {
     $script:RawData['AcceptedDomains'] = $acceptedDomains
     $domList = @()
     foreach ($d in $acceptedDomains) { $domList += $d.DomainName }
-    Write-Info ('Akzeptierte Domaenen: ' + ($domList -join ', '))
+    Write-Info ('Akzeptierte Domänen: ' + ($domList -join ', '))
     Add-Finding -Id 'INFO-01' -Category 'Tenant' -Check 'Akzeptierte Domaenen' `
         -Actual $domList -Rating 'Info'
 }
@@ -1408,7 +1604,7 @@ foreach ($lt in @('Sender','Url','FileHash','IP')) {
 
 $spoofItems = Invoke-SafeCommand 'Get-TenantAllowBlockListSpoofItems' { Get-TenantAllowBlockListSpoofItems }
 $script:RawData['TABL_SpoofItems'] = $spoofItems
-if ($null -ne $spoofItems) {
+if (-not (Test-QueryMissing 'Get-TenantAllowBlockListSpoofItems')) {
     $spoofAllow = @($spoofItems | Where-Object { $_.Action -eq 'Allow' })
     $cnt = 0
     if ($null -ne $spoofAllow) { $cnt = $spoofAllow.Count }
@@ -1581,7 +1777,7 @@ else {
 #  QUA  Quarantaene
 # ===================================================================================
 
-Write-Step 'QUA  Quarantaene-Policies'
+Write-Step 'QUA  Quarantäne-Policies'
 
 $quarPolicies = Invoke-SafeCommand 'Get-QuarantinePolicy' { Get-QuarantinePolicy }
 $script:RawData['QuarantinePolicy'] = $quarPolicies
@@ -1647,8 +1843,9 @@ Write-Step 'ADV-03 / EF  Transportregeln und Connectors'
 $rules = Invoke-SafeCommand 'Get-TransportRule' { Get-TransportRule }
 $script:RawData['TransportRule'] = $rules
 
-if ($null -ne $rules) {
-    $bypass = @($rules | Where-Object { [string]$_.SetSCL -eq '-1' })
+# Ein Tenant ohne Transportregeln liefert $null und hat auch keinen Bypass.
+if (-not (Test-QueryMissing 'Get-TransportRule')) {
+    $bypass = @($rules | Where-Object { $null -ne $_ -and [string]$_.SetSCL -eq '-1' })
     $cnt = 0
     if ($null -ne $bypass) { $cnt = $bypass.Count }
     $rate = 'OK'
@@ -1950,8 +2147,9 @@ if ($null -ne $acceptedDomains) {
 $onmsMailboxes = Invoke-SafeCommand 'Get-Mailbox (onmicrosoft)' {
     Get-Mailbox -ResultSize Unlimited | Where-Object { [string]$_.PrimarySmtpAddress -like '*.onmicrosoft.com' }
 }
-if ($null -ne $onmsMailboxes) {
-    $cnt = @($onmsMailboxes).Count
+# Eine leere Trefferliste kommt als $null an und ist hier das gute Ergebnis.
+if (-not (Test-QueryMissing 'Get-Mailbox (onmicrosoft)')) {
+    $cnt = @($onmsMailboxes | Where-Object { $null -ne $_ }).Count
     $rate = 'OK'
     if ($cnt -gt 0) { $rate = 'Verbesserung empfohlen' }
     Add-Finding -Id 'ASO-08' -Category 'Anti-Spam outbound' -Check 'Postfaecher mit onmicrosoft.com als Primaeradresse' `
@@ -2060,12 +2258,12 @@ $style = @'
 
 $sb = New-Object System.Text.StringBuilder
 [void]$sb.AppendLine('<!DOCTYPE html><html lang="de"><head><meta charset="utf-8">')
-[void]$sb.AppendLine('<title>EOP/MDO Audit - ' + $CustomerName + '</title>')
+[void]$sb.AppendLine('<title>EOP/MDO Audit - ' + (ConvertTo-HtmlText $CustomerName) + '</title>')
 [void]$sb.AppendLine($style)
 [void]$sb.AppendLine('</head><body>')
 [void]$sb.AppendLine('<h1>EOP / Microsoft Defender for Office 365 &ndash; Bestandsaufnahme</h1>')
-[void]$sb.AppendLine('<div class="sub">Kunde: <b>' + $CustomerName + '</b> &middot; erstellt am ' +
-                     (Get-Date -Format 'dd.MM.yyyy HH:mm') + ' &middot; ' + $total + ' Pr&uuml;fpunkte</div>')
+[void]$sb.AppendLine('<div class="sub">Kunde: <b>' + (ConvertTo-HtmlText $CustomerName) + '</b> &middot; erstellt am ' +
+                     (Get-Date -Format 'dd.MM.yyyy HH:mm') + ' &middot; ' + $total + ' Befunde</div>')
 
 [void]$sb.AppendLine('<div>')
 [void]$sb.AppendLine('<span class="kpi k-crit">Kritisch: ' + $critical + '</span>')
@@ -2075,6 +2273,21 @@ if ($openRows.Count -gt 0) { [void]$sb.AppendLine('<span class="kpi k-open">Nich
 [void]$sb.AppendLine('<span class="kpi k-na">n.a.: ' + $na + '</span>')
 [void]$sb.AppendLine('<span class="kpi k-inf">Info: ' + $info + '</span>')
 [void]$sb.AppendLine('</div>')
+
+function Get-LocationHtml {
+    <# Fundort eines Pruefpunkts: Klickpfad und Direktlinks. #>
+    param([string]$Id)
+    $li = Get-LinkInfo $Id
+    if ($null -eq $li) { return '' }
+    $find = '<div class="find"><b>Fundort:</b> ' + (ConvertTo-HtmlText $li.Nav)
+    if (-not [string]::IsNullOrWhiteSpace($li.Portal)) {
+        $find += ' &nbsp;<a href="' + $li.Portal + '" target="_blank">Portal &#8599;</a>'
+    }
+    if (-not [string]::IsNullOrWhiteSpace($li.Learn)) {
+        $find += ' &nbsp;<a href="' + $li.Learn + '" target="_blank">Learn &#8599;</a>'
+    }
+    return ($find + '</div>')
+}
 
 function Add-HtmlTable {
     param($Builder, $Rows, [string]$Heading)
@@ -2090,19 +2303,7 @@ function Add-HtmlTable {
             $note = '<div class="note">' + (ConvertTo-HtmlText $r.Hinweis) + '</div>'
         }
 
-        # Fundort: wo im Portal die Einstellung sitzt, plus Direktlinks.
-        $find = ''
-        $li = Get-LinkInfo $r.ID
-        if ($null -ne $li) {
-            $find = '<div class="find"><b>Fundort:</b> ' + (ConvertTo-HtmlText $li.Nav)
-            if (-not [string]::IsNullOrWhiteSpace($li.Portal)) {
-                $find += ' &nbsp;<a href="' + $li.Portal + '" target="_blank">Portal &#8599;</a>'
-            }
-            if (-not [string]::IsNullOrWhiteSpace($li.Learn)) {
-                $find += ' &nbsp;<a href="' + $li.Learn + '" target="_blank">Learn &#8599;</a>'
-            }
-            $find += '</div>'
-        }
+        $find = Get-LocationHtml $r.ID
 
         [void]$Builder.AppendLine('<tr><td style="white-space:nowrap"><b>' + (ConvertTo-HtmlText $r.ID) + '</b></td>' +
             '<td>' + (ConvertTo-HtmlText $r.Pruefpunkt) + $note + $find + '</td>' +
@@ -2117,7 +2318,7 @@ function Add-HtmlTable {
 Add-HtmlTable -Builder $sb -Rows $openRows -Heading ('Nicht pr&uuml;fbar &ndash; Abfrage gescheitert (' + $openRows.Count + ')')
 
 $critRows = @($script:Findings | Where-Object { $_.Bewertung -eq 'Kritisch' })
-Add-HtmlTable -Builder $sb -Rows $critRows -Heading ('Sofortmassnahmen (' + $critical + ')')
+Add-HtmlTable -Builder $sb -Rows $critRows -Heading ('Sofortma&szlig;nahmen (' + $critical + ')')
 
 $impRows = @($script:Findings | Where-Object { $_.Bewertung -eq 'Verbesserung empfohlen' })
 Add-HtmlTable -Builder $sb -Rows $impRows -Heading ('Verbesserung empfohlen (' + $improve + ')')
@@ -2127,6 +2328,17 @@ foreach ($cat in ($script:Findings | Select-Object -ExpandProperty Kategorie -Un
     $rows = @($script:Findings | Where-Object { $_.Kategorie -eq $cat -and $_.Bewertung -ne 'Nicht pruefbar' })
     Add-HtmlTable -Builder $sb -Rows $rows -Heading ('Vollstaendig: ' + $cat)
 }
+
+$manual = @($script:ManualChecks)
+if (-not $IncludeProtectionAlerts) { $manual += 'REP-02' }
+[void]$sb.AppendLine('<h2>Von Hand zu pr&uuml;fen (' + $manual.Count + ')</h2>')
+[void]$sb.AppendLine('<p style="font-size:12px;color:#444;margin:4px 0 0 0">Zu diesen Punkten der Checkliste liefert das Skript ' +
+    'keinen Befund. Die Begr&uuml;ndung steht im Guide unter derselben ID.</p>')
+[void]$sb.AppendLine('<table><tr><th style="width:85px">ID</th><th>Fundort</th></tr>')
+foreach ($id in ($manual | Sort-Object)) {
+    [void]$sb.AppendLine('<tr><td style="white-space:nowrap"><b>' + $id + '</b></td><td>' + (Get-LocationHtml $id) + '</td></tr>')
+}
+[void]$sb.AppendLine('</table>')
 
 [void]$sb.AppendLine('<h2>Was die K&uuml;rzel bedeuten</h2>')
 [void]$sb.AppendLine('<p style="font-size:12px;color:#444;margin:4px 0 0 0">Das Pr&auml;fix sagt, in welchem Bereich ' +
@@ -2169,14 +2381,27 @@ Write-Host (' Kritisch               : ' + $critical) -ForegroundColor Red
 Write-Host (' Verbesserung empfohlen : ' + $improve)  -ForegroundColor Yellow
 Write-Host (' OK                     : ' + $ok)       -ForegroundColor Green
 if ($openRows.Count -gt 0) {
-    Write-Host (' Nicht pruefbar         : ' + $openRows.Count + '  (Abfrage gescheitert, siehe Bericht)') -ForegroundColor Magenta
+    Write-Host (' Nicht prüfbar         : ' + $openRows.Count + '  (Abfrage gescheitert, siehe Bericht)') -ForegroundColor Magenta
 }
 Write-Host (' n.a. / Info            : ' + ($na + $info)) -ForegroundColor Gray
+Write-Host (' Von Hand zu prüfen     : ' + $manual.Count + '  (Liste am Ende des Berichts)') -ForegroundColor Gray
 Write-Host '-------------------------------------------------------------' -ForegroundColor White
+Write-Host (' Bericht: ' + $htmlPath) -ForegroundColor Green
+Write-Host (' CSV    : ' + $csvPath) -ForegroundColor Green
+if ($ExportJson -and (Test-Path -LiteralPath $jsonPath)) { Write-Host (' JSON   : ' + $jsonPath) -ForegroundColor Green }
 Write-Host ''
-Write-Host ' Naechster Schritt: CSV in die Assessment-Checkliste uebernehmen,' -ForegroundColor White
-Write-Host ' danach Invoke-EopHardening.ps1 OHNE -Execute zur Vorschau ausfuehren.' -ForegroundColor White
+Write-Host ' Nächster Schritt: CSV in die Assessment-Checkliste übernehmen,' -ForegroundColor White
+Write-Host ' danach Invoke-EopHardening.ps1 OHNE -Execute zur Vorschau ausführen.' -ForegroundColor White
 Write-Host ''
 
-# Ergebnis auch in die Pipeline geben
-$script:Findings
+if ($script:Fragen) {
+    $q = { param($v) "'" + ([string]$v).Replace("'", "''") + "'" }
+    Write-Host ' Beim nächsten Mal direkt:' -ForegroundColor White
+    Write-Host ('   .\Invoke-EopAudit.ps1 -CustomerName ' + (& $q $CustomerName) + ' -OutputFolder ' + (& $q $OutputFolder) +
+                $(if ($ExportJson) { ' -ExportJson' })) -ForegroundColor Cyan
+    Write-Host ''
+    Open-ToolResult $htmlPath
+}
+
+if ($PassThru) { $script:Findings }
+Wait-ToolWindow

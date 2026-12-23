@@ -52,7 +52,7 @@ function global:Resolve-DnsName {
     if ($Type -eq 'TXT' -and $global:EopTxt[$Name]) { [pscustomobject]@{ QueryType = 'TXT'; Strings = @($global:EopTxt[$Name]) } }
 }
 $ziel = Join-Path ([IO.Path]::GetTempPath()) ("eop-test-{0}" -f [guid]::NewGuid())
-function Invoke-Audit { @(& $Skript -SkipConnect -OutputFolder $ziel -CustomerName Test 3>$null 6>$null) }
+function Invoke-Audit { @(& $Skript -SkipConnect -OutputFolder $ziel -CustomerName Test -PassThru 3>$null 6>$null) }
 function Get-Befund($Liste, $Id) { @($Liste | Where-Object { $_.ID -eq $Id }) }
 
 $policy = [pscustomobject]@{ Name = 'Eigene'; Identity = 'Eigene'; PhishSpamAction = 'MoveToJmf' }

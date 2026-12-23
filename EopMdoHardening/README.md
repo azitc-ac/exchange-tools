@@ -18,6 +18,9 @@ Checkliste, Guide und beide Skripte verwenden **dieselben IDs**. Steht im Audit-
 ## Audit beim Kunden
 
 ```powershell
+# Ohne Parameter fragt das Skript Name, Zielordner und Sicherung ab und öffnet am Ende den Bericht:
+.\Invoke-EopAudit.ps1
+
 # Verbindung steht schon? Dann einfach:
 .\Invoke-EopAudit.ps1 -CustomerName "Kunde" -ExportJson
 
@@ -28,11 +31,25 @@ Checkliste, Guide und beide Skripte verwenden **dieselben IDs**. Steht im Audit-
 .\Invoke-EopAudit.ps1 -CustomerName "Kunde2" -ForceNewConnection
 ```
 
+Ohne `-CustomerName` steht die Organisation der Verbindung im Bericht. Lässt sich in den Zielordner nicht schreiben, bricht das Audit vor der ersten Abfrage ab. Die Befunde als Objekte liefert `-PassThru`.
+
 Rollen: **Global Reader** plus **Security Reader** genügen fürs Audit, für die Umsetzung braucht es **Security Administrator** und **Exchange Administrator**.
 
-Voraussetzungen: Windows PowerShell 5.1 (unterstützt) oder PowerShell 7, Modul `ExchangeOnlineManagement` V3, TLS 1.2, .NET Framework 4.7.2+. Beide Skripte sind UTF-8 **mit BOM** gespeichert und PS-5.1-kompatibel.
+Voraussetzungen: Windows PowerShell 5.1 (unterstützt) oder PowerShell 7, Modul `ExchangeOnlineManagement` ab 3.6.0 (fehlt es oder ist es zu alt, installieren die Skripte es für den angemeldeten Benutzer), TLS 1.2, .NET Framework 4.7.2+. Beide Skripte sind UTF-8 **mit BOM** gespeichert und PS-5.1-kompatibel.
 
 Blockt Windows die Datei als „aus dem Internet": `Unblock-File .\Invoke-EopAudit.ps1`.
+
+## Hardening umsetzen
+
+```powershell
+# Fragt Profil und Policies ab, zeigt die Vorschau und am Ende den fertigen Aufruf zum Umsetzen:
+.\Invoke-EopHardening.ps1
+
+# Umsetzen: erst die Vorschau, dann die Rückfrage, dann die Änderungen
+.\Invoke-EopHardening.ps1 -Execute -SafeLinksPolicy 'Safe Links Standard'
+```
+
+Aus der Abfrage heraus wird nie etwas geändert. Mit `-Execute` nennt die Rückfrage Organisation, Konto und Profil, die Vorgabe ist Nein. Ohne Verbindung und ohne Bediener (geplante Aufgabe, `-NonInteractive`) bricht `-Execute` ab, ohne etwas zu ändern. Eine Rückgängig-Funktion gibt es nicht: vorher das Audit mit `-ExportJson` laufen lassen. Die geplanten Änderungen als Objekte liefert `-PassThru`.
 
 ### Verbindung
 
@@ -53,6 +70,7 @@ Beim Start zeigen beide Skripte **Organisation, angemeldetes Konto und Tenant-ID
 
 - **CSV** — für die Übernahme in die Checkliste, mit den Spalten `Fundort`, `PortalLink`, `LearnLink`
 - **HTML** — Befunde nach Dringlichkeit, unter jedem Befund der Klickpfad plus Direktlinks ins Portal und zu Learn. Das ist die Ansicht für die Besprechung mit dem Kunden.
+  Am Ende steht die Liste **Von Hand zu prüfen**: alle Punkte der Checkliste, zu denen das Skript keinen Befund liefert.
 - **JSON** (`-ExportJson`) — der Ist-Zustand als Rollback-Grundlage, bevor etwas geändert wird
 
 ## Die Kürzel
