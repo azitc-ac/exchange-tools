@@ -6,9 +6,14 @@ Verzeichnisliste, Filtern und CSV-Ausgabe.
 
 ## Starten
 
+`ExchangeLogAnalyzer.exe` vom [Release](https://github.com/azitc-ac/exchange-tools/releases)
+doppelklicken oder das Skript starten:
+
 ```powershell
-powershell.exe -STA -ExecutionPolicy Bypass -File ".\Exchange Log Analyzer.ps1"
+powershell.exe -ExecutionPolicy Bypass -File ".\Exchange Log Analyzer.ps1"
 ```
+
+Auf dem Exchange-Server als Administrator starten, sonst sind die Protokollordner meist gesperrt.
 
 Die Exchange-Verwaltungsshell wird **nicht** gebraucht – gelesen werden nur Dateien. Läuft daher
 auch auf einer Kopie der Protokolle abseits des Servers.
@@ -54,7 +59,9 @@ welche Gegenstellen noch mit altem SMTP sprechen.
 
 - **Verzeichnisse** werden beim Wechsel der Abfrage automatisch vorbelegt: die Protokollpfade
   unter `TransportRoles\Logs\...` (FrontEnd, Hub, Edge) bzw. `inetpub\logs\LogFiles` auf allen
-  festen Laufwerken. Eigene Pfade lassen sich ergänzen, auch UNC.
+  festen Laufwerken. Eigene Pfade lassen sich ergänzen, auch UNC; sie bleiben beim Wechsel der
+  Abfrage erhalten. Ist ein Ordner gesperrt oder nicht da, nennt ihn die Statuszeile, und ein
+  Ergebnis aus den übrigen Ordnern trägt den Zusatz „incomplete“.
 - **Unterverzeichnisse einbeziehen** ist voreingestellt und nötig, damit die `W3SVC*`-Ordner der
   IIS-Websites mitkommen.
 - **Reverse DNS** löst die gefundenen Adressen auf – hilfreich zum Zuordnen, kostet aber Zeit.
@@ -107,6 +114,6 @@ Zwischenspeichers vor und nach einer Dateiänderung.
 
 ## Voraussetzungen
 
-Windows PowerShell 4.0 oder neuer (also auch Windows Server 2012 R2 mit Exchange 2016), Start mit `-STA`.
+Windows PowerShell 4.0 oder neuer (also auch Windows Server 2012 R2 mit Exchange 2016).
 Leserecht auf den Protokollverzeichnissen. Die Prüfung für 4.0 ist statisch (`tests\Test-Ps4Kompat.ps1`
 sucht im Skript nach Neuerungen ab 5.0); die Testsuite läuft selbst unter 5.1.

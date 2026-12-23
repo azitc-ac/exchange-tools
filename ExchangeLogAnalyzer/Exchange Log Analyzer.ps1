@@ -1,4 +1,17 @@
 ﻿#Requires -Version 4.0
+
+<#
+.SYNOPSIS
+    Evaluates Exchange log files (SMTP protocol, message tracking, IIS) in a window.
+
+.DESCRIPTION
+    Pick a query, check the folders and press Start. Reads .log files only; nothing on the server is
+    changed. The Exchange Management Shell is not needed.
+
+.EXAMPLE
+    & '.\Exchange Log Analyzer.ps1'
+#>
+
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
 $script:Version = '1.1.3'
 
@@ -1096,6 +1109,51 @@ function Set-DefaultDirs {
     foreach ($d in $dirs) { [void]$UI.DirList.Items.Add($d) }
 }
 
+# Verzeichnisliste je Familie (Smtp, Track, Iis). Ergänzte Pfade bleiben beim Abfragewechsel erhalten.
+$script:DirFamily   = 'Smtp'
+$script:DirsByFamily = @{}
+function Switch-DirFamily {
+    param($UI, [string]$Mode)
+    $family = (Get-QueryDef -Mode $Mode).Family
+    if ($family -eq $script:DirFamily) { return }
+    $script:DirsByFamily[$script:DirFamily] = @($UI.DirList.Items)
+    $script:DirFamily = $family
+    if ($script:DirsByFamily[$family]) {
+        $UI.DirList.Items.Clear()
+        foreach ($d in $script:DirsByFamily[$family]) { [void]$UI.DirList.Items.Add($d) }
+    } else { Set-DefaultDirs $UI $Mode }
+}
+
+function Get-LogFiles {
+    # Liefert die .log-Dateien und dazu, was sich nicht lesen ließ, mit Grund.
+    param([string[]]$Directory, [bool]$Recurse)
+    $files = @(); $unreadable = @()
+    foreach ($dir in $Directory) {
+        $problems = $null
+        # Ein fehlender letzter Ordner gilt bei -Path mit -Recurse als Suchmuster und bliebe ohne Meldung.
+        $where = if ($dir -match '[*?]') { @{ Path = $dir } } else { @{ LiteralPath = $dir } }
+        $files += @(Get-ChildItem @where -Filter '*.log' -Recurse:$Recurse -ErrorAction SilentlyContinue -ErrorVariable problems |
+                    Select-Object -ExpandProperty FullName)
+        foreach ($p in $problems) {
+            # Bei einem fehlenden Pfad nennt der Fehler nur den obersten Teil, deshalb der eingetragene.
+            $path = if ($p.TargetObject -and $p.CategoryInfo.Category -ne 'ObjectNotFound') { "$($p.TargetObject)" } else { $dir }
+            $denied = $p.CategoryInfo.Category -eq 'PermissionDenied'
+            $unreadable += [PSCustomObject]@{ Path = $path; Denied = $denied; Reason = $p.Exception.Message }
+        }
+    }
+    return [PSCustomObject]@{ Files = @($files); Unreadable = @($unreadable) }
+}
+
+function Get-NoFilesText {
+    # Statuszeile, wenn keine Datei gefunden wurde: gesperrt, nicht vorhanden oder wirklich leer.
+    param($Unreadable, [string]$Family)
+    $denied = @($Unreadable | Where-Object { $_.Denied })
+    if ($denied.Count) { return "Folder not readable: $($denied[0].Path). Run as administrator." }
+    if (@($Unreadable).Count) { return "Folder not accessible: $(@($Unreadable)[0].Path) - $(@($Unreadable)[0].Reason)" }
+    if ($Family -eq 'Smtp') { return 'No .log files found. Is protocol logging enabled on the connector?' }
+    return 'No .log files found.'
+}
+
 # ══════════════════════════════════════════════════════════════════════════════
 #  UI
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1432,7 +1490,7 @@ $onQueryChange = {
     $ui.ChkConn.Enabled = $isSmtp
     $ui.TxtConn.Enabled = $isSmtp -and $ui.ChkConn.Checked
 
-    Set-DefaultDirs $ui $mode
+    Switch-DirFamily $ui $mode
     Set-GridColumns $ui.Grid $mode
     $ui.Grid.Rows.Clear()
     $ui.BtnExport.Enabled = $false
@@ -1497,16 +1555,11 @@ $ui.BtnStart.Add_Click({
     Set-Progress $ui 0 'Collecting log files...'
 
     $recurse = $ui.ChkSub.Checked
-    $files   = @(
-        $ui.DirList.Items | ForEach-Object {
-            $p = @{ Path = $_; Filter = '*.log'; ErrorAction = 'SilentlyContinue' }
-            if ($recurse) { $p.Recurse = $true }
-            Get-ChildItem @p | Select-Object -ExpandProperty FullName
-        }
-    )
+    $found   = Get-LogFiles -Directory @($ui.DirList.Items) -Recurse $recurse
+    $files   = $found.Files
 
     if ($files.Count -eq 0) {
-        Set-Progress $ui 0 'No .log files found.'
+        Set-Progress $ui 0 (Get-NoFilesText $found.Unreadable $qdef.Family)
         $ui.BtnStart.Enabled = $true
         return
     }
@@ -1562,6 +1615,10 @@ $ui.BtnStart.Add_Click({
         # Fenster geschlossen waehrend des Lesens: nichts mehr anzeigen
         if (-not $form.IsDisposed -and $form.Visible) { Set-Progress $ui 0 'Cancelled.'; $ui.BtnStart.Enabled = $true }
         return
+    } catch {
+        Set-Progress $ui 0 "Analysis failed: $($_.Exception.GetBaseException().Message)"
+        $ui.BtnStart.Enabled = $true
+        return
     }
 
     $colNames = @($ui.Grid.Columns | ForEach-Object { $_.Name })
@@ -1569,7 +1626,9 @@ $ui.BtnStart.Add_Click({
         foreach ($r in $result) {
             $idx = $ui.Grid.Rows.Add()
             foreach ($col in $colNames) {
-                $ui.Grid.Rows[$idx].Cells[$col].Value = [string]($r.$col)
+                # Zahlen bleiben Zahlen, sonst sortiert die Tabelle 9 vor 100.
+                $value = $r.$col
+                $ui.Grid.Rows[$idx].Cells[$col].Value = if ($value -is [ValueType]) { $value } else { [string]$value }
             }
         }
     } catch {
@@ -1580,6 +1639,7 @@ $ui.BtnStart.Add_Click({
     $ui.Grid.Refresh()
 
     $note = if ($mode -eq 'SmtpReceive' -and -not $ui.ChkDns.Checked) { ' (no rDNS)' } else { '' }
+    if ($found.Unreadable.Count) { $note += " - incomplete, $($found.Unreadable.Count) folder(s) not readable" }
     Set-Progress $ui 100 "Done — $($result.Count) entries from $($files.Count) files$note"
     $ui.BtnStart.Enabled  = $true
     $ui.BtnExport.Enabled = ($ui.Grid.Rows.Count -gt 0)
