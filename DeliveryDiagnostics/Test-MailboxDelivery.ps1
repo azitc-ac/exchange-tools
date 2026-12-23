@@ -26,16 +26,25 @@
     Ohne -BadServer fragt das Skript nach den beiden Servern und schlägt den Server vor, auf dem
     die Datenbank mit den meisten wartenden Nachrichten aktiv ist.
 
+    Das Ergebnis steht zusätzlich in einer Textdatei. Sie wächst mit jedem Abschnitt; lässt sie sich
+    nicht schreiben, läuft die Prüfung weiter und meldet das.
+
+.PARAMETER OutFolder
+    Ordner für den Bericht, Vorgabe %TEMP%\MailboxDelivery. Dateiname:
+    MailboxDelivery_<BadServer>_<Datum_Zeit>.txt
+
 .EXAMPLE
     .\Test-MailboxDelivery.ps1
     .\Test-MailboxDelivery.ps1 -BadServer SRVA -GoodServer SRVB
     .\Test-MailboxDelivery.ps1 -BadServer SRVA -GoodServer SRVB -EventHours 24
+    .\Test-MailboxDelivery.ps1 -BadServer SRVA -OutFolder D:\Temp
 #>
 [CmdletBinding()]
 param(
     [string]$BadServer,
     [string]$GoodServer,
     [int]$EventHours = 6,
+    [string]$OutFolder = (Join-Path $env:TEMP 'MailboxDelivery'),
     [switch]$SkipRemote          # nur lokal prüfbare Dinge (wenn kein WinRM zum Zielserver)
 )
 
@@ -48,10 +57,27 @@ $script:Uebersprungen = 0
 $script:TlsGescheitert = @()
 $script:NichtErreichbar = @()
 
-function Section([string]$T) { Write-Host ''; Write-Host "=== $T ===" -ForegroundColor Cyan }
+$script:Buffer = New-Object Text.StringBuilder
+$script:BerichtFehler = ''
+
+function Out-Both {
+    # Schreibt auf die Konsole und in den Bericht. Dort ersetzt -Marke die Farbe.
+    param([string]$Text, [string]$Color = 'Gray', [string]$Marke)
+    Write-Host $Text -ForegroundColor $Color
+    [void]$script:Buffer.AppendLine($(if ($Marke) { "[$Marke]".PadRight(7) + $Text } else { $Text }))
+}
+function Save-Report {
+    # Der Bericht ist eine Beigabe: Ein Schreibfehler wird vermerkt und hält die Prüfung nicht auf.
+    try {
+        if (-not (Test-Path -LiteralPath $OutFolder)) { $null = New-Item -ItemType Directory -Path $OutFolder -Force -ErrorAction Stop }
+        [IO.File]::WriteAllText($outFile, $script:Buffer.ToString(), (New-Object Text.UTF8Encoding $true))
+        $script:BerichtFehler = ''
+    } catch { $script:BerichtFehler = $_.Exception.GetBaseException().Message }
+}
+function Section([string]$T) { Save-Report; Out-Both ''; Out-Both "=== $T ===" 'Cyan' }
 function Line([string]$T, [string]$Level = 'INFO') {
     $c = switch ($Level) { 'OK' { 'Green' } 'WARN' { 'Yellow' } 'BAD' { 'Red' } default { 'Gray' } }
-    Write-Host "  $T" -ForegroundColor $c
+    Out-Both "  $T" $c $(if ($Level -ne 'INFO') { $Level })
     if ($Level -in 'WARN', 'BAD') { [void]$script:Findings.Add("[$Level] $T") }
 }
 
@@ -313,6 +339,10 @@ if (-not $BadServer) {
 }
 $servers = @($BadServer) + @($GoodServer | Where-Object { $_ })
 
+$outFile = Join-Path $OutFolder ("MailboxDelivery_{0}_{1}.txt" -f ($BadServer -replace '[\\/:*?"<>|]', '_'), (Get-Date -Format 'yyyyMMdd_HHmmss'))
+Out-Both ("Zustelldiagnose - {0} - {1}" -f ($servers -join ' im Vergleich mit '), (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')) 'White'
+Out-Both ("Erhoben von {0} auf {1}" -f $env:USERNAME, $env:COMPUTERNAME)
+
 #--------------------------------------------------------------------- Hilfsfunktionen
 function Invoke-OnServer {
     # ArgumentList ist Pflicht: GetNewClosure() wirkt NUR lokal - bei Invoke-Command kämen die
@@ -373,7 +403,7 @@ function Test-DeliveryPort {
 #--------------------------------------------------------------------- 1. Queues
 Section '1. Warteschlangen und letzter Fehler'
 foreach ($s in $servers) {
-    Write-Host "$s" -ForegroundColor White
+    Out-Both "$s" 'White'
     # Eine gescheiterte Abfrage ist kein "keine auffälligen Warteschlangen".
     try { $q = @(Get-Queue -Server $s -ErrorAction Stop | Where-Object { $_.MessageCount -gt 0 -or $_.Status -ne 'Ready' }) }
     catch { Line "Warteschlangen nicht prüfbar: $($_.Exception.Message)" 'WARN'; continue }
@@ -388,7 +418,7 @@ foreach ($s in $servers) {
 #--------------------------------------------------------------------- 2. Dienste
 Section '2. Transportdienste'
 foreach ($s in $servers) {
-    Write-Host "$s" -ForegroundColor White
+    Out-Both "$s" 'White'
     $svc = Invoke-OnServer $s { Get-Service MSExchangeTransport, MSExchangeDelivery, MSExchangeSubmission, MSExchangeIS -ErrorAction SilentlyContinue |
                                  # Als Text: Aus einer Remotesitzung kommt der Status sonst als Zahl zurück.
                                  Select-Object Name, @{n='Status';e={"$($_.Status)"}} }
@@ -400,7 +430,7 @@ foreach ($s in $servers) {
 Section '3. Zustellport 475 (Mailbox Transport Delivery)'
 foreach ($s in $servers) {
     $fqdn = (Get-ExchangeServer $s).Fqdn
-    Write-Host "$s ($fqdn)" -ForegroundColor White
+    Out-Both "$s ($fqdn)" 'White'
     $listen = Invoke-OnServer $s {
         $err = $null
         $tcp = @(Get-NetTCPConnection -LocalPort 475 -State Listen -ErrorAction SilentlyContinue -ErrorVariable err)
@@ -428,7 +458,7 @@ foreach ($s in $servers) {
 #--------------------------------------------------------------------- 4. Internes Transportzertifikat
 Section '4. Internes Transportzertifikat (wird für X-ANONYMOUSTLS benutzt)'
 foreach ($s in $servers) {
-    Write-Host "$s" -ForegroundColor White
+    Out-Both "$s" 'White'
     $srv = Get-ExchangeServer $s
     $thumb = $null
     try {
@@ -473,7 +503,7 @@ foreach ($s in $servers) {
 #--------------------------------------------------------------------- 5. Ressourcendruck
 Section '5. Ressourcendruck (Back Pressure) und Plattenplatz'
 foreach ($s in $servers) {
-    Write-Host "$s" -ForegroundColor White
+    Out-Both "$s" 'White'
     $bp = Invoke-OnServer $s {
         $evErr = $null
         try {
@@ -498,7 +528,7 @@ foreach ($s in $servers) {
 Section '6. Schannel/TLS und .NET-Strong-Crypto (Unterschiede sind hier besonders verdächtig)'
 $tlsData = @{}
 foreach ($s in $servers) {
-    Write-Host "$s" -ForegroundColor White
+    Out-Both "$s" 'White'
     $tls = Invoke-OnServer $s {
         $out = [ordered]@{}
         $base = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols'
@@ -525,7 +555,7 @@ foreach ($s in $servers) {
 #--------------------------------------------------------------------- 7. Netzwerkkarte
 Section '7. Netzwerkkarten-Offload (häufige Ursache abbrechender Verbindungen)'
 foreach ($s in $servers) {
-    Write-Host "$s" -ForegroundColor White
+    Out-Both "$s" 'White'
     $nic = Invoke-OnServer $s {
         Get-NetAdapter -Physical | Where-Object Status -eq 'Up' | ForEach-Object {
             $a = $_
@@ -547,7 +577,7 @@ foreach ($s in $servers) {
 #--------------------------------------------------------------------- 8. Ereignisse
 Section "8. Ereignisprotokoll der letzten $EventHours Stunden (Transport/Delivery/Schannel)"
 foreach ($s in $servers) {
-    Write-Host "$s" -ForegroundColor White
+    Out-Both "$s" 'White'
     $ev = Invoke-OnServer $s {
         param($h)
         # "Keine Treffer" meldet Get-WinEvent auch als Fehler (ObjectNotFound). Jeder andere Fehler
@@ -559,6 +589,8 @@ foreach ($s in $servers) {
         if ($echt) { "Ereignisse nicht vollständig prüfbar: $($echt[0].Exception.Message)" }
         $alle |
             Where-Object { $_.ProviderName -match 'MSExchangeTransport|MSExchangeDelivery|MSExchangeSubmission|Schannel|MSExchange Common' } |
+            # 14000 protokolliert die Überwachung (MSExchangeHM) bei jedem Lauf. Mit der Zustellung hat es nichts zu tun.
+            Where-Object { -not ($_.ProviderName -eq 'MSExchange Common' -and $_.Id -eq 14000) } |
             Select-Object -First 15 TimeCreated, ProviderName, Id, LevelDisplayName, @{n='Msg';e={ ($_.Message -split "`n")[0].Trim() }}
     } -ArgumentList @($EventHours)
     $hinweis = @($ev | Where-Object { $_ -is [string] })
@@ -573,6 +605,8 @@ foreach ($s in $servers) {
         if ($seen.ContainsKey($key)) { $seen[$key]++; continue }
         $seen[$key] = 1
         $lvl = if ($e.LevelDisplayName -match 'Fehler|Error') { 'BAD' } else { 'WARN' }
+        # Schannel nennt die Gegenstelle nicht: Es kann auch ein fremder Client gewesen sein.
+        if ($e.ProviderName -eq 'Schannel' -and $lvl -eq 'BAD') { $lvl = 'WARN' }
         # "Zertifikat laeuft bald ab" ist ein Hinweis, kein Stoerungsgrund
         if ($e.Id -eq 12017) { $lvl = 'INFO' }
         Line ("{0:HH:mm} {1} ({2}): {3}" -f $e.TimeCreated, $e.ProviderName, $e.Id, $e.Msg) $lvl
@@ -595,21 +629,28 @@ if ($GoodServer -and $tlsData.Count -eq 2) {
 }
 
 Section 'Zusammenfassung der Auffälligkeiten'
-if (-not $script:Findings.Count) { Write-Host '  nichts Auffälliges gefunden' -ForegroundColor Green }
-else { foreach ($f in $script:Findings) { Write-Host "  $f" -ForegroundColor $(if ($f -like '`[BAD`]*') { 'Red' } else { 'Yellow' }) } }
+if (-not $script:Findings.Count) { Out-Both '  nichts Auffälliges gefunden' 'Green' }
+else { foreach ($f in $script:Findings) { Out-Both "  $f" $(if ($f -like '`[BAD`]*') { 'Red' } else { 'Yellow' }) } }
 if ($script:Uebersprungen) {
-    Write-Host "  $($script:Uebersprungen) Prüfungen auf entfernten Servern übersprungen (-SkipRemote), das Ergebnis ist unvollständig." -ForegroundColor Yellow
+    Out-Both "  $($script:Uebersprungen) Prüfungen auf entfernten Servern übersprungen (-SkipRemote), das Ergebnis ist unvollständig." 'Yellow'
 }
 if ($script:TlsGescheitert) {
-    Write-Host ''
-    Write-Host "Nächster Schritt für $($script:TlsGescheitert -join ', '): Port 475 antwortet, aber der TLS-Handshake scheitert." -ForegroundColor Cyan
-    Write-Host '  Abschnitt 4 zeigt, ob das interne Transportzertifikat fehlt, abgelaufen ist oder der private Schlüssel klemmt.'
-    Write-Host '  Prüfen und beheben: Repair-ExchangeSmtpCertificate.ps1 aus ExchangeCertFix, mit -DiagnoseOnly ohne Änderung.'
+    Out-Both ''
+    Out-Both "Nächster Schritt für $($script:TlsGescheitert -join ', '): Port 475 antwortet, aber der TLS-Handshake scheitert." 'Cyan'
+    Out-Both '  Abschnitt 4 zeigt, ob das interne Transportzertifikat fehlt, abgelaufen ist oder der private Schlüssel klemmt.'
+    Out-Both '  Prüfen und beheben: Repair-ExchangeSmtpCertificate.ps1 aus ExchangeCertFix, mit -DiagnoseOnly ohne Änderung.'
 }
 if ($script:NichtErreichbar) {
-    Write-Host ''
-    Write-Host "Nächster Schritt für $($script:NichtErreichbar -join ', '): Port 475 ist nicht erreichbar." -ForegroundColor Cyan
-    Write-Host '  Läuft MSExchangeDelivery (Abschnitt 2), dann Virenschutz/EDR und die lokale Firewall auf dem Server prüfen -'
-    Write-Host '  Port 475 wird gern von Mail-Scannern abgefangen.'
+    Out-Both ''
+    Out-Both "Nächster Schritt für $($script:NichtErreichbar -join ', '): Port 475 ist nicht erreichbar." 'Cyan'
+    Out-Both '  Läuft MSExchangeDelivery (Abschnitt 2), dann Virenschutz/EDR und die lokale Firewall auf dem Server prüfen -'
+    Out-Both '  Port 475 wird gern von Mail-Scannern abgefangen.'
+}
+Save-Report
+Write-Host ''
+if ($script:BerichtFehler) { Write-Host "Der Bericht ließ sich nicht schreiben: $($script:BerichtFehler)" -ForegroundColor Yellow }
+else {
+    Write-Host "Bericht: $outFile" -ForegroundColor Green
+    if (-not $PSBoundParameters.Count) { Open-ToolResult $outFile }
 }
 Wait-ToolWindow

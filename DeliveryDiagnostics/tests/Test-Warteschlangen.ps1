@@ -24,6 +24,9 @@ $line = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.Fun
 $teil = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.ForEachStatementAst] -and $a.Condition.Extent.Text -eq '$servers' -and $a.Extent.Text -match 'Get-Queue' }, $true)
 if (-not $line -or -not $teil) { Write-Output '  FEHL Line oder Abschnitt Warteschlangen fehlt'; exit 1 }
 . ([scriptblock]::Create($line.Extent.Text))
+$script:Buffer = New-Object Text.StringBuilder
+$both = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq 'Out-Both' }, $true)
+. ([scriptblock]::Create($both.Extent.Text))
 
 function Get-Queue {
     [CmdletBinding()] param($Server)

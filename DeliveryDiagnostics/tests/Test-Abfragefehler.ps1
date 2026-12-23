@@ -23,7 +23,7 @@ function Check([string]$Name, $Ok) {
 
 function Hole-Baum([string]$Name) { [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $Quelle $Name), [ref]$null, [ref]$null) }
 $baum = Hole-Baum 'Test-MailboxDelivery.ps1'
-foreach ($fn in 'Line', 'Invoke-OnServer', 'Get-TextLevel') {
+foreach ($fn in 'Line', 'Invoke-OnServer', 'Get-TextLevel', 'Out-Both') {
     $d = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq $fn }, $true)
     . ([scriptblock]::Create($d.Extent.Text))
 }
@@ -40,6 +40,7 @@ function Hole-Abschnitt([string]$Von, [string]$Bis) {
 }
 
 $script:Lage = ''
+$script:Buffer = New-Object Text.StringBuilder
 $ereignis = [pscustomobject]@{ TimeCreated = Get-Date; ProviderName = 'Schannel'; Id = 36874; LevelDisplayName = 'Fehler'; Message = 'TLS-Fehler'; EventID = 15004 }
 function Get-WinEvent { [CmdletBinding()] param($FilterHashtable) switch ($script:Lage) {
     'leer' { Write-Error 'keine Treffer' -Category ObjectNotFound } 'kaputt' { Write-Error 'Zugriff verweigert' -Category PermissionDenied }
@@ -75,6 +76,14 @@ foreach ($l in 'kaputt', 'abbruch') {
 $aus = Lauf 'teil' $t
 Check 'Ereignisse: Teilergebnis mit Hinweis' ($aus -match 'nicht vollständig prüfbar' -and $aus -match 'TLS-Fehler')
 Check 'Ereignisse: Treffer ohne Hinweis' (($aus = Lauf '' $t) -match 'TLS-Fehler' -and $aus -notmatch 'prüfbar')
+Check 'Ereignisse: Schannel ist eine Warnung, kein Befund' ("$($script:Findings)" -match 'WARN.*Schannel' -and "$($script:Findings)" -notmatch 'BAD')
+$tls = $ereignis
+$ereignis = [pscustomobject]@{ TimeCreated = Get-Date; ProviderName = 'MSExchangeTransport'; Id = 9999; LevelDisplayName = 'Fehler'; Message = 'Transportfehler' }
+$null = Lauf '' $t
+Check 'Ereignisse: Transportfehler bleibt ein Befund' ("$($script:Findings)" -match 'BAD.*Transportfehler')
+$ereignis = [pscustomobject]@{ TimeCreated = Get-Date; ProviderName = 'MSExchange Common'; Id = 14000; LevelDisplayName = 'Fehler'; Message = 'Überwachung' }
+Check 'Ereignisse: Überwachungsprotokoll 14000 zählt nicht' ((Lauf '' $t) -match 'keine passenden Ereignisse' -and $script:Findings.Count -eq 0)
+$ereignis = $tls
 
 $t = Hole-Schleife 'Get-EventLog'
 Check 'Back Pressure: kein Treffer ist OK' ((Lauf 'leer' $t) -match 'keine Back-Pressure-Ereignisse')

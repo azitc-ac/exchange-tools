@@ -67,7 +67,12 @@ dabei jeden Beleg.
 | `-BadServer` | der Server, auf dem die Zustellung scheitert. Ohne Angabe: Auswahl aus einer Liste. Vorgeschlagen wird der Server, auf dem die Datenbank mit den meisten wartenden Nachrichten aktiv ist |
 | `-GoodServer` | ein funktionierender Server zum Vergleich – die Unterschiede sind der Befund |
 | `-EventHours` | wie weit die Ereignisprotokolle zurück ausgewertet werden (Standard 6) |
+| `-OutFolder` | Ordner für den Bericht (Standard `%TEMP%\MailboxDelivery`) |
 | `-SkipRemote` | nur lokal Prüfbares, wenn kein WinRM zum Zielserver besteht |
+
+Alles steht zusätzlich in `MailboxDelivery_<BadServer>_<Datum_Zeit>.txt` in diesem Ordner, der Pfad
+am Ende der Ausgabe. Lässt sich die Datei nicht schreiben, läuft die Prüfung trotzdem durch und
+meldet es.
 
 Jeder Punkt wird als OK, WARN oder BAD ausgegeben; am Ende stehen die Auffälligkeiten
 gesammelt, dazu der nächste Schritt, wenn Port 475 nicht erreichbar ist oder der TLS-Handshake

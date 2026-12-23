@@ -31,10 +31,13 @@ function Hole-Funktion($Baum, [string]$Name) {
 function Lese-Baum([string]$Name) { [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $Quelle $Name), [ref]$null, [ref]$null) }
 function Get-Fehler([scriptblock]$Block) { try { $null = & $Block; '' } catch { $_.Exception.Message } }
 $tmd = Lese-Baum 'Test-MailboxDelivery.ps1'
-foreach ($fn in 'Get-ToolText', 'Read-ToolValue', 'Read-ToolChoice', 'Read-ToolYesNo', 'Line', 'Invoke-OnServer', 'Get-TextLevel', 'Test-DeliveryPort', 'Get-SuspectServer', 'Read-DeliveryServer') {
+foreach ($fn in 'Get-ToolText', 'Read-ToolValue', 'Read-ToolChoice', 'Read-ToolYesNo', 'Out-Both', 'Line', 'Invoke-OnServer', 'Get-TextLevel', 'Test-DeliveryPort', 'Get-SuspectServer', 'Read-DeliveryServer') {
     . ([scriptblock]::Create((Hole-Funktion $tmd $fn)))
 }
 $script:ToolLanguage = 'de'
+$script:Buffer = New-Object Text.StringBuilder
+function Save-Report { }
+function Open-ToolResult { }
 $script:da = $true
 function Test-ToolInteractive { $script:da }
 function Wait-ToolWindow { $script:gewartet++ }
