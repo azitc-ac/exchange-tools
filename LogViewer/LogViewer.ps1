@@ -16,7 +16,8 @@
 .PARAMETER Path
     Pfad zur Datei (optional - ohne Angabe startet der Betrachter leer).
 .PARAMETER Mode
-    Startmodus: CSV, CMTrace, DateTime, W3C, Text oder Auto (Standard).
+    Modus für die mit -Path geöffnete Datei: CSV, CMTrace, DateTime, W3C, Text oder Auto (Standard).
+    Bei jeder weiteren Datei wird das Format neu erkannt.
 .PARAMETER Language
     Oberflächensprache: de, en oder auto (Standard). "auto" folgt der Anzeigesprache von Windows
     und fällt auf Englisch zurück, wenn diese nicht Deutsch ist.
@@ -1090,8 +1091,11 @@ function Set-ModeButtons([string]$active) {
 function Switch-To([string]$m) {
     $s.Mode=$m; $s.ManualMode=$true; Set-ModeButtons $m; if ($s.FilePath) { Invoke-FullLoad }
 }
-function Open-File([string]$fp) {
+function Open-File([string]$fp, [string]$StartMode) {
     if (-not (Test-Path -LiteralPath $fp)) { return }
+    # Ein von Hand gewählter Modus gehört zur Datei: Dieselbe Datei behält ihn, eine andere wird neu erkannt.
+    if ($StartMode) { $s.Mode=$StartMode; $s.ManualMode=$true; Set-ModeButtons $StartMode }
+    elseif ($fp -ne $s.FilePath) { $s.ManualMode=$false }
     $s.FilePath=$fp; $form.Text="$($script:T.WindowTitle)  –  $([System.IO.Path]::GetFileName($fp))  -  $script:BlogUrl"
     if (-not $s.ManualMode) { $s.Mode=Get-AutoMode $fp; Set-ModeButtons $s.Mode }
     $s.LastWriteTime=[datetime]::MinValue; $s.LastLength=-1L
@@ -1215,8 +1219,6 @@ function Open-SmtpLog {
     $d = New-SmtpLogDialog -Ordner $ordner
     try { [void]$d.ShowDialog($form); $datei = $d.Tag } finally { $d.Dispose() }
     if ($datei) {
-        # Das Format steht im Dateikopf; ein vorher von Hand gewählter Modus passt hier nicht.
-        $s.ManualMode = $false
         Open-File $datei
     }
 }
@@ -1607,8 +1609,7 @@ $form.Add_Shown({
         try { [void][Native.WinIcon]::SendMessage($form.Handle, 0x80, [IntPtr]0, $script:SmallIconHandle) } catch { }
     }
     if ($resolved) {
-        if ($Mode -ne 'Auto') { $s.Mode=$Mode; $s.ManualMode=$true; Set-ModeButtons $Mode }
-        Open-File $resolved
+        Open-File $resolved $(if ($Mode -ne 'Auto') { $Mode })
     } elseif ($Path) {
         [void][System.Windows.Forms.MessageBox]::Show($form, ($script:T.PathNotFound -f $Path), $script:T.WindowTitle, 'OK', 'Warning')
     }

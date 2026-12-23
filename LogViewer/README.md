@@ -22,7 +22,7 @@ powershell.exe -ExecutionPolicy Bypass -File .\LogViewer.ps1 -Path "D:\Logs\app.
 | Parameter | |
 |---|---|
 | `-Path` | Datei, die geöffnet werden soll. Gibt es sie nicht, erscheint ein Hinweis |
-| `-Mode` | `CSV`, `CMTrace`, `DateTime`, `W3C`, `Text` oder `Auto` (Standard: erkennt das Format) |
+| `-Mode` | `CSV`, `CMTrace`, `DateTime`, `W3C`, `Text` oder `Auto` (Standard: erkennt das Format). Gilt für die mit `-Path` geöffnete Datei |
 | `-Language` | `de`, `en` oder `auto` (Standard: folgt der Anzeigesprache von Windows, sonst Englisch) |
 | `-Register` / `-Unregister` | Trägt die Dateitypen ein bzw. entfernt sie, ohne das Fenster zu öffnen |
 
@@ -31,6 +31,8 @@ powershell.exe -ExecutionPolicy Bypass -File .\LogViewer.ps1 -Path "D:\Logs\app.
 - **Fünf Formate.** CMTrace mit farbiger Kennzeichnung von Warnungen und Fehlern, CSV nach
   RFC 4180 (auch Felder mit Zeilenumbrüchen), W3C mit den Spalten aus der `#Fields`-Zeile,
   Zeitstempel/Text und reiner Text.
+- **Format je Datei.** Bei jeder Datei wird das Format neu erkannt. Ein Klick auf einen Modus in der
+  Werkzeugleiste gilt nur für die gerade geöffnete Datei und bleibt, wenn sie neu geladen wird.
 - **Live.** Wächst die Datei, werden nur die neuen Zeilen nachgeladen – ab dem zuletzt gelesenen
   Byte, nicht die ganze Datei erneut. Auto-Scroll hält das Ende im Blick. Wird die Datei
   abgeschnitten oder rotiert, lädt der Betrachter sie neu. Das gilt auch für eine Datei, die
