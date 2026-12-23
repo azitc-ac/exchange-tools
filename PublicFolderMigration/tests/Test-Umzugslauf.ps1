@@ -99,7 +99,7 @@ function global:Get-PublicFolder {
     $alle = @($global:Pf.Ordner); if ("$ResultSize" -ne 'Unlimited') { $alle = @($alle | Select-Object -First 1) }
     foreach ($p in $alle) {
         if ($Identity -and $p -ne $Identity -and $p -notlike "$Identity\*") { continue }
-        $i = $p.LastIndexOf('\'); [pscustomobject]@{ Name = $p.Substring($i + 1); ParentPath = $(if ($i) { $p.Substring(0, $i) } else { '\' }); FolderClass = 'IPF.Note' }
+        $i = $p.LastIndexOf('\'); [pscustomobject]@{ Name = $p.Substring($i + 1); ParentPath = $(if ($i) { $p.Substring(0, $i) } else { '\' }); FolderClass = 'IPF.Note'; MailEnabled = ($global:Pf.Mail -contains $p) }
     }
 }
 function global:Add-MailboxFolderPermission {
@@ -123,7 +123,7 @@ function Eintrag($Name, $Rechte) {
 function Reset-Welt {
     Get-ChildItem $ziel -Filter *.csv | Remove-Item
     $global:PfOrdner = @()
-    $global:Pf = @{ Postfach = $true; NeuErscheint = $true; Guid = [guid]'11111111-2222-3333-4444-555555555555'; Adresse = 'pf@example.test'; Pausen = 0; Schreibend = @(); Voll = @(); Ziel = @{}
+    $global:Pf = @{ Postfach = $true; NeuErscheint = $true; Guid = [guid]'11111111-2222-3333-4444-555555555555'; Adresse = 'pf@example.test'; Pausen = 0; Schreibend = @(); Voll = @(); Ziel = @{}; Mail = @()
         Ordner = @('\V', '\V\A', '\V\A\B')
         Rechte = @{
             '\V'     = @((Eintrag 'Default' 'None'), (Eintrag 'eva' 'Owner'), (Eintrag 'leo' 'Reviewer'), (Eintrag 'uwe' 'Editor'))
@@ -185,6 +185,8 @@ try {
     Check 'Stapel: zu Großes zählt nicht als erfolgreich' ($aus -match 'Successful\s+: 1' -and $aus -match 'Incomplete\s+: 1' -and $global:PfEnde -eq 1)
     $global:EwsInhalt = @{}; $aus = Stapel
     Check 'Stapel: alles in Ordnung' ($aus -match 'Successful\s+: 2' -and $global:PfEnde -eq 0)
+    $global:Pf.Ordner = '\V', '\V\A', '\V\A\B', '\V\A\C'; $global:Pf.Rechte = @{}; $global:Pf.Mail = @('\V', '\V\A\B'); $aus = Stapel
+    Check 'Stapel: nur mailaktivierte Ordner sind markiert' ($aus -match 'V\\A\\B +\[✓\]' -and $aus -match 'V\\A\\C +\[ \]')
 } finally { Set-Location $ort; Remove-Item $ziel -Recurse -Force }
 
 Write-Output ("  {0} bestanden, {1} fehlgeschlagen" -f $script:pass, $script:fail)

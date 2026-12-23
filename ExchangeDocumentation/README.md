@@ -48,6 +48,18 @@ Mehrwertige Felder stehen in einer Zelle, getrennt durch `§`. Das Zeichen wird 
 seinem Zeichencode gebaut, damit die Datei selbst reines ASCII bleibt und eine falsche Kodierung
 beim Kopieren nichts kaputt macht.
 
+## Wenn eine Abfrage scheitert
+
+Das on-prem-Skript läuft weiter, zeigt die Lücke aber an:
+
+- `Hybrid_Summary.txt` nennt `NOT DETERMINED` mit dem Grund statt `NO` oder `DISABLED`.
+- Eine sonst leere CSV enthält die Zeile `NOT DETERMINED: <Abfrage>: <Grund>`. Kam ein Teil der Daten an,
+  bleibt er erhalten, und die Konsole nennt die Datei `INCOMPLETE`.
+- `NotDetermined.csv` listet alle gescheiterten Abfragen mit Anzahl und erstem Ziel.
+
+Bei den MX-Einträgen steht in beiden Skripten `(no MX record)` nur, wenn der DNS-Server das so beantwortet,
+sonst `(not determined: <Grund>)`.
+
 ## Versionsstand
 
 Beide Skripte nennen beim Start ihren internen Stand (on-prem v3.2, online v3.1). Die

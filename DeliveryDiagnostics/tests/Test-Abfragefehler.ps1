@@ -1,0 +1,111 @@
+﻿<#
+.SYNOPSIS
+    Prüft, dass die Zustelldiagnose gescheiterte Abfragen von "nichts gefunden" unterscheidet.
+
+.DESCRIPTION
+    Die Abschnitte Port 475, Zertifikat, Back Pressure und Ereignisse werden aus den Skripten geholt und
+    gegen nachgebildete Cmdlets ausgeführt. "Kein Treffer" melden sie wie Windows als Fehler der
+    Kategorie ObjectNotFound, eine gescheiterte Abfrage mit einer anderen Kategorie.
+
+.PARAMETER Quelle
+    Anderer Ordner mit den Skripten, für die Gegenprobe mit zurückgebautem Schutz.
+#>
+[CmdletBinding()]
+param([string]$Quelle)
+$ErrorActionPreference = 'Stop'
+$hier = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path $MyInvocation.MyCommand.Path -Parent }
+if (-not $Quelle) { $Quelle = Split-Path $hier -Parent }
+
+$script:pass = 0; $script:fail = 0
+function Check([string]$Name, $Ok) {
+    if ($Ok) { $script:pass++; Write-Output "  OK   $Name" } else { $script:fail++; Write-Output "  FEHL $Name" }
+}
+
+function Hole-Baum([string]$Name) { [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $Quelle $Name), [ref]$null, [ref]$null) }
+$baum = Hole-Baum 'Test-MailboxDelivery.ps1'
+foreach ($fn in 'Line', 'Invoke-OnServer') {
+    $d = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq $fn }, $true)
+    . ([scriptblock]::Create($d.Extent.Text))
+}
+function Hole-Schleife([string]$Muster) {
+    $t = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.ForEachStatementAst] -and $a.Condition.Extent.Text -eq '$servers' -and $a.Extent.Text -match $Muster }, $true)
+    if (-not $t) { throw "Abschnitt fehlt: $Muster" }
+    $t.Extent.Text
+}
+$sichern = [IO.File]::ReadAllText((Join-Path $Quelle 'Save-DeliveryEvidence.ps1')).Replace("`r`n", "`n")
+function Hole-Abschnitt([string]$Von, [string]$Bis) {
+    $i = $sichern.IndexOf($Von); if ($i -lt 0) { throw "Abschnitt fehlt: $Von" }
+    $j = $sichern.IndexOf($Bis, $i + 5); if ($j -lt 0) { $j = $sichern.Length }
+    $sichern.Substring($i, $j - $i)
+}
+
+$script:Lage = ''
+$ereignis = [pscustomobject]@{ TimeCreated = Get-Date; ProviderName = 'Schannel'; Id = 36874; LevelDisplayName = 'Fehler'; Message = 'TLS-Fehler'; EventID = 15004 }
+function Get-WinEvent { [CmdletBinding()] param($FilterHashtable) switch ($script:Lage) {
+    'leer' { Write-Error 'keine Treffer' -Category ObjectNotFound } 'kaputt' { Write-Error 'Zugriff verweigert' -Category PermissionDenied }
+    'abbruch' { throw 'Protokoll fehlt' } 'teil' { $ereignis; Write-Error 'Zugriff verweigert' -Category PermissionDenied } default { $ereignis } } }
+function Get-EventLog { [CmdletBinding()] param($LogName, $Source, $Newest) switch ($script:Lage) {
+    'leer' { Write-Error 'keine Treffer' -Category ObjectNotFound } 'kaputt' { Write-Error 'Zugriff verweigert' -Category PermissionDenied } default { $ereignis } } }
+function Get-NetTCPConnection { [CmdletBinding()] param($LocalPort, $State) switch ($script:Lage) {
+    'leer' { Write-Error 'keine Treffer' -Category ObjectNotFound } 'kaputt' { Write-Error 'Zugriff verweigert' -Category PermissionDenied }
+    default { [pscustomobject]@{ LocalAddress = '::'; LocalPort = 475; State = 'Listen'; OwningProcess = 4 } } } }
+function Get-ExchangeCertificate { [CmdletBinding()] param($Server, $Thumbprint) switch ($script:Lage) {
+    'kaputt' { Write-Error 'RPC-Fehler' }
+    'leer'   { if ($Thumbprint) { Write-Error 'unbekannt' } else { [pscustomobject]@{ Thumbprint = 'FREMD' } } }
+    default  { [pscustomobject]@{ Thumbprint = 'AA'; Status = 'Valid'; Services = 'SMTP'; HasPrivateKey = $true } } } }
+function Get-CimInstance { param($ClassName, $Filter) }
+function Get-Process { [CmdletBinding()] param($Name, $Id) }
+function Get-ExchangeServer { [pscustomobject]@{ Fqdn = 'ex01.example.test' } }
+function Test-DeliveryPort { [pscustomobject]@{ Reachable = $false; Error = 'Attrappe' } }
+
+function Lauf([string]$Lage, [string]$Text, [string]$Vor = '') {
+    $script:Lage = $Lage
+    $script:Findings = New-Object System.Collections.Generic.List[string]
+    $servers = @($env:COMPUTERNAME); $EventHours = 1; $SkipRemote = $false; $local = $true; $Server = 'EX01'
+    $ErrorActionPreference = 'Continue'
+    (& ([scriptblock]::Create($Vor + $Text)) 6>&1 2>$null | Out-String -Width 300)
+}
+
+$t = Hole-Schleife 'Get-WinEvent'
+Check 'Ereignisse: kein Treffer ist OK' ((Lauf 'leer' $t) -match 'keine passenden Ereignisse' -and $script:Findings.Count -eq 0)
+foreach ($l in 'kaputt', 'abbruch') {
+    $aus = Lauf $l $t
+    Check "Ereignisse: Abfrage scheitert ($l), nicht als OK gemeldet" ($aus -match 'prüfbar: (Zugriff verweigert|Protokoll fehlt)' -and $aus -notmatch 'keine passenden' -and $script:Findings.Count -eq 1)
+}
+$aus = Lauf 'teil' $t
+Check 'Ereignisse: Teilergebnis mit Hinweis' ($aus -match 'nicht vollständig prüfbar' -and $aus -match 'TLS-Fehler')
+Check 'Ereignisse: Treffer ohne Hinweis' (($aus = Lauf '' $t) -match 'TLS-Fehler' -and $aus -notmatch 'prüfbar')
+
+$t = Hole-Schleife 'Get-EventLog'
+Check 'Back Pressure: kein Treffer ist OK' ((Lauf 'leer' $t) -match 'keine Back-Pressure-Ereignisse')
+$aus = Lauf 'kaputt' $t
+Check 'Back Pressure: Abfrage scheitert, nicht als OK gemeldet' ($aus -match 'nicht prüfbar: Zugriff verweigert' -and $aus -notmatch 'keine Back-Pressure')
+Check 'Back Pressure: Treffer' ((Lauf '' $t) -match 'Back-Pressure-Ereignis 15004')
+
+$t = Hole-Schleife 'Get-NetTCPConnection'
+Check 'Port 475: niemand lauscht' ((Lauf 'leer' $t) -match 'NIEMAND lauscht')
+$aus = Lauf 'kaputt' $t
+Check 'Port 475: Abfrage scheitert, kein "NIEMAND lauscht"' ($aus -match 'Port 475 nicht prüfbar: Zugriff' -and $aus -notmatch 'NIEMAND')
+Check 'Port 475: lauscht' ((Lauf '' $t) -match 'lauscht auf ::')
+
+$zert = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.IfStatementAst] -and $a.Extent.Text -match '^if \(\$thumb\)' }, $true)
+$t = 'foreach ($s in $servers) { $thumb = "AA"; ' + $zert.Extent.Text + "`n}"
+Check 'Zertifikat: fehlt im Speicher' ((Lauf 'leer' $t) -match 'liegt NICHT im Speicher')
+$aus = Lauf 'kaputt' $t
+Check 'Zertifikat: Abfrage scheitert, nicht "liegt NICHT im Speicher"' ($aus -match 'nicht prüfbar: RPC-Fehler' -and $aus -notmatch 'liegt NICHT')
+Check 'Zertifikat: vorhanden' ((Lauf '' $t) -match 'im Speicher: Status=Valid')
+
+$vor = 'function Out-Both($T, $F) { Write-Host $T }; function Section($T) { }; function Dump($O) { $O | Out-String | Write-Host }; function Remote([scriptblock]$S, [object[]]$A = @()) { & $S @A }' + "`n"
+$t = Hole-Abschnitt '$ev = Remote' "`n#------"
+Check 'Beweissicherung, Ereignisse: kein Treffer' ((Lauf 'leer' $t $vor) -match 'keine passenden Ereignisse')
+$aus = Lauf 'kaputt' $t $vor
+Check 'Beweissicherung, Ereignisse: Abfrage scheitert' ($aus -match 'pruefbar: Zugriff verweigert' -and $aus -notmatch 'keine passenden')
+$t = Hole-Abschnitt '$tcp = Remote' "`n`$ports"
+$aus = Lauf 'kaputt' $t $vor
+Check 'Beweissicherung, TCP: Abfrage scheitert, keine Null-Zählung' ($aus -match 'nicht pruefbar: Zugriff' -and $aus -notmatch 'gesamt: 0')
+$t = Hole-Abschnitt '$conn = Remote' "`n#------"
+Check 'Beweissicherung, Port 475: Abfrage scheitert' ((Lauf 'kaputt' $t $vor) -match 'nicht pruefbar: Zugriff')
+Check 'Beweissicherung, Port 475: Treffer' ((Lauf '' $t $vor) -match 'Listen')
+
+Write-Output ("  {0} bestanden, {1} fehlgeschlagen" -f $script:pass, $script:fail)
+if ($script:fail) { exit 1 }

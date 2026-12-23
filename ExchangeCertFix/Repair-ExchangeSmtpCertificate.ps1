@@ -147,6 +147,20 @@ function Add-ChangeLogEntry {
     [void]$script:ChangeLog.Add($Entry)
 }
 
+function Add-Unchecked {
+    # A failed query is neither OK nor an issue: name it now and again in the summary.
+    param([string]$What, [string]$Reason)
+    Write-Warn "$What - could not be checked: $Reason"
+    [void]$script:Unchecked.Add("$What ($Reason)")
+}
+
+function Find-ExchangeCertificate {
+    # The certificate with this thumbprint, $null if there is none. Throws if the query fails:
+    # with -Thumbprint, Exchange reports both cases as an error.
+    param([Parameter(Mandatory = $true)][string]$Thumbprint)
+    Get-ExchangeCertificate -ErrorAction Stop | Where-Object { $_.Thumbprint -eq $Thumbprint } | Select-Object -First 1
+}
+
 function Test-ExchangeShell {
     if (-not (Get-Command Get-ExchangeCertificate -ErrorAction SilentlyContinue)) {
         Write-Problem 'Exchange cmdlets are not available in this session.'
@@ -425,10 +439,11 @@ function Get-SelfSignedCandidate {
     <#
         A valid self-signed Exchange server certificate (CN=<server>, private key,
         more than 30 days left). Prefers the one bound to the Exchange Back End site.
+        Throws if the certificates cannot be read; $null means there is none.
     #>
     param([string[]]$PreferThumbprint = @())
     $limit = (Get-Date).AddDays(30)
-    $all = @(Get-ExchangeCertificate -ErrorAction SilentlyContinue | Where-Object {
+    $all = @(Get-ExchangeCertificate -ErrorAction Stop | Where-Object {
         $_.IsSelfSigned -and $_.Subject -eq "CN=$env:COMPUTERNAME" -and $_.HasPrivateKey -and $_.NotAfter -gt $limit
     })
     if ($all.Count -eq 0) { return $null }
@@ -458,26 +473,28 @@ function Get-SmtpCertificateSnapshot {
     $snapshot = [PSCustomObject]@{
         Timestamp          = Get-Date
         SmtpCertificates   = @()
+        SmtpError          = $null
         ReceiveConnectors  = @()
+        ConnectorError     = $null
         InternalTransport  = Get-InternalTransportCertificate
         Backend            = @(Get-BackendBinding)
     }
 
-    $snapshot.SmtpCertificates = @(
-        Get-ExchangeCertificate -ErrorAction SilentlyContinue |
+    try { $snapshot.SmtpCertificates = @(
+        Get-ExchangeCertificate -ErrorAction Stop |
             Where-Object { $_.Services -match 'SMTP' } |
             Select-Object Thumbprint,
                           Subject,
                           NotAfter,
                           IsSelfSigned,
                           @{ Name = 'Services'; Expression = { $_.Services.ToString() } }
-    )
+    ) } catch { $snapshot.SmtpError = $_.Exception.Message }
 
-    $snapshot.ReceiveConnectors = @(
-        Get-ReceiveConnector -ErrorAction SilentlyContinue |
+    try { $snapshot.ReceiveConnectors = @(
+        Get-ReceiveConnector -ErrorAction Stop |
             Select-Object @{ Name = 'Identity';           Expression = { $_.Identity.ToString() } },
                           @{ Name = 'TlsCertificateName'; Expression = { if ($_.TlsCertificateName) { $_.TlsCertificateName.ToString() } else { '<not set>' } } }
-    )
+    ) } catch { $snapshot.ConnectorError = $_.Exception.Message }
 
     return $snapshot
 }
@@ -490,7 +507,10 @@ function Show-SmtpCertificateSnapshot {
 
     Write-Section "$Label - default SMTP certificate state"
 
-    if ($Snapshot.SmtpCertificates.Count -eq 0) {
+    if ($Snapshot.SmtpError) {
+        Write-Warn "Certificates with SMTP service flag: not readable: $($Snapshot.SmtpError)"
+    }
+    elseif ($Snapshot.SmtpCertificates.Count -eq 0) {
         Write-Warn 'No certificate currently carries the SMTP service flag.'
     }
     else {
@@ -524,6 +544,7 @@ function Show-SmtpCertificateSnapshot {
     Write-Host ''
 
     Write-Host 'Receive Connector TLS certificate bindings:' -ForegroundColor White
+    if ($Snapshot.ConnectorError) { Write-Host "  <not readable: $($Snapshot.ConnectorError)>" -ForegroundColor Yellow }
     $Snapshot.ReceiveConnectors |
         Format-Table Identity, TlsCertificateName -AutoSize |
         Out-String -Width 200 |
@@ -615,7 +636,11 @@ Show-SmtpCertificateSnapshot -Snapshot $before -Label 'BEFORE'
 #region ---------------------------------------------------------- Target selection
 
 if ($Thumbprint) {
-    $target = Get-ExchangeCertificate -Thumbprint $Thumbprint -ErrorAction SilentlyContinue
+    try { $target = Find-ExchangeCertificate -Thumbprint $Thumbprint }
+    catch {
+        Write-Problem "The Exchange certificates cannot be read: $($_.Exception.Message)"
+        exit 1
+    }
     if (-not $target) {
         Write-Problem "Certificate with thumbprint '$Thumbprint' not found."
         exit 1
@@ -642,6 +667,7 @@ Write-Host "  SAN        : $(($target.CertificateDomains | ForEach-Object { $_.A
 Write-Section 'Diagnostics'
 
 $issues = New-Object System.Collections.ArrayList
+$script:Unchecked = New-Object System.Collections.ArrayList
 
 # --- Check 1: certificate validity -------------------------------------------
 if ($target.NotAfter -lt (Get-Date)) {
@@ -718,12 +744,17 @@ else {
 }
 
 # --- Check 6: competing certificates with SMTP flag --------------------------
-$competing = @(
-    Get-ExchangeCertificate |
-        Where-Object { $_.Services -match 'SMTP' -and $_.Thumbprint -ne $target.Thumbprint }
-)
+$competing = @()
+$queryError = $null
+try {
+    $competing = @(
+        Get-ExchangeCertificate -ErrorAction Stop |
+            Where-Object { $_.Services -match 'SMTP' -and $_.Thumbprint -ne $target.Thumbprint }
+    )
+} catch { $queryError = $_.Exception.Message }
 
-if ($competing.Count -gt 0) {
+if ($queryError) { Add-Unchecked 'Competing certificates with SMTP flag' $queryError }
+elseif ($competing.Count -gt 0) {
     Write-Warn "$($competing.Count) other certificate(s) also carry the SMTP flag:"
     foreach ($c in $competing) {
         $expiredTag = if ($c.NotAfter -lt (Get-Date)) { ' [EXPIRED]' } else { '' }
@@ -744,7 +775,9 @@ else {
 
 # --- Check 7: Receive Connector TlsCertificateName ---------------------------
 $expectedTlsName = Get-TlsCertificateName -Certificate $target
-$connectors = @(Get-ReceiveConnector -ErrorAction SilentlyContinue)
+$connectors = @()
+$queryError = $null
+try { $connectors = @(Get-ReceiveConnector -ErrorAction Stop) } catch { $queryError = $_.Exception.Message }
 $mismatchedConnectors = New-Object System.Collections.ArrayList
 
 foreach ($rc in $connectors) {
@@ -759,7 +792,8 @@ foreach ($rc in $connectors) {
     }
 }
 
-if ($mismatchedConnectors.Count -gt 0) {
+if ($queryError) { Add-Unchecked 'Receive Connector TlsCertificateName' $queryError }
+elseif ($mismatchedConnectors.Count -gt 0) {
     Write-Problem "$($mismatchedConnectors.Count) Receive Connector(s) have a hard-coded TlsCertificateName that does NOT match the target certificate."
     Write-Info 'Enable-ExchangeCertificate has no effect on these connectors.'
     foreach ($m in $mismatchedConnectors) {
@@ -775,7 +809,9 @@ else {
 # --- Check 8: internal transport (default SMTP) certificate ------------------
 $internalTransport = $before.InternalTransport
 $backendThumbs     = @($before.Backend | ForEach-Object { $_.Thumbprint })
-$selfSignedCand    = Get-SelfSignedCandidate -PreferThumbprint $backendThumbs
+$selfSignedCand    = $null
+try { $selfSignedCand = Get-SelfSignedCandidate -PreferThumbprint $backendThumbs }
+catch { Add-Unchecked 'Valid self-signed Exchange certificate' $_.Exception.Message }
 $defaultAdvice     = Get-DefaultSmtpRecommendation -Current $internalTransport -Target $target -SelfSignedAvailable ([bool]$selfSignedCand)
 if ($defaultAdvice.Broken) {
     Write-Problem "Internal transport certificate is broken. $($defaultAdvice.Reason)"
@@ -807,12 +843,19 @@ else {
 
 # --- Summary ------------------------------------------------------------------
 Write-Section 'Diagnostic summary'
-if ($issues.Count -eq 0) {
+if ($issues.Count -eq 0 -and $script:Unchecked.Count -gt 0) {
+    Write-Warn 'No issues detected, but the diagnosis is incomplete.'
+}
+elseif ($issues.Count -eq 0) {
     Write-Ok 'No issues detected. The certificate should be usable for SMTP.'
 }
 else {
     Write-Host "Issues found: $($issues.Count)" -ForegroundColor Red
     foreach ($i in $issues) { Write-Host "  - $i" -ForegroundColor Red }
+}
+if ($script:Unchecked.Count -gt 0) {
+    Write-Host "Not checked: $($script:Unchecked.Count)" -ForegroundColor Yellow
+    foreach ($u in $script:Unchecked) { Write-Host "  - $u" -ForegroundColor Yellow }
 }
 
 if ($DiagnoseOnly) {
@@ -821,7 +864,8 @@ if ($DiagnoseOnly) {
 }
 
 if ($issues.Count -eq 0 -and -not $RestoreSelfSignedDefault) {
-    Write-Info 'Nothing to remediate.'
+    if ($script:Unchecked.Count -gt 0) { Write-Warn 'Nothing was changed. Resolve the failed queries above and run again.' }
+    else { Write-Info 'Nothing to remediate.' }
     $after = Get-SmtpCertificateSnapshot
     Show-SmtpCertificateSnapshot -Snapshot $after -Label 'AFTER (unchanged)'
     return
@@ -957,9 +1001,11 @@ if ($issues -contains 'CngProvider') {
         }
 
         # Refresh the certificate object after a possible thumbprint change
-        $activeCert = Get-ExchangeCertificate -Thumbprint $activeThumbprint -ErrorAction SilentlyContinue
+        $activeCert = $null
+        $queryError = 'not found'
+        try { $activeCert = Find-ExchangeCertificate -Thumbprint $activeThumbprint } catch { $queryError = $_.Exception.Message }
         if (-not $activeCert) {
-            Write-Problem 'Could not reload the certificate after conversion. Aborting.'
+            Write-Problem "Could not reload the certificate after conversion ($queryError). Aborting."
             return
         }
     }
@@ -998,15 +1044,19 @@ if ($currentKeyFile) {
 }
 
 # --- Remediation 3: remove SMTP flag from stale certificates -----------------
-$staleCerts = @(
-    Get-ExchangeCertificate |
-        Where-Object {
-            $_.Services -match 'SMTP' -and
-            $_.Thumbprint -ne $activeThumbprint -and
-            $_.NotAfter -lt (Get-Date) -and
-            -not $_.IsSelfSigned
-        }
-)
+$staleCerts = @()
+try {
+    $staleCerts = @(
+        Get-ExchangeCertificate -ErrorAction Stop |
+            Where-Object {
+                $_.Services -match 'SMTP' -and
+                $_.Thumbprint -ne $activeThumbprint -and
+                $_.NotAfter -lt (Get-Date) -and
+                -not $_.IsSelfSigned
+            }
+    )
+}
+catch { Add-Unchecked 'Remediation: SMTP flag on expired certificates' $_.Exception.Message }
 
 foreach ($stale in $staleCerts) {
 
@@ -1029,7 +1079,18 @@ foreach ($stale in $staleCerts) {
 }
 
 # --- Remediation 4: SMTP on the target + internal transport (default) certificate
-$activeCert  = Get-ExchangeCertificate -Thumbprint $activeThumbprint -ErrorAction SilentlyContinue
+# Without the list of certificates the script would offer a new self-signed one although one exists.
+$activeCert = $null
+$selfSigned = $null
+try {
+    $activeCert = Find-ExchangeCertificate -Thumbprint $activeThumbprint
+    if ($activeCert) { $selfSigned = Get-SelfSignedCandidate -PreferThumbprint @($before.Backend | ForEach-Object { $_.Thumbprint }) }
+    else { Write-Problem "Certificate $activeThumbprint is no longer there. SMTP and the default certificate were NOT changed." }
+}
+catch {
+    $activeCert = $null
+    Add-Unchecked 'Remediation: SMTP on the target and default certificate, NOT changed' $_.Exception.Message
+}
 $needEnable  = [bool]($activeCert -and $activeCert.Services -notmatch 'SMTP')
 $needDefault = [bool]($activeCert -and (($issues -contains 'InternalTransportCertBroken') -or $RestoreSelfSignedDefault))
 
@@ -1058,7 +1119,6 @@ if ($needEnable -or $needDefault) {
     }
 
     # Default SMTP certificate: keep / target / restore self-signed / new self-signed
-    $selfSigned = Get-SelfSignedCandidate -PreferThumbprint @($before.Backend | ForEach-Object { $_.Thumbprint })
     $advice     = Get-DefaultSmtpRecommendation -Current (Get-InternalTransportCertificate) -Target $activeCert -SelfSignedAvailable ([bool]$selfSigned)
 
     if ($KeepDefaultSmtp) {
@@ -1123,8 +1183,14 @@ if ($needEnable -or $needDefault) {
                 # applied. In a non-interactive host it throws; the result still counts.
                 Write-Warn "Enable-ExchangeCertificate reported: $($_.Exception.Message)"
             }
-            $check = Get-ExchangeCertificate -Thumbprint $activeThumbprint -ErrorAction SilentlyContinue
-            if ($check -and $check.Services -match 'SMTP') {
+            $check = $null
+            $queryError = $null
+            try { $check = Find-ExchangeCertificate -Thumbprint $activeThumbprint } catch { $queryError = $_.Exception.Message }
+            if ($queryError) {
+                Add-Unchecked "Remediation: SMTP on $activeThumbprint after Enable-ExchangeCertificate" $queryError
+                $restartRequired = $true
+            }
+            elseif ($check -and $check.Services -match 'SMTP') {
                 Write-Ok "Services now on $activeThumbprint : $($check.Services)"
                 Add-ChangeLogEntry "Enabled services '$services' on $activeThumbprint (default mode: $defaultMode)"
                 $restartRequired = $true
@@ -1189,8 +1255,12 @@ if ($needEnable -or $needDefault) {
 
 # --- Remediation 4b: Exchange Back End binding (port 444) -------------------
 if ($issues -contains 'BackendCertBroken') {
-    if (-not $selfSigned) { $selfSigned = Get-SelfSignedCandidate }
+    $queryError = $null
     if (-not $selfSigned) {
+        try { $selfSigned = Get-SelfSignedCandidate } catch { $queryError = $_.Exception.Message }
+    }
+    if ($queryError) { Add-Unchecked 'Remediation: Exchange Back End binding, NOT changed' $queryError }
+    elseif (-not $selfSigned) {
         Write-Warn 'No valid self-signed Exchange certificate to bind to the Back End site.'
         Write-Info 'Run again with -RestoreSelfSignedDefault to create one, then repeat.'
     }
@@ -1216,18 +1286,26 @@ if ($issues -contains 'BackendCertBroken') {
 }
 
 # --- Remediation 5: Receive Connector TlsCertificateName ---------------------
-$activeCert = Get-ExchangeCertificate -Thumbprint $activeThumbprint -ErrorAction SilentlyContinue
-
-if ($activeCert) {
+$activeCert = $null
+$connectorsToFix = @()
+try {
+    $activeCert = Find-ExchangeCertificate -Thumbprint $activeThumbprint
+    if (-not $activeCert) { throw "certificate $activeThumbprint not found" }
     $newTlsName = Get-TlsCertificateName -Certificate $activeCert
-
     $connectorsToFix = @(
-        Get-ReceiveConnector -ErrorAction SilentlyContinue |
+        Get-ReceiveConnector -ErrorAction Stop |
             Where-Object {
                 $_.TlsCertificateName -and
                 $_.TlsCertificateName.ToString() -ne $newTlsName
             }
     )
+}
+catch {
+    $activeCert = $null
+    Add-Unchecked 'Remediation: Receive Connector TlsCertificateName, NOT updated' $_.Exception.Message
+}
+
+if ($activeCert) {
 
     foreach ($rc in $connectorsToFix) {
 
@@ -1316,12 +1394,20 @@ $afterThumbs  = @($after.SmtpCertificates  | ForEach-Object { $_.Thumbprint })
 $added   = @($afterThumbs  | Where-Object { $beforeThumbs -notcontains $_ })
 $removed = @($beforeThumbs | Where-Object { $afterThumbs  -notcontains $_ })
 
-if ($added.Count -eq 0 -and $removed.Count -eq 0) {
+if ($before.SmtpError -or $after.SmtpError) {
+    Write-Warn 'SMTP certificate assignment cannot be compared: one of the two states is not readable.'
+}
+elseif ($added.Count -eq 0 -and $removed.Count -eq 0) {
     Write-Info 'SMTP certificate assignment unchanged.'
 }
 else {
     foreach ($t in $added)   { Write-Host "  + SMTP flag ADDED   : $t" -ForegroundColor Green }
     foreach ($t in $removed) { Write-Host "  - SMTP flag REMOVED : $t" -ForegroundColor Yellow }
+}
+
+if ($script:Unchecked.Count -gt 0) {
+    Write-Section 'Not checked or not done'
+    foreach ($u in $script:Unchecked) { Write-Host "  - $u" -ForegroundColor Yellow }
 }
 
 Write-Section 'Verification'

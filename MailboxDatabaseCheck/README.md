@@ -44,6 +44,10 @@ Mit `-PassThru` kommen die Funde zusätzlich als Objekte mit `Database`, `Typ`, 
 | 0 | keine blockierenden Postfächer in den gewählten Datenbanken |
 | 1 | mindestens ein Postfach blockiert oder ist unklar |
 | 2 | nichts geprüft: keine Auswahl getroffen oder Datenbank unbekannt |
+| 3 | mindestens eine Datenbank ist nicht prüfbar, weil eine Abfrage gescheitert ist |
+
+Scheitert eine Abfrage, steht dort „NICHT PRÜFBAR“ mit dem Grund, nie „Leer“. Eine nicht eingehängte
+Datenbank wird ebenfalls nicht als leer gemeldet: Getrennte Postfächer lassen sich dann nicht lesen.
 
 Die Sitzung wird auf den ganzen Forest gestellt (`Set-ADServerSettings -ViewEntireForest $true`),
 sonst fehlen bei mehreren Domänen Postfächer aus den anderen.
@@ -58,3 +62,4 @@ Prolog prüft Snap-in und Cmdlets vorab.
 `tests\Test-OccupantLogik.ps1` prüft die Sammellogik mit Attrappen statt Exchange: Discovery nur
 einmal, Archive über beide Wege ohne Doppelte, Befehle je Typ, getrennte Postfächer nicht
 blockierend, keine Statistikabfrage bei ausgehängter Datenbank, Quoting von Apostrophen.
+`tests\Test-Abfragefehler.ps1` lässt jede Abfrage einzeln scheitern.

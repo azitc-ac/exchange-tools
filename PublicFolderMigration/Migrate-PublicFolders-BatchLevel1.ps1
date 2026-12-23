@@ -60,14 +60,7 @@ $folderHierarchy = @()
 
 foreach ($folder in $level1Folders) {
     $sourcePath = "\$($folder.Name)"
-    $isMailEnabled = $false
-
-    try {
-        $mailpf = Get-MailPublicFolder -Identity $sourcePath -ErrorAction Stop
-        $isMailEnabled = $true
-    } catch {
-        # Not mail-enabled or error
-    }
+    $isMailEnabled = [bool]$folder.MailEnabled
 
     $folderStatus += [pscustomobject]@{
         Name = $folder.Name
@@ -90,14 +83,7 @@ foreach ($folder in $level1Folders) {
 
         foreach ($subfolder in $subfolders) {
             $subPath = $subfolder.ParentPath + "\" + $subfolder.Name
-            $subIsMailEnabled = $false
-
-            try {
-                $subMailpf = Get-MailPublicFolder -Identity $subPath -ErrorAction SilentlyContinue
-                $subIsMailEnabled = $true
-            } catch {
-                # Not mail-enabled
-            }
+            $subIsMailEnabled = [bool]$subfolder.MailEnabled
 
             $folderStatus += [pscustomobject]@{
                 Name = $subfolder.Name

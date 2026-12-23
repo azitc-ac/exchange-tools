@@ -165,7 +165,7 @@ Out-Both '  eine sehr kurze Laufzeit verraet einen unbemerkten Dienstneustart (A
 #--------------------------------------------------------------- 3. TCP-Zustand
 Section '3. TCP-Zustand und Portbereiche'
 $tcp = Remote {
-    $all = Get-NetTCPConnection -ErrorAction SilentlyContinue
+    try { $all = @(Get-NetTCPConnection -ErrorAction Stop) } catch { return "Verbindungen nicht pruefbar: $($_.Exception.Message)" }
     [pscustomobject]@{
         ByState  = ($all | Group-Object State | Select-Object Name, Count | Sort-Object Count -Descending)
         Total    = $all.Count
@@ -204,10 +204,11 @@ else {
 #--------------------------------------------------------------- 4. Port 475
 Section '4. Verbindungen der Zustellung (Port 475)'
 $conn = Remote {
-    $l = @(Get-NetTCPConnection -LocalPort 475 -ErrorAction SilentlyContinue |
+    try { $all = @(Get-NetTCPConnection -ErrorAction Stop) } catch { return "Verbindungen nicht pruefbar: $($_.Exception.Message)" }
+    $l = @($all | Where-Object LocalPort -eq 475 |
            Group-Object State | Select-Object Name, Count)
     $procIds = @(Get-Process MSExchangeTransport, MSExchangeDelivery -ErrorAction SilentlyContinue | Select-Object -Expand Id)
-    $out = @(Get-NetTCPConnection -ErrorAction SilentlyContinue |
+    $out = @($all |
              Where-Object { $procIds -contains $_.OwningProcess } |
              Group-Object State | Select-Object Name, Count)
     [pscustomobject]@{ Port475 = $l; ByTransport = $out; TransportPids = ($procIds -join ', ') }
@@ -249,11 +250,21 @@ try {
 Section "6. Ereignisse der letzten $EventHours Stunden"
 $ev = Remote {
     param($h)
-    Get-WinEvent -FilterHashtable @{ LogName = 'Application', 'System'; StartTime = (Get-Date).AddHours(-$h); Level = 1, 2, 3 } -ErrorAction SilentlyContinue |
+    # "Keine Treffer" meldet Get-WinEvent auch als Fehler (ObjectNotFound). Jeder andere Fehler
+    # geht als Text zurueck, damit eine gescheiterte Abfrage nicht wie ein ruhiges Protokoll aussieht.
+    $err = $null
+    try { $alle = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application', 'System'; StartTime = (Get-Date).AddHours(-$h); Level = 1, 2, 3 } -ErrorAction SilentlyContinue -ErrorVariable err) }
+    catch { $alle = @(); $err = @($_) }
+    $echt = @($err | Where-Object { $_.CategoryInfo.Category -ne 'ObjectNotFound' })
+    if ($echt) { "Ereignisse nicht vollstaendig pruefbar: $($echt[0].Exception.Message)" }
+    $alle |
         Where-Object { $_.ProviderName -match 'MSExchange|Schannel|Kerberos|LsaSrv|Tcpip|NETLOGON' } |
         Select-Object TimeCreated, ProviderName, Id, LevelDisplayName, @{n='Msg';e={ ($_.Message -split "`n")[0].Trim() }}
 } @($EventHours)
-if ($ev -is [string]) { Out-Both "  $ev" 'Yellow' }
+$hinweis = @($ev | Where-Object { $_ -is [string] })
+$ev = @($ev | Where-Object { $_ -and $_ -isnot [string] })
+foreach ($t in $hinweis) { Out-Both "  $t" 'Yellow' }
+if (-not $ev -and $hinweis) { }
 elseif (-not $ev) { Out-Both '  keine passenden Ereignisse' }
 else {
     $seen = @{}

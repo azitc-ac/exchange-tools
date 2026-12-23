@@ -59,20 +59,64 @@ function Convert-BytesToSizeString {
     return "$s $($units[$i])"
 }
 
+$script:QueryErrors = [ordered]@{}   # "query|message" -> query, message, count, first target
+
+function Add-EXQueryError {
+    param([string]$Query, [string]$Target, [string]$Message)
+    $key = "$Query|$Message"
+    if ($script:QueryErrors.Contains($key)) { $script:QueryErrors[$key].Count++; return }
+    $script:QueryErrors[$key] = [pscustomobject]@{ Query = $Query; Count = 1; FirstTarget = $Target; Message = $Message }
+}
+
+function Get-EXQueryError {
+    # First error message of these queries, $null if all of them were answered.
+    param([string[]]$Query)
+    $hit = @($script:QueryErrors.Values | Where-Object { $_.Query -in $Query })
+    if ($hit) { return "$($hit[0].Query): $(("$($hit[0].Message)" -replace '\s+', ' ').Trim())" }
+}
+
+function Invoke-EXQuery {
+    <#
+      Runs a query and passes its output on. Errors are recorded instead of swallowed, otherwise
+      a failed query would look like "nothing configured" in the documentation.
+    #>
+    param([string]$QueryName, [scriptblock]$QueryBlock, [string]$QueryTarget)
+    try {
+        & $QueryBlock 2>&1 | ForEach-Object {
+            if ($_ -is [System.Management.Automation.ErrorRecord]) { Add-EXQueryError $QueryName $QueryTarget $_.Exception.Message }
+            else { $_ }
+        }
+    } catch { Add-EXQueryError $QueryName $QueryTarget $_.Exception.Message }
+}
+
+function Get-EXState {
+    # Text for the summary: a failed query is neither YES nor NO.
+    param($Value, [string]$Query, [string]$Yes = 'YES', [string]$No = 'NO')
+    if ($Value) { return $Yes }
+    $reason = Get-EXQueryError $Query
+    if ($reason) { "NOT DETERMINED ($reason)" } else { $No }
+}
+
 function Export-EXData {
     [CmdletBinding()]
     param(
         [Parameter(ValueFromPipeline)]
         $Data,
         [Parameter(Mandatory)]
-        [string]$FileName
+        [string]$FileName,
+        [string[]]$Query
     )
+    # -Query: queries behind this file. If one failed, an empty file says so instead of looking like "none".
     begin   { $buf = [System.Collections.Generic.List[PSObject]]::new() }
     process { if ($null -ne $Data) { $buf.Add($Data) } }
     end {
         $path = Join-Path $logpath ($Kunde + "_" + $FileName)
+        $count  = $buf.Count
+        $reason = Get-EXQueryError $Query
+        if ($reason -and $count -eq 0) { $buf.Add([pscustomobject]@{ Info = "NOT DETERMINED: $reason" }) }
         $buf | Export-Csv $path -Delimiter $csvDelim -NoTypeInformation -Encoding $csvEncoding -Force
-        Write-Host "    -> $($Kunde)_$FileName  ($($buf.Count) records)"
+        if ($reason) { Write-Host "    -> $($Kunde)_$FileName  ($count records, INCOMPLETE: $reason)" -ForegroundColor Yellow }
+        else         { Write-Host "    -> $($Kunde)_$FileName  ($count records)" }
     }
 }
 
@@ -86,7 +130,7 @@ function Get-MailboxFolderPermissionsForAllFolders {
     $special = "Top of Information Store","Oberste Ebene des Informationsspeichers",
                "Haut de la banque d'informations","Bovenste map van gegevensarchief"
 
-    $stats   = Get-MailboxFolderStatistics $Mailbox -ErrorAction SilentlyContinue
+    $stats   = @(Invoke-EXQuery 'Get-MailboxFolderStatistics' { Get-MailboxFolderStatistics $Mailbox } $smtp)
     $results = [System.Collections.Generic.List[PSObject]]::new()
     $total   = $stats.Count
     $i       = 0
@@ -111,7 +155,7 @@ function Get-MailboxFolderPermissionsForAllFolders {
         # Top-of-store maps to "smtp:\", all others to "smtp:\relative\path"
         $folderPath = if ($topFolder -in $special) { "$($smtp):\" } else { "$($smtp):\$relativePart" }
 
-        $perms = Get-MailboxFolderPermission $folderPath -ErrorAction SilentlyContinue
+        $perms = Invoke-EXQuery 'Get-MailboxFolderPermission' { Get-MailboxFolderPermission $folderPath } $folderPath
         if (-not $perms) { continue }
 
         foreach ($p in $perms) {
@@ -175,26 +219,26 @@ Write-Host ("-" * 60)
 Write-Host "`n## [1/9] Infrastructure ##" -ForegroundColor Cyan
 $sectionStart = Get-Date
 
-$exServers = Get-ExchangeServer
-$exServers | ConvertTo-FlatObject | Export-EXData -FileName "Infrastructure_ExchangeServers.csv"
+$exServers = Invoke-EXQuery 'Get-ExchangeServer' { Get-ExchangeServer }
+$exServers | ConvertTo-FlatObject | Export-EXData -FileName "Infrastructure_ExchangeServers.csv" -Query 'Get-ExchangeServer'
 
-Get-MailboxDatabase -Status -ErrorAction SilentlyContinue |
-    ConvertTo-FlatObject | Export-EXData -FileName "Infrastructure_MailboxDatabases.csv"
+Invoke-EXQuery 'Get-MailboxDatabase' { Get-MailboxDatabase -Status } |
+    ConvertTo-FlatObject | Export-EXData -FileName "Infrastructure_MailboxDatabases.csv" -Query 'Get-MailboxDatabase'
 
-Get-DatabaseAvailabilityGroup -ErrorAction SilentlyContinue |
-    ConvertTo-FlatObject | Export-EXData -FileName "Infrastructure_DAG.csv"
+Invoke-EXQuery 'Get-DatabaseAvailabilityGroup' { Get-DatabaseAvailabilityGroup } |
+    ConvertTo-FlatObject | Export-EXData -FileName "Infrastructure_DAG.csv" -Query 'Get-DatabaseAvailabilityGroup'
 
 # Certificates from all Exchange servers
 $certList = [System.Collections.Generic.List[PSObject]]::new()
 foreach ($srv in $exServers) {
-    $certs = Get-ExchangeCertificate -Server $srv.Name -ErrorAction SilentlyContinue
+    $certs = Invoke-EXQuery 'Get-ExchangeCertificate' { Get-ExchangeCertificate -Server $srv.Name } $srv.Name
     foreach ($c in $certs) {
         $flat = $c | ConvertTo-FlatObject
         $flat | Add-Member -MemberType NoteProperty -Name 'Server' -Value $srv.Name -Force
         $certList.Add($flat)
     }
 }
-$certList | Export-EXData -FileName "Infrastructure_ExchangeCertificates.csv"
+$certList | Export-EXData -FileName "Infrastructure_ExchangeCertificates.csv" -Query 'Get-ExchangeServer', 'Get-ExchangeCertificate'
 
 # Client Access URLs (virtual directories) from all CAS servers
 $vDirList  = [System.Collections.Generic.List[PSObject]]::new()
@@ -213,7 +257,7 @@ $vDirTypes = @(
 
 foreach ($srv in $casServers) {
     foreach ($vt in $vDirTypes) {
-        $vdirs = & $vt.Cmd -Server $srv.Name -ErrorAction SilentlyContinue
+        $vdirs = Invoke-EXQuery $vt.Cmd { & $vt.Cmd -Server $srv.Name } $srv.Name
         foreach ($vd in $vdirs) {
             $vDirList.Add([pscustomobject]@{
                 Server      = $srv.Name
@@ -225,7 +269,7 @@ foreach ($srv in $casServers) {
         }
     }
     # Autodiscover is not a classic vDir — lives on Get-ClientAccessService
-    $cas = Get-ClientAccessService $srv.Name -ErrorAction SilentlyContinue
+    $cas = Invoke-EXQuery 'Get-ClientAccessService' { Get-ClientAccessService $srv.Name } $srv.Name
     if ($cas) {
         $vDirList.Add([pscustomobject]@{
             Server      = $srv.Name
@@ -236,7 +280,7 @@ foreach ($srv in $casServers) {
         })
     }
 }
-$vDirList | Export-EXData -FileName "Infrastructure_ClientAccessURLs.csv"
+$vDirList | Export-EXData -FileName "Infrastructure_ClientAccessURLs.csv" -Query (@('Get-ExchangeServer', 'Get-ClientAccessService') + $vDirTypes.Cmd)
 
 Write-Host "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s"
 #endregion Infrastructure
@@ -247,32 +291,37 @@ Write-Host "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s
 Write-Host "`n## [2/9] Hybrid Configuration ##" -ForegroundColor Cyan
 $sectionStart = Get-Date
 
-$hybridConfig = Get-HybridConfiguration -ErrorAction SilentlyContinue
+$hybridConfig = Invoke-EXQuery 'Get-HybridConfiguration' { Get-HybridConfiguration }
 
 if ($hybridConfig) {
     $hybridConfig | ConvertTo-FlatObject | Export-EXData -FileName "Hybrid_HybridConfiguration.csv"
 } else {
-    [pscustomobject]@{ Info = "No hybrid configuration found" } |
+    [pscustomobject]@{ Info = (Get-EXState $null 'Get-HybridConfiguration' -No 'No hybrid configuration found') } |
         Export-EXData -FileName "Hybrid_HybridConfiguration.csv"
 }
 
-$intraOrgConns = Get-IntraOrganizationConnector -ErrorAction SilentlyContinue
-$intraOrgConns | ConvertTo-FlatObject | Export-EXData -FileName "Hybrid_IntraOrgConnectors.csv"
+$intraOrgConns = Invoke-EXQuery 'Get-IntraOrganizationConnector' { Get-IntraOrganizationConnector }
+$intraOrgConns | ConvertTo-FlatObject | Export-EXData -FileName "Hybrid_IntraOrgConnectors.csv" -Query 'Get-IntraOrganizationConnector'
 
-Get-AuthServer          -ErrorAction SilentlyContinue | ConvertTo-FlatObject | Export-EXData -FileName "Hybrid_AuthServers.csv"
-Get-FederationTrust     -ErrorAction SilentlyContinue | ConvertTo-FlatObject | Export-EXData -FileName "Hybrid_FederationTrusts.csv"
-Get-OnPremisesOrganization -ErrorAction SilentlyContinue | ConvertTo-FlatObject | Export-EXData -FileName "Hybrid_OnPremisesOrganization.csv"
-Get-OrganizationRelationship -ErrorAction SilentlyContinue | ConvertTo-FlatObject | Export-EXData -FileName "Hybrid_OrganizationRelationships.csv"
+Invoke-EXQuery 'Get-AuthServer' { Get-AuthServer } |
+    ConvertTo-FlatObject | Export-EXData -FileName "Hybrid_AuthServers.csv" -Query 'Get-AuthServer'
+Invoke-EXQuery 'Get-FederationTrust' { Get-FederationTrust } |
+    ConvertTo-FlatObject | Export-EXData -FileName "Hybrid_FederationTrusts.csv" -Query 'Get-FederationTrust'
+Invoke-EXQuery 'Get-OnPremisesOrganization' { Get-OnPremisesOrganization } |
+    ConvertTo-FlatObject | Export-EXData -FileName "Hybrid_OnPremisesOrganization.csv" -Query 'Get-OnPremisesOrganization'
+Invoke-EXQuery 'Get-OrganizationRelationship' { Get-OrganizationRelationship } |
+    ConvertTo-FlatObject | Export-EXData -FileName "Hybrid_OrganizationRelationships.csv" -Query 'Get-OrganizationRelationship'
 
 # Human-readable hybrid summary
 $hmaEnabled = $intraOrgConns | Where-Object { $_.Enabled -eq $true }
-$oAuthServer = Get-AuthServer -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*ACS*" -or $_.AuthMetadataUrl -like "*.microsoft.com*" }
+$oAuthServer = Invoke-EXQuery 'Get-AuthServer' { Get-AuthServer } | Where-Object { $_.Name -like "*ACS*" -or $_.AuthMetadataUrl -like "*.microsoft.com*" }
+$fedTrust = Invoke-EXQuery 'Get-FederationTrust' { Get-FederationTrust }
 $summaryLines = @(
     "=== HYBRID SUMMARY ==="
     "Organisation             : $Kunde"
     "Generated                : $(Get-Date)"
     "---"
-    "Hybrid deployed          : $(if ($hybridConfig) { 'YES' } else { 'NO' })"
+    "Hybrid deployed          : $(Get-EXState $hybridConfig 'Get-HybridConfiguration')"
 )
 if ($hybridConfig) {
     $summaryLines += "Hybrid Features          : $($hybridConfig.Features)"
@@ -282,9 +331,9 @@ if ($hybridConfig) {
     $summaryLines += "ReceivingTransportServers: $(($hybridConfig.ReceivingTransportServers | ForEach-Object {"$_"}) -join ', ')"
 }
 $summaryLines += "---"
-$summaryLines += "Hybrid Modern Auth (HMA)  : $(if ($hmaEnabled) { 'ENABLED (IntraOrgConnector active)' } else { 'DISABLED or not configured' })"
-$summaryLines += "OAuth / AuthServer        : $(if ($oAuthServer) { 'YES' } else { 'NO' })"
-$summaryLines += "Federation Trust          : $(if (Get-FederationTrust -ErrorAction SilentlyContinue) { 'YES' } else { 'NO' })"
+$summaryLines += "Hybrid Modern Auth (HMA)  : $(Get-EXState $hmaEnabled 'Get-IntraOrganizationConnector' 'ENABLED (IntraOrgConnector active)' 'DISABLED or not configured')"
+$summaryLines += "OAuth / AuthServer        : $(Get-EXState $oAuthServer 'Get-AuthServer')"
+$summaryLines += "Federation Trust          : $(Get-EXState $fedTrust 'Get-FederationTrust')"
 $summaryLines | Out-File (Join-Path $logpath ($Kunde + "_Hybrid_Summary.txt")) -Encoding $csvEncoding -Force
 $summaryLines | ForEach-Object { Write-Host "  $_" }
 
@@ -300,21 +349,36 @@ $sectionStart = Get-Date
 # Full OrgConfig (all properties — ConvertTo-FlatObject handles the wide output)
 $OrgSettings | ConvertTo-FlatObject | Export-EXData -FileName "Org_OrganizationConfig.csv"
 
-$acceptedDomains = Get-AcceptedDomain
-$acceptedDomains | ConvertTo-FlatObject | Export-EXData -FileName "Org_AcceptedDomains.csv"
+$acceptedDomains = Invoke-EXQuery 'Get-AcceptedDomain' { Get-AcceptedDomain }
+$acceptedDomains | ConvertTo-FlatObject | Export-EXData -FileName "Org_AcceptedDomains.csv" -Query 'Get-AcceptedDomain'
 
-Get-RemoteDomain                  | ConvertTo-FlatObject | Export-EXData -FileName "Org_RemoteDomains.csv"
-Get-EmailAddressPolicy            -ErrorAction SilentlyContinue | ConvertTo-FlatObject | Export-EXData -FileName "Org_EmailAddressPolicies.csv"
-Get-AddressList                   -ErrorAction SilentlyContinue | ConvertTo-FlatObject | Export-EXData -FileName "Org_AddressLists.csv"
-Get-GlobalAddressList             -ErrorAction SilentlyContinue | ConvertTo-FlatObject | Export-EXData -FileName "Org_GlobalAddressLists.csv"
-Get-OfflineAddressBook            -ErrorAction SilentlyContinue | ConvertTo-FlatObject | Export-EXData -FileName "Org_OfflineAddressBooks.csv"
+Invoke-EXQuery 'Get-RemoteDomain' { Get-RemoteDomain } |
+    ConvertTo-FlatObject | Export-EXData -FileName "Org_RemoteDomains.csv" -Query 'Get-RemoteDomain'
+Invoke-EXQuery 'Get-EmailAddressPolicy' { Get-EmailAddressPolicy } |
+    ConvertTo-FlatObject | Export-EXData -FileName "Org_EmailAddressPolicies.csv" -Query 'Get-EmailAddressPolicy'
+Invoke-EXQuery 'Get-AddressList' { Get-AddressList } |
+    ConvertTo-FlatObject | Export-EXData -FileName "Org_AddressLists.csv" -Query 'Get-AddressList'
+Invoke-EXQuery 'Get-GlobalAddressList' { Get-GlobalAddressList } |
+    ConvertTo-FlatObject | Export-EXData -FileName "Org_GlobalAddressLists.csv" -Query 'Get-GlobalAddressList'
+Invoke-EXQuery 'Get-OfflineAddressBook' { Get-OfflineAddressBook } |
+    ConvertTo-FlatObject | Export-EXData -FileName "Org_OfflineAddressBooks.csv" -Query 'Get-OfflineAddressBook'
 
 # MX records for all accepted domains
 $mxList = [System.Collections.Generic.List[PSObject]]::new()
 foreach ($domain in $acceptedDomains) {
-    $mxRecords = Resolve-DnsName $domain.DomainName -Type MX -ErrorAction SilentlyContinue |
-                 Where-Object { $_.Type -eq 'MX' } |
-                 Sort-Object Preference
+    $noMx = "(no MX record)"
+    $mxRecords = $null
+    try {
+        $mxRecords = Resolve-DnsName $domain.DomainName -Type MX -ErrorAction Stop |
+                     Where-Object { $_.Type -eq 'MX' } |
+                     Sort-Object Preference
+    } catch {
+        # 9003 = name does not exist, 9501 = no such record. Anything else is a failed lookup.
+        if ($_.Exception.NativeErrorCode -notin 9003, 9501) {
+            $noMx = "(not determined: $($_.Exception.Message))"
+            Add-EXQueryError 'Resolve-DnsName MX' "$($domain.DomainName)" $_.Exception.Message
+        }
+    }
     if ($mxRecords) {
         foreach ($mx in $mxRecords) {
             $mxList.Add([pscustomobject]@{
@@ -332,12 +396,12 @@ foreach ($domain in $acceptedDomains) {
             DomainName     = [string]$domain.DomainName
             DomainType     = [string]$domain.DomainType
             IsDefault      = $domain.Default
-            MXHost         = "(no MX record)"
+            MXHost         = $noMx
             Preference     = ""
         })
     }
 }
-$mxList | Export-EXData -FileName "Org_MXRecords.csv"
+$mxList | Export-EXData -FileName "Org_MXRecords.csv" -Query 'Get-AcceptedDomain', 'Resolve-DnsName MX'
 
 Write-Host "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s"
 #endregion Organization
@@ -348,23 +412,27 @@ Write-Host "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s
 Write-Host "`n## [4/9] Transport ##" -ForegroundColor Cyan
 $sectionStart = Get-Date
 
-Get-ReceiveConnector | ConvertTo-FlatObject | Export-EXData -FileName "Transport_ReceiveConnectors.csv"
-Get-SendConnector    | ConvertTo-FlatObject | Export-EXData -FileName "Transport_SendConnectors.csv"
+Invoke-EXQuery 'Get-ReceiveConnector' { Get-ReceiveConnector } |
+    ConvertTo-FlatObject | Export-EXData -FileName "Transport_ReceiveConnectors.csv" -Query 'Get-ReceiveConnector'
+Invoke-EXQuery 'Get-SendConnector' { Get-SendConnector } |
+    ConvertTo-FlatObject | Export-EXData -FileName "Transport_SendConnectors.csv" -Query 'Get-SendConnector'
 
 # Full transport rule export — conditions + actions expandiert
-Get-TransportRule -ResultSize Unlimited | ConvertTo-FlatObject | Export-EXData -FileName "Transport_TransportRules.csv"
+Invoke-EXQuery 'Get-TransportRule' { Get-TransportRule -ResultSize Unlimited } |
+    ConvertTo-FlatObject | Export-EXData -FileName "Transport_TransportRules.csv" -Query 'Get-TransportRule'
 
-Get-JournalRule -ErrorAction SilentlyContinue | ConvertTo-FlatObject | Export-EXData -FileName "Transport_JournalRules_Global.csv"
+Invoke-EXQuery 'Get-JournalRule' { Get-JournalRule } |
+    ConvertTo-FlatObject | Export-EXData -FileName "Transport_JournalRules_Global.csv" -Query 'Get-JournalRule'
 
 # Per-database journaling (second journaling level in Exchange, separate from transport rules)
-$dbJournal = Get-MailboxDatabase -ErrorAction SilentlyContinue |
+$dbJournal = Invoke-EXQuery 'Get-MailboxDatabase' { Get-MailboxDatabase } |
     Where-Object { $_.JournalRecipient } |
     Select-Object Name, @{N="Server";E={[string]$_.Server}},
         @{N="JournalRecipient";E={[string]$_.JournalRecipient}}
 if ($dbJournal) {
     $dbJournal | Export-EXData -FileName "Transport_JournalRules_PerDB.csv"
 } else {
-    Write-Host "    No per-database journaling configured"
+    Write-Host "    $(Get-EXState $null 'Get-MailboxDatabase' -No 'No per-database journaling configured')"
 }
 
 Write-Host "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s"
@@ -376,14 +444,20 @@ Write-Host "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s
 Write-Host "`n## [5/9] Policies ##" -ForegroundColor Cyan
 $sectionStart = Get-Date
 
-Get-OwaMailboxPolicy         | ConvertTo-FlatObject | Export-EXData -FileName "Policies_OwaMailboxPolicies.csv"
-Get-MobileDeviceMailboxPolicy | ConvertTo-FlatObject | Export-EXData -FileName "Policies_MobileDevicePolicies.csv"
+Invoke-EXQuery 'Get-OwaMailboxPolicy' { Get-OwaMailboxPolicy } |
+    ConvertTo-FlatObject | Export-EXData -FileName "Policies_OwaMailboxPolicies.csv" -Query 'Get-OwaMailboxPolicy'
+Invoke-EXQuery 'Get-MobileDeviceMailboxPolicy' { Get-MobileDeviceMailboxPolicy } |
+    ConvertTo-FlatObject | Export-EXData -FileName "Policies_MobileDevicePolicies.csv" -Query 'Get-MobileDeviceMailboxPolicy'
 
-Get-RetentionPolicy          -ErrorAction SilentlyContinue | ConvertTo-FlatObject | Export-EXData -FileName "Policies_RetentionPolicies.csv"
-Get-RetentionPolicyTag       -ErrorAction SilentlyContinue | ConvertTo-FlatObject | Export-EXData -FileName "Policies_RetentionPolicyTags.csv"
+Invoke-EXQuery 'Get-RetentionPolicy' { Get-RetentionPolicy } |
+    ConvertTo-FlatObject | Export-EXData -FileName "Policies_RetentionPolicies.csv" -Query 'Get-RetentionPolicy'
+Invoke-EXQuery 'Get-RetentionPolicyTag' { Get-RetentionPolicyTag } |
+    ConvertTo-FlatObject | Export-EXData -FileName "Policies_RetentionPolicyTags.csv" -Query 'Get-RetentionPolicyTag'
 
-Get-IRMConfiguration         -ErrorAction SilentlyContinue | ConvertTo-FlatObject | Export-EXData -FileName "Policies_IRMConfiguration.csv"
-Get-RMSTemplate              -ErrorAction SilentlyContinue | ConvertTo-FlatObject | Export-EXData -FileName "Policies_RMSTemplates.csv"
+Invoke-EXQuery 'Get-IRMConfiguration' { Get-IRMConfiguration } |
+    ConvertTo-FlatObject | Export-EXData -FileName "Policies_IRMConfiguration.csv" -Query 'Get-IRMConfiguration'
+Invoke-EXQuery 'Get-RMSTemplate' { Get-RMSTemplate } |
+    ConvertTo-FlatObject | Export-EXData -FileName "Policies_RMSTemplates.csv" -Query 'Get-RMSTemplate'
 
 Write-Host "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s"
 #endregion Policies
@@ -395,7 +469,7 @@ Write-Host "`n## [6/9] Mailboxes ##" -ForegroundColor Cyan
 $sectionStart = Get-Date
 
 Write-Host "  Loading all mailboxes..." -NoNewline
-$users = Get-Mailbox -ResultSize Unlimited
+$users = @(Invoke-EXQuery 'Get-Mailbox' { Get-Mailbox -ResultSize Unlimited })
 Write-Host " $($users.Count) found."
 
 $users | Select-Object `
@@ -419,21 +493,27 @@ $users | Select-Object `
     CustomAttribute4, CustomAttribute5,
     @{N="ExtensionCustomAttribute1";E={ ($_.ExtensionCustomAttribute1 | ForEach-Object {"$_"}) -join $sep }},
     @{N="ExtensionCustomAttribute2";E={ ($_.ExtensionCustomAttribute2 | ForEach-Object {"$_"}) -join $sep }} `
-    | Export-EXData -FileName "Mailboxes_Mailboxes.csv"
+    | Export-EXData -FileName "Mailboxes_Mailboxes.csv" -Query 'Get-Mailbox'
 
 # Mailbox counts by type
 $countFile = Join-Path $logpath ($Kunde + "_Mailboxes_CountByType.csv")
 $users | Group-Object RecipientTypeDetails | Select-Object Count, Name |
     Export-Csv $countFile -Delimiter $csvDelim -NoTypeInformation -Encoding $csvEncoding
-Get-Mailbox -GroupMailbox  -ResultSize Unlimited -ErrorAction SilentlyContinue |
+Invoke-EXQuery 'Get-Mailbox -GroupMailbox' { Get-Mailbox -GroupMailbox -ResultSize Unlimited } |
     Group-Object RecipientTypeDetails | Select-Object Count, Name |
     Export-Csv $countFile -Delimiter $csvDelim -NoTypeInformation -Encoding $csvEncoding -Append
-Get-Mailbox -PublicFolder  -ResultSize Unlimited -ErrorAction SilentlyContinue |
+Invoke-EXQuery 'Get-Mailbox -PublicFolder' { Get-Mailbox -PublicFolder -ResultSize Unlimited } |
     Group-Object RecipientTypeDetails | Select-Object Count, Name |
     Export-Csv $countFile -Delimiter $csvDelim -NoTypeInformation -Encoding $csvEncoding -Append
-Get-Mailbox -Archive       -ResultSize Unlimited -ErrorAction SilentlyContinue |
+Invoke-EXQuery 'Get-Mailbox -Archive' { Get-Mailbox -Archive -ResultSize Unlimited } |
     Group-Object RecipientTypeDetails | Select-Object Count, @{N="Name";E={"MBX with Archive"}} |
     Export-Csv $countFile -Delimiter $csvDelim -NoTypeInformation -Encoding $csvEncoding -Append
+foreach ($q in 'Get-Mailbox', 'Get-Mailbox -GroupMailbox', 'Get-Mailbox -PublicFolder', 'Get-Mailbox -Archive') {
+    if (Get-EXQueryError $q) {
+        [pscustomobject]@{ Count = 'NOT DETERMINED'; Name = $q } |
+            Export-Csv $countFile -Delimiter $csvDelim -NoTypeInformation -Encoding $csvEncoding -Append -Force
+    }
+}
 Write-Host "    -> $($Kunde)_Mailboxes_CountByType.csv"
 
 # --- Mailbox Permissions ---
@@ -450,7 +530,7 @@ foreach ($user in $users) {
         -PercentComplete ($i / $total * 100) -Status "$i/$total - $($user.Alias)"
 
     # FullAccess
-    $fa = Get-MailboxPermission $user -ErrorAction SilentlyContinue |
+    $fa = Invoke-EXQuery 'Get-MailboxPermission' { Get-MailboxPermission $user } $user.UserPrincipalName |
           Where-Object { $_.User -notmatch "SELF" -and $_.IsInherited -eq $false }
     foreach ($p in $fa) {
         $fullAccessList.Add([pscustomobject]@{
@@ -462,7 +542,7 @@ foreach ($user in $users) {
     }
 
     # SendAs
-    $sa = Get-RecipientPermission $user.Name -AccessRights SendAs -ErrorAction SilentlyContinue |
+    $sa = Invoke-EXQuery 'Get-RecipientPermission' { Get-RecipientPermission $user.Name -AccessRights SendAs } $user.UserPrincipalName |
           Where-Object { $_.Trustee -notmatch "SELF" }
     foreach ($p in $sa) {
         $sendAsList.Add([pscustomobject]@{
@@ -475,19 +555,19 @@ foreach ($user in $users) {
 }
 Write-Progress -Activity "Get-MailboxPermission / Get-RecipientPermission" -Completed
 
-$fullAccessList | Export-EXData -FileName "Mailboxes_FullAccess.csv"
-$sendAsList     | Export-EXData -FileName "Mailboxes_SendAs.csv"
+$fullAccessList | Export-EXData -FileName "Mailboxes_FullAccess.csv" -Query 'Get-Mailbox', 'Get-MailboxPermission'
+$sendAsList     | Export-EXData -FileName "Mailboxes_SendAs.csv" -Query 'Get-Mailbox', 'Get-RecipientPermission'
 
 $users |
     Select-Object UserPrincipalName, Alias,
         @{N="GrantSendOnBehalfTo";E={ ($_.GrantSendOnBehalfTo | ForEach-Object {"$_"}) -join $sep }} |
     Where-Object { $_.GrantSendOnBehalfTo } |
-    Export-EXData -FileName "Mailboxes_SendOnBehalf.csv"
+    Export-EXData -FileName "Mailboxes_SendOnBehalf.csv" -Query 'Get-Mailbox'
 
 $users |
     Select-Object UserPrincipalName, Alias, ForwardingAddress, ForwardingSmtpAddress, DeliverToMailboxAndForward |
     Where-Object { $_.ForwardingAddress -or $_.ForwardingSmtpAddress } |
-    Export-EXData -FileName "Mailboxes_ForwardTo.csv"
+    Export-EXData -FileName "Mailboxes_ForwardTo.csv" -Query 'Get-Mailbox'
 
 # --- Mailbox Statistics ---
 Write-Host "  Collecting mailbox statistics..."
@@ -500,7 +580,7 @@ foreach ($user in $users) {
     $i++
     Write-Progress -Activity "Get-MailboxStatistics" `
         -PercentComplete ($i / $total * 100) -Status "$i/$total - $($user.Alias)"
-    $stats = Get-MailboxStatistics $user -ErrorAction SilentlyContinue |
+    $stats = Invoke-EXQuery 'Get-MailboxStatistics' { Get-MailboxStatistics $user } $user.UserPrincipalName |
         Select-Object DisplayName, MailboxType, MailboxTypeDetail, Database,
             ItemCount, TotalItemSize,
             @{N="TotalItemSizeBytes";E={$_.TotalItemSize.Value.ToBytes()}},
@@ -513,14 +593,14 @@ foreach ($user in $users) {
 Write-Progress -Activity "Get-MailboxStatistics" -Completed
 $mbxStatList | Select-Object UserPrincipalName, DisplayName, MailboxType, MailboxTypeDetail, Database,
     ItemCount, TotalItemSize, TotalItemSizeBytes, LastLoggedOnUserAccount, LastLogonTime |
-    Export-EXData -FileName "Mailboxes_MailboxStatistics.csv"
+    Export-EXData -FileName "Mailboxes_MailboxStatistics.csv" -Query 'Get-Mailbox', 'Get-MailboxStatistics'
 
 $i = 0
 foreach ($user in $archiveUsers) {
     $i++
     Write-Progress -Activity "Get-MailboxStatistics (Archive)" `
         -PercentComplete ($i / [Math]::Max($archiveUsers.Count,1) * 100) -Status "$i/$($archiveUsers.Count) - $($user.Alias)"
-    $stats = Get-MailboxStatistics $user -Archive -ErrorAction SilentlyContinue |
+    $stats = Invoke-EXQuery 'Get-MailboxStatistics -Archive' { Get-MailboxStatistics $user -Archive } $user.UserPrincipalName |
         Select-Object DisplayName, MailboxType, MailboxTypeDetail, Database,
             ItemCount, TotalItemSize,
             @{N="TotalItemSizeBytes";E={$_.TotalItemSize.Value.ToBytes()}},
@@ -533,7 +613,7 @@ foreach ($user in $archiveUsers) {
 Write-Progress -Activity "Get-MailboxStatistics (Archive)" -Completed
 $arcStatList | Select-Object UserPrincipalName, DisplayName, MailboxType, MailboxTypeDetail, Database,
     ItemCount, TotalItemSize, TotalItemSizeBytes, LastLoggedOnUserAccount, LastLogonTime |
-    Export-EXData -FileName "Mailboxes_MailboxStatistics_Archive.csv"
+    Export-EXData -FileName "Mailboxes_MailboxStatistics_Archive.csv" -Query 'Get-Mailbox', 'Get-MailboxStatistics -Archive'
 
 Write-Host "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s"
 #endregion Mailboxes
@@ -545,7 +625,7 @@ Write-Host "`n## [7/9] Groups ##" -ForegroundColor Cyan
 $sectionStart = Get-Date
 
 Write-Host "  Loading distribution / mail-enabled security groups..." -NoNewline
-$allGroups = Get-DistributionGroup -ResultSize Unlimited
+$allGroups = @(Invoke-EXQuery 'Get-DistributionGroup' { Get-DistributionGroup -ResultSize Unlimited })
 Write-Host " $($allGroups.Count) found."
 
 $allGroups | Select-Object `
@@ -561,7 +641,7 @@ $allGroups | Select-Object `
     @{N="RejectMessagesFrom";               E={ ($_.RejectMessagesFrom               | ForEach-Object {"$_"}) -join $sep }},
     @{N="GrantSendOnBehalfTo";              E={ ($_.GrantSendOnBehalfTo              | ForEach-Object {"$_"}) -join $sep }},
     CustomAttribute1, CustomAttribute2, CustomAttribute3 `
-    | Export-EXData -FileName "Groups_DistributionGroups.csv"
+    | Export-EXData -FileName "Groups_DistributionGroups.csv" -Query 'Get-DistributionGroup'
 
 # Members
 Write-Host "  Collecting group members..."
@@ -571,7 +651,7 @@ foreach ($grp in $allGroups) {
     $gi++
     Write-Progress -Activity "Get-DistributionGroupMember" `
         -PercentComplete ($gi / $allGroups.Count * 100) -Status "$gi/$($allGroups.Count) - $($grp.Alias)"
-    $members = Get-DistributionGroupMember $grp -ResultSize Unlimited -ErrorAction SilentlyContinue
+    $members = Invoke-EXQuery 'Get-DistributionGroupMember' { Get-DistributionGroupMember $grp -ResultSize Unlimited } $grp.Name
     foreach ($m in $members) {
         $memberList.Add([pscustomobject]@{
             GroupName                  = $grp.Name
@@ -586,11 +666,11 @@ foreach ($grp in $allGroups) {
     }
 }
 Write-Progress -Activity "Get-DistributionGroupMember" -Completed
-$memberList | Export-EXData -FileName "Groups_DistributionGroupMembers.csv"
+$memberList | Export-EXData -FileName "Groups_DistributionGroupMembers.csv" -Query 'Get-DistributionGroup', 'Get-DistributionGroupMember'
 
 # Dynamic distribution groups
 Write-Host "  Loading dynamic distribution groups..." -NoNewline
-$dynGroups = Get-DynamicDistributionGroup -ResultSize Unlimited -ErrorAction SilentlyContinue
+$dynGroups = @(Invoke-EXQuery 'Get-DynamicDistributionGroup' { Get-DynamicDistributionGroup -ResultSize Unlimited })
 Write-Host " $($dynGroups.Count) found."
 $dynGroups | Select-Object `
     Name, DisplayName, Alias, PrimarySmtpAddress,
@@ -598,7 +678,7 @@ $dynGroups | Select-Object `
     RecipientFilter, LdapRecipientFilter, RecipientContainer,
     @{N="ManagedBy";E={ ($_.ManagedBy | ForEach-Object {"$_"}) -join $sep }},
     HiddenFromAddressListsEnabled `
-    | Export-EXData -FileName "Groups_DynamicDistributionGroups.csv"
+    | Export-EXData -FileName "Groups_DynamicDistributionGroups.csv" -Query 'Get-DynamicDistributionGroup'
 
 Write-Host "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s"
 #endregion Groups
@@ -610,23 +690,23 @@ Write-Host "`n## [8/9] Other Recipients ##" -ForegroundColor Cyan
 $sectionStart = Get-Date
 
 Write-Host "  Mail contacts..." -NoNewline
-$contacts = Get-MailContact -ResultSize Unlimited -ErrorAction SilentlyContinue
+$contacts = @(Invoke-EXQuery 'Get-MailContact' { Get-MailContact -ResultSize Unlimited })
 Write-Host " $($contacts.Count) found."
 $contacts | Select-Object `
     Name, Alias, DisplayName, ExternalEmailAddress,
     @{N="EmailAddresses";E={ ($_.EmailAddresses | ForEach-Object {"$_"}) -join $sep }},
     HiddenFromAddressListsEnabled, UsePreferMessageFormat,
     CustomAttribute1, CustomAttribute2, CustomAttribute3 `
-    | Export-EXData -FileName "Recipients_MailContacts.csv"
+    | Export-EXData -FileName "Recipients_MailContacts.csv" -Query 'Get-MailContact'
 
 Write-Host "  Mail users..." -NoNewline
-$mailUsers = Get-MailUser -ResultSize Unlimited -ErrorAction SilentlyContinue
+$mailUsers = @(Invoke-EXQuery 'Get-MailUser' { Get-MailUser -ResultSize Unlimited })
 Write-Host " $($mailUsers.Count) found."
 $mailUsers | Select-Object `
     Name, Alias, DisplayName, UserPrincipalName, ExternalEmailAddress,
     @{N="EmailAddresses";E={ ($_.EmailAddresses | ForEach-Object {"$_"}) -join $sep }},
     HiddenFromAddressListsEnabled, RecipientTypeDetails `
-    | Export-EXData -FileName "Recipients_MailUsers.csv"
+    | Export-EXData -FileName "Recipients_MailUsers.csv" -Query 'Get-MailUser'
 
 # Resource mailboxes + CalendarProcessing
 Write-Host "  Resource mailboxes (Room + Equipment) + CalendarProcessing..." -NoNewline
@@ -634,7 +714,7 @@ $resourceMBX = $users | Where-Object { $_.RecipientTypeDetails -in "RoomMailbox"
 Write-Host " $($resourceMBX.Count) found."
 $calProcList = [System.Collections.Generic.List[PSObject]]::new()
 foreach ($r in $resourceMBX) {
-    $cp = Get-CalendarProcessing $r -ErrorAction SilentlyContinue | ConvertTo-FlatObject
+    $cp = Invoke-EXQuery 'Get-CalendarProcessing' { Get-CalendarProcessing $r } $r.UserPrincipalName | ConvertTo-FlatObject
     if ($cp) {
         $cp | Add-Member -MemberType NoteProperty -Name 'PrimarySmtpAddress'   -Value ([string]$r.PrimarySmtpAddress)   -Force
         $cp | Add-Member -MemberType NoteProperty -Name 'RecipientTypeDetails' -Value ([string]$r.RecipientTypeDetails) -Force
@@ -642,7 +722,7 @@ foreach ($r in $resourceMBX) {
         $calProcList.Add($cp)
     }
 }
-$calProcList | Export-EXData -FileName "Recipients_ResourceMBX_CalendarProcessing.csv"
+$calProcList | Export-EXData -FileName "Recipients_ResourceMBX_CalendarProcessing.csv" -Query 'Get-Mailbox', 'Get-CalendarProcessing'
 
 Write-Host "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s"
 #endregion Other Recipients
@@ -653,34 +733,35 @@ Write-Host "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s
 Write-Host "`n## [9/9] Public Folders ##" -ForegroundColor Cyan
 $sectionStart = Get-Date
 
+$PF = $null
 try {
     $PF = Get-PublicFolder -Recurse -ResultSize Unlimited -ErrorAction Stop
 
     $PF | Select-Object Name, ParentPath | Export-EXData -FileName "PF_Structure.csv"
 
-    Get-PublicFolderStatistics -ResultSize Unlimited |
+    Invoke-EXQuery 'Get-PublicFolderStatistics' { Get-PublicFolderStatistics -ResultSize Unlimited } |
         Select-Object Name, @{N="Identity";E={$_.Identity.ToString()}},
             ItemCount, TotalItemSize, LastModificationTime |
-        Export-EXData -FileName "PF_Statistics.csv"
+        Export-EXData -FileName "PF_Statistics.csv" -Query 'Get-PublicFolderStatistics'
 
-    $PF | Get-PublicFolderClientPermission |
+    Invoke-EXQuery 'Get-PublicFolderClientPermission' { $PF | Get-PublicFolderClientPermission } |
         Select-Object Identity, User,
             @{N="AccessRights";E={ ($_.AccessRights | ForEach-Object {"$_"}) -join $sep }} |
-        Export-EXData -FileName "PF_Permissions.csv"
+        Export-EXData -FileName "PF_Permissions.csv" -Query 'Get-PublicFolderClientPermission'
 
     # Mail-enabled public folders
-    $mepf = Get-MailPublicFolder -ResultSize Unlimited -ErrorAction SilentlyContinue
+    $mepf = Invoke-EXQuery 'Get-MailPublicFolder' { Get-MailPublicFolder -ResultSize Unlimited }
     $mepf | Select-Object `
         Name, Alias, PrimarySmtpAddress,
         @{N="EmailAddresses";       E={ ($_.EmailAddresses       | ForEach-Object {"$_"}) -join $sep }},
         @{N="GrantSendOnBehalfTo";  E={ ($_.GrantSendOnBehalfTo  | ForEach-Object {"$_"}) -join $sep }},
         HiddenFromAddressListsEnabled, ContentMailbox `
-        | Export-EXData -FileName "PF_MailPublicFolders.csv"
+        | Export-EXData -FileName "PF_MailPublicFolders.csv" -Query 'Get-MailPublicFolder'
 
     # SendAs on mail-enabled PFs (via ADPermission)
     $mepfSendAs = [System.Collections.Generic.List[PSObject]]::new()
     foreach ($mpf in $mepf) {
-        $adPerms = Get-ADPermission $mpf -ErrorAction SilentlyContinue |
+        $adPerms = Invoke-EXQuery 'Get-ADPermission' { Get-ADPermission $mpf } $mpf.Name |
                    Where-Object { $_.ExtendedRights -like "*Send-As*" }
         foreach ($p in $adPerms) {
             $mepfSendAs.Add([pscustomobject]@{
@@ -690,16 +771,20 @@ try {
             })
         }
     }
-    $mepfSendAs | Export-EXData -FileName "PF_MailPublicFolders_SendAs.csv"
+    $mepfSendAs | Export-EXData -FileName "PF_MailPublicFolders_SendAs.csv" -Query 'Get-MailPublicFolder', 'Get-ADPermission'
 
     # SendOnBehalf on mail-enabled PFs
     $mepf | Where-Object { $_.GrantSendOnBehalfTo } |
         Select-Object Name, PrimarySmtpAddress,
             @{N="GrantSendOnBehalfTo";E={ ($_.GrantSendOnBehalfTo | ForEach-Object {"$_"}) -join $sep }} |
-        Export-EXData -FileName "PF_MailPublicFolders_SendOnBehalf.csv"
+        Export-EXData -FileName "PF_MailPublicFolders_SendOnBehalf.csv" -Query 'Get-MailPublicFolder'
 }
 catch {
-    if (-not $PF) {
+    # Without a public folder mailbox Exchange reports ObjectNotFoundException; anything else is a failure.
+    if (-not $PF -and $_.FullyQualifiedErrorId -notmatch 'ObjectNotFoundException') {
+        Add-EXQueryError 'Get-PublicFolder' '\' $_.Exception.Message
+        Export-EXData -FileName "PF_Structure.csv" -Query 'Get-PublicFolder'
+    } elseif (-not $PF) {
         Write-Host "  No public folders found." -ForegroundColor Yellow
         [pscustomobject]@{ Info = "No public folders found" } | Export-EXData -FileName "PF_Structure.csv"
     } else {
@@ -723,7 +808,7 @@ if ($includeInboxRules) {
         $i++
         Write-Progress -Activity "Get-InboxRule" `
             -PercentComplete ($i / $total * 100) -Status "$i/$total - $($user.Alias)"
-        $rules = Get-InboxRule -Mailbox $user -ErrorAction SilentlyContinue
+        $rules = Invoke-EXQuery 'Get-InboxRule' { Get-InboxRule -Mailbox $user } $user.UserPrincipalName
         if ($rules) {
             $rules | ConvertTo-FlatObject |
                 Export-Csv (Join-Path $inboxRulesDir "$($user.Alias).csv") `
@@ -748,7 +833,7 @@ if ($includeMobileDevices) {
         $i++
         Write-Progress -Activity "Get-MobileDeviceStatistics" `
             -PercentComplete ($i / $total * 100) -Status "$i/$total - $($user.Alias)"
-        $devices = Get-MobileDeviceStatistics -Mailbox $user -ErrorAction SilentlyContinue
+        $devices = Invoke-EXQuery 'Get-MobileDeviceStatistics' { Get-MobileDeviceStatistics -Mailbox $user } $user.UserPrincipalName
         foreach ($d in $devices) {
             $mobileList.Add([pscustomobject]@{
                 UserPrincipalName   = $user.UserPrincipalName
@@ -764,7 +849,7 @@ if ($includeMobileDevices) {
         }
     }
     Write-Progress -Activity "Get-MobileDeviceStatistics" -Completed
-    $mobileList | Export-EXData -FileName "Optional_MobileDevices.csv"
+    $mobileList | Export-EXData -FileName "Optional_MobileDevices.csv" -Query 'Get-Mailbox', 'Get-MobileDeviceStatistics'
     Write-Host "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s"
 }
 #endregion Optional — Mobile Devices
@@ -799,7 +884,7 @@ if ($includeMailboxFolderPermissions) {
 # ============================================================
 Write-Host "`n## Merge & Summary ##" -ForegroundColor Cyan
 
-$mbxInfos     = Import-Csv (Join-Path $logpath ($Kunde + "_Mailboxes_Mailboxes.csv"))              -Delimiter $csvDelim
+$mbxInfos     = @(Import-Csv (Join-Path $logpath ($Kunde + "_Mailboxes_Mailboxes.csv"))             -Delimiter $csvDelim | Where-Object { -not $_.PSObject.Properties['Info'] })
 $mbxStatInfos = Import-Csv (Join-Path $logpath ($Kunde + "_Mailboxes_MailboxStatistics.csv"))       -Delimiter $csvDelim
 $arcStatInfos = Import-Csv (Join-Path $logpath ($Kunde + "_Mailboxes_MailboxStatistics_Archive.csv")) -Delimiter $csvDelim
 
@@ -860,9 +945,18 @@ Write-Host "    -> $($Kunde)_Merged_MailboxSizeSummary.txt"
 
 #endregion Merge & Summary
 
+$notDetermined = @($script:QueryErrors.Values)
+$ndFile = Join-Path $logpath ($Kunde + "_NotDetermined.csv")
+if ($notDetermined) { $notDetermined | Export-Csv $ndFile -Delimiter $csvDelim -NoTypeInformation -Encoding $csvEncoding -Force }
+else { [pscustomobject]@{ Info = 'All queries were answered' } | Export-Csv $ndFile -Delimiter $csvDelim -NoTypeInformation -Encoding $csvEncoding -Force }
+
 Pop-Location
 
 $totalSecs = [math]::Round(((Get-Date) - $runStart).TotalSeconds)
 Write-Host "`n$("=" * 60)" -ForegroundColor White
 Write-Host "All done.  Total runtime: ${totalSecs}s" -ForegroundColor Green
+if ($notDetermined) {
+    Write-Host "Incomplete: these queries failed, details in $($Kunde)_NotDetermined.csv" -ForegroundColor Yellow
+    foreach ($g in ($notDetermined | Group-Object Query)) { Write-Host "  - $($g.Name): $(($g.Group | Measure-Object Count -Sum).Sum) error(s)" -ForegroundColor Yellow }
+}
 Write-Host "Output: $logpath" -ForegroundColor Green

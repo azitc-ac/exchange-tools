@@ -38,7 +38,7 @@ Datenbankkopie aktiv ist – nämlich auf dem Server, dessen internes Transportz
 | `-SkipRemote` | nur lokal Prüfbares, wenn kein WinRM zum Zielserver besteht |
 
 Jeder Punkt wird als OK, WARN oder BAD ausgegeben; am Ende stehen die Auffälligkeiten
-gesammelt.
+gesammelt. Eine gescheiterte Abfrage steht als „nicht prüfbar“ mit dem Grund unter WARN.
 
 ## Wenn der Fehler gerade auftritt
 

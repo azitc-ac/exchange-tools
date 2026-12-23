@@ -194,8 +194,12 @@ foreach ($s in $servers) {
     $fqdn = (Get-ExchangeServer $s).Fqdn
     Write-Host "$s ($fqdn)" -ForegroundColor White
     $listen = Invoke-OnServer $s {
-        @(Get-NetTCPConnection -LocalPort 475 -State Listen -ErrorAction SilentlyContinue |
-          Select-Object LocalAddress, @{n='Process';e={(Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).Name}})
+        $err = $null
+        $tcp = @(Get-NetTCPConnection -LocalPort 475 -State Listen -ErrorAction SilentlyContinue -ErrorVariable err)
+        # ObjectNotFound heißt: kein Eintrag. Alles andere ist eine gescheiterte Abfrage.
+        $echt = @($err | Where-Object { $_.CategoryInfo.Category -ne 'ObjectNotFound' })
+        if ($echt) { return "Port 475 nicht prüfbar: $($echt[0].Exception.Message)" }
+        @($tcp | Select-Object LocalAddress, @{n='Process';e={(Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).Name}})
     }
     if ($listen -is [string]) { Line $listen 'WARN' }
     elseif (-not $listen) { Line 'NIEMAND lauscht auf Port 475 - MSExchangeDelivery läuft nicht oder ist blockiert' 'BAD' }
@@ -232,7 +236,9 @@ foreach ($s in $servers) {
     } catch { Line "AD-Abfrage fehlgeschlagen: $($_.Exception.Message)" 'WARN' }
 
     if ($thumb) {
-        $store = Get-ExchangeCertificate -Server $s -Thumbprint $thumb -ErrorAction SilentlyContinue
+        # Ganze Liste statt -Thumbprint: Exchange meldet dort auch ein unbekanntes Zertifikat als Fehler.
+        try { $store = Get-ExchangeCertificate -Server $s -ErrorAction Stop | Where-Object { $_.Thumbprint -eq $thumb } | Select-Object -First 1 }
+        catch { Line "Zertifikatspeicher nicht prüfbar: $($_.Exception.Message)" 'WARN'; continue }
         if (-not $store) { Line 'Dieses Zertifikat liegt NICHT im Speicher des Servers - die interne TLS-Aushandlung kann so nicht gelingen' 'BAD' }
         else {
             Line ("im Speicher: Status={0} | Dienste={1} | PrivateKey={2}" -f $store.Status, $store.Services, $store.HasPrivateKey) `
@@ -258,18 +264,22 @@ Section '5. Ressourcendruck (Back Pressure) und Plattenplatz'
 foreach ($s in $servers) {
     Write-Host "$s" -ForegroundColor White
     $bp = Invoke-OnServer $s {
-        $ev = Get-EventLog -LogName Application -Source MSExchangeTransport -Newest 200 -ErrorAction SilentlyContinue |
-              Where-Object { $_.EventID -in 15004, 15005, 15006, 15007 } | Select-Object -First 3
+        $evErr = $null
+        try {
+            $ev = Get-EventLog -LogName Application -Source MSExchangeTransport -Newest 200 -ErrorAction Stop |
+                  Where-Object { $_.EventID -in 15004, 15005, 15006, 15007 } | Select-Object -First 3
+        } catch { $ev = $null; if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { $evErr = $_.Exception.Message } }
         $disk = Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" |
                 Select-Object DeviceID, @{n='FreeGB';e={[math]::Round($_.FreeSpace/1GB,1)}}, @{n='PctFree';e={[math]::Round(100*$_.FreeSpace/$_.Size,1)}}
-        [pscustomobject]@{ Events = $ev; Disks = $disk }
+        [pscustomobject]@{ Events = $ev; EventError = $evErr; Disks = $disk }
     }
     if ($bp -is [string]) { Line $bp 'WARN'; continue }
     foreach ($d in $bp.Disks) {
         $lvl = if ($d.PctFree -lt 10) { 'BAD' } elseif ($d.PctFree -lt 20) { 'WARN' } else { 'OK' }
         Line ("{0} frei: {1} GB ({2} %)" -f $d.DeviceID, $d.FreeGB, $d.PctFree) $lvl
     }
-    if ($bp.Events) { foreach ($e in $bp.Events) { Line ("Back-Pressure-Ereignis {0}: {1}" -f $e.EventID, ($e.Message -split "`n")[0]) 'BAD' } }
+    if ($bp.EventError) { Line "Back-Pressure-Ereignisse nicht prüfbar: $($bp.EventError)" 'WARN' }
+    elseif ($bp.Events) { foreach ($e in $bp.Events) { Line ("Back-Pressure-Ereignis {0}: {1}" -f $e.EventID, ($e.Message -split "`n")[0]) 'BAD' } }
     else { Line 'keine Back-Pressure-Ereignisse' 'OK' }
 }
 
@@ -329,11 +339,21 @@ foreach ($s in $servers) {
     Write-Host "$s" -ForegroundColor White
     $ev = Invoke-OnServer $s {
         param($h)
-        Get-WinEvent -FilterHashtable @{ LogName = 'Application', 'System'; StartTime = (Get-Date).AddHours(-$h); Level = 1, 2, 3 } -ErrorAction SilentlyContinue |
+        # "Keine Treffer" meldet Get-WinEvent auch als Fehler (ObjectNotFound). Jeder andere Fehler
+        # geht als Text zurück, damit eine gescheiterte Abfrage nicht wie ein ruhiges Protokoll aussieht.
+        $err = $null
+        try { $alle = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application', 'System'; StartTime = (Get-Date).AddHours(-$h); Level = 1, 2, 3 } -ErrorAction SilentlyContinue -ErrorVariable err) }
+        catch { $alle = @(); $err = @($_) }
+        $echt = @($err | Where-Object { $_.CategoryInfo.Category -ne 'ObjectNotFound' })
+        if ($echt) { "Ereignisse nicht vollständig prüfbar: $($echt[0].Exception.Message)" }
+        $alle |
             Where-Object { $_.ProviderName -match 'MSExchangeTransport|MSExchangeDelivery|MSExchangeSubmission|Schannel|MSExchange Common' } |
             Select-Object -First 15 TimeCreated, ProviderName, Id, LevelDisplayName, @{n='Msg';e={ ($_.Message -split "`n")[0].Trim() }}
     } -ArgumentList @($EventHours)
-    if ($ev -is [string]) { Line $ev 'WARN'; continue }
+    $hinweis = @($ev | Where-Object { $_ -is [string] })
+    $ev = @($ev | Where-Object { $_ -and $_ -isnot [string] })
+    foreach ($t in $hinweis) { Line $t 'WARN' }
+    if (-not $ev -and $hinweis) { continue }
     if (-not $ev) { Line 'keine passenden Ereignisse' 'OK'; continue }
     # Gleiche Ereignis-ID nur einmal melden, sonst erschlaegt Routine-Rauschen die echten Funde.
     $seen = @{}

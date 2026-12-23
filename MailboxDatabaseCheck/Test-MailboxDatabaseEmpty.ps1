@@ -33,7 +33,8 @@
     Exchange 2013/2016/2019/SE, Windows PowerShell 5.1, Exchange-Verwaltungsshell.
     Exitcode: 0 = alle gewählten Datenbanken ohne blockierende Postfächer,
               1 = mindestens ein blockierendes oder unklares Postfach,
-              2 = nichts geprüft (keine Auswahl, Datenbank unbekannt).
+              2 = nichts geprüft (keine Auswahl, Datenbank unbekannt),
+              3 = mindestens eine Datenbank nicht prüfbar, weil eine Abfrage gescheitert ist.
 #>
 [CmdletBinding()]
 param(
@@ -130,6 +131,9 @@ function Get-DatabaseOccupant {
     <#
         Sammelt alles, was in einer Datenbank liegt. Exchange-Aufrufe nur über Get-Mailbox und
         Get-MailboxStatistics, damit der Test sie durch Attrappen ersetzen kann.
+        -ErrorAction Stop steht an jeder Abfrage: In der Exchange-Verwaltungsshell sind die Cmdlets
+        importiert und richten sich nicht nach $ErrorActionPreference des Skripts. Ohne den Parameter
+        sähe eine gescheiterte Abfrage aus wie eine leere Datenbank.
         $AllMailboxes: einmal organisationsweit gelesen, für Archive, deren primäres Postfach in
         einer anderen Datenbank liegt (ArchiveDatabase zeigt hierher).
     #>
@@ -142,7 +146,7 @@ function Get-DatabaseOccupant {
 
     # Postfächer ohne Schalter. Discovery-Postfächer kommen hier mit und werden nur einmal
     # gezählt - unter ihrem eigenen Typ.
-    foreach ($m in @(Get-Mailbox -Database $Database -ResultSize Unlimited)) {
+    foreach ($m in @(Get-Mailbox -Database $Database -ResultSize Unlimited -ErrorAction Stop)) {
         $id = ConvertTo-PsLiteral "$($m.Identity)"
         if ("$($m.RecipientTypeDetails)" -eq 'DiscoveryMailbox') {
             $funde.Add((New-Occupant $Database 'Discovery' "$($m.RecipientTypeDetails)" $m.DisplayName "$($m.Identity)" 'ja' "Remove-Mailbox -Identity $id"))
@@ -159,14 +163,14 @@ function Get-DatabaseOccupant {
         @{ Schalter = 'Monitoring';   Typ = 'Monitoring';   Blockiert = 'unklar'; Befehl = 'Disable-Mailbox -Identity {0}   (Health-Postfach)' }
     )
     foreach ($s in $sonder) {
-        $p = @{ Database = $Database; ResultSize = 'Unlimited'; $s.Schalter = $true }
+        $p = @{ Database = $Database; ResultSize = 'Unlimited'; ErrorAction = 'Stop'; $s.Schalter = $true }
         foreach ($m in @(Get-Mailbox @p)) {
             $funde.Add((New-Occupant $Database $s.Typ "$($m.RecipientTypeDetails)" $m.DisplayName "$($m.Identity)" $s.Blockiert ($s.Befehl -f (ConvertTo-PsLiteral "$($m.Identity)"))))
         }
     }
 
     # Archive: beide Wege wie in Microsofts Anleitung, doppelte Treffer nur einmal.
-    $archive = @(Get-Mailbox -Archive -Database $Database -ResultSize Unlimited)
+    $archive = @(Get-Mailbox -Archive -Database $Database -ResultSize Unlimited -ErrorAction Stop)
     $archive += @($AllMailboxes | Where-Object { "$($_.ArchiveDatabase)" -eq $Database })
     $gesehen = @{}
     foreach ($m in $archive) {
@@ -178,7 +182,7 @@ function Get-DatabaseOccupant {
 
     # Getrennte Postfächer liest nur Get-MailboxStatistics - und das nur bei eingehängter DB.
     if ($Mounted) {
-        foreach ($st in @(Get-MailboxStatistics -Database $Database | Where-Object { "$($_.DisconnectReason)" -in 'SoftDeleted', 'Disabled' })) {
+        foreach ($st in @(Get-MailboxStatistics -Database $Database -ErrorAction Stop | Where-Object { "$($_.DisconnectReason)" -in 'SoftDeleted', 'Disabled' })) {
             $funde.Add((New-Occupant $Database "$($st.DisconnectReason)" '' $st.DisplayName "$($st.MailboxGuid)" 'nein' 'blockiert nicht; Inhalt geht mit der Datenbank verloren (bei Bedarf vorher New-MailboxRestoreRequest)'))
         }
     }
@@ -192,9 +196,13 @@ function Get-DatabaseOccupant {
 # ------------------------------------------------------------------------------------------
 
 # Bei mehreren Domänen sonst nur die eigene - Postfächer anderer Domänen fehlten in der Liste.
-Set-ADServerSettings -ViewEntireForest $true
-
-$alleDbs = @(Get-MailboxDatabase -Status)
+try {
+    Set-ADServerSettings -ViewEntireForest $true -ErrorAction Stop
+    $alleDbs = @(Get-MailboxDatabase -Status -ErrorAction Stop)
+} catch {
+    Write-Warning "Nicht prüfbar, die Datenbanken lassen sich nicht abfragen: $($_.Exception.Message)"
+    exit 3
+}
 if ($Database) {
     $unbekannt = @($Database | Where-Object { $_ -notin @($alleDbs.Name) })
     if ($unbekannt) {
@@ -217,9 +225,14 @@ if ($Database) {
 }
 
 # Einmal für alle Datenbanken: Archive, deren Hauptpostfach woanders liegt.
-$alleMbx = @(Get-Mailbox -ResultSize Unlimited | Where-Object { $_.ArchiveDatabase })
+try { $alleMbx = @(Get-Mailbox -ResultSize Unlimited -ErrorAction Stop | Where-Object { $_.ArchiveDatabase }) }
+catch {
+    Write-Warning "Nicht prüfbar, die Postfächer der Organisation lassen sich nicht abfragen: $($_.Exception.Message)"
+    exit 3
+}
 
 $ergebnis = @()
+$nichtPruefbar = @()
 foreach ($db in $wahl) {
     Write-Host ''
     Write-Host "Prüfe Datenbank: $($db.Name)" -ForegroundColor Cyan
@@ -228,10 +241,20 @@ foreach ($db in $wahl) {
         Write-Warning "$($db.Name) ist nicht eingehängt: getrennte Postfächer (soft-deleted, disabled) lassen sich nicht prüfen."
     }
 
-    $funde = @(Get-DatabaseOccupant -Database $db.Name -AllMailboxes $alleMbx -Mounted $mounted)
+    try { $funde = @(Get-DatabaseOccupant -Database $db.Name -AllMailboxes $alleMbx -Mounted $mounted) }
+    catch {
+        $nichtPruefbar += $db.Name
+        Write-Host "  NICHT PRÜFBAR: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host '  Ob die Datenbank leer ist, steht nicht fest. Nicht entfernen, bevor die Abfrage gelingt.' -ForegroundColor Red
+        continue
+    }
     $ergebnis += $funde
     $block = @($funde | Where-Object { $_.Blockiert -ne 'nein' })
 
+    if (-not $funde -and -not $mounted) {
+        Write-Host '  Keine blockierenden Postfächer. Ob getrennte Postfächer darin liegen, ist nicht prüfbar, solange die Datenbank nicht eingehängt ist.' -ForegroundColor Yellow
+        continue
+    }
     if (-not $funde) {
         Write-Host '  Leer. Die Datenbank kann entfernt werden.' -ForegroundColor Green
         continue
@@ -249,4 +272,6 @@ foreach ($db in $wahl) {
 }
 
 if ($PassThru) { $ergebnis }
-if (@($ergebnis | Where-Object { $_.Blockiert -ne 'nein' }).Count -gt 0) { exit 1 } else { exit 0 }
+if (@($ergebnis | Where-Object { $_.Blockiert -ne 'nein' }).Count -gt 0) { exit 1 }
+if ($nichtPruefbar) { Write-Warning ("Nicht prüfbar: {0}" -f ($nichtPruefbar -join ', ')); exit 3 }
+exit 0

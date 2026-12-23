@@ -23,6 +23,9 @@ Der Ablauf ist immer derselbe: Ist-Zustand aufnehmen → Diagnose → Zusammenfa
 nach Bestätigung → Änderungsprotokoll → Vorher/Nachher-Vergleich → Prüfung. Mit `-DiagnoseOnly`
 endet er nach der Zusammenfassung.
 
+Scheitert eine Abfrage, steht der Punkt mit dem Grund unter „Not checked“ statt als OK. Beim Beheben
+bleibt dann unverändert, was von dieser Abfrage abhängt, und die Meldung sagt es.
+
 Geprüft und behoben werden die Ursachen, die in der Praxis dahinterstecken:
 
 1. **Privater Schlüssel im CNG-Speicher (KSP) statt im Legacy-CSP.** Der Transportdienst kommt mit

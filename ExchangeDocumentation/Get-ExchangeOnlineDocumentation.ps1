@@ -1,4 +1,4 @@
-<#
+﻿<#
     Get-ExchangeOnlineDocumentation.ps1 (v3.1)
     Purpose: Export a structured Exchange Online documentation set (CSV/TXT) in one run.
 
@@ -1127,8 +1127,18 @@ function Get-EXOTenantBasics {
         $mxList = New-Object 'System.Collections.Generic.List[PSObject]'
         try {
             foreach ($domain in (Get-AcceptedDomain -ErrorAction Stop)) {
-                $mx = Resolve-DnsName -Name $domain.DomainName -Type MX -ErrorAction SilentlyContinue |
-                      Where-Object { $_.Type -eq 'MX' } | Sort-Object Preference
+                $noMx = "(no MX record)"
+                $mx = $null
+                try {
+                    $mx = Resolve-DnsName -Name $domain.DomainName -Type MX -ErrorAction Stop |
+                          Where-Object { $_.Type -eq 'MX' } | Sort-Object Preference
+                } catch {
+                    # 9003 = name does not exist, 9501 = no such record. Anything else is a failed lookup.
+                    if ($_.Exception.NativeErrorCode -notin 9003, 9501) {
+                        $noMx = "(not determined: $($_.Exception.Message))"
+                        Add-EXOError -Scope "Resolve-DnsName" -Target "$($domain.DomainName)" -Message $_.Exception.Message
+                    }
+                }
                 if ($mx) {
                     foreach ($r in $mx) {
                         $mxList.Add([pscustomobject]@{
@@ -1146,7 +1156,7 @@ function Get-EXOTenantBasics {
                         DomainName     = [string]$domain.DomainName
                         DomainType     = [string]$domain.DomainType
                         IsDefault      = $domain.Default
-                        MXHost         = "(no MX record)"
+                        MXHost         = $noMx
                         Preference     = ""
                     })
                 }
