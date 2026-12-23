@@ -15,7 +15,8 @@
          the internal transport certificate (msExchServerInternalTLSCert), Yes or -Force
          replaces it. In a non-interactive session the question throws instead.
       4. Receive Connectors with a hard-coded TlsCertificateName pointing to an
-         old thumbprint, which overrides the default SMTP certificate.
+         superseded, expired or missing certificate, which overrides the default SMTP
+         certificate. Connectors that name another valid certificate are only listed.
       5. Stale expired certificates still carrying the SMTP service flag.
       6. Transport services holding a handle on the previous certificate.
       7. Internal transport certificate pointing to a certificate that is gone from
@@ -30,8 +31,8 @@
     explicit prompt. Nothing is changed without confirmation.
 
 .PARAMETER Thumbprint
-    Target certificate thumbprint. If omitted, an interactive selection dialog
-    is shown listing all Exchange certificates.
+    Target certificate thumbprint. If omitted, a numbered list of all Exchange
+    certificates is shown; Enter takes the newest valid CA-issued one.
 
 .PARAMETER WorkingFolder
     Folder used for temporary PFX export during CSP conversion.
@@ -89,6 +90,144 @@ if ($KeepDefaultSmtp -and $RestoreSelfSignedDefault) {
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
 $script:Version = '1.2.0'
 
+# Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
+$script:ToolLanguage = 'en'
+$script:ToolIsGui    = $false
+# <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
+#                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
+# Erwartet davor gesetzt:
+#   $script:ToolLanguage = 'de'|'en'      (Sprache der Rückfragen, Vorgabe de)
+#   $script:ToolIsGui    = $true|$false   (bei $true keine Konsolenausgabe)
+
+function Get-ToolText([string]$De, [string]$En) { if ($script:ToolLanguage -eq 'en') { $En } else { $De } }
+
+# Kann hier jemand antworten? Geplante Aufgaben, Dienste, -NonInteractive und umgeleitete Eingaben nicht.
+function Test-ToolInteractive {
+    if (-not [Environment]::UserInteractive) { return $false }
+    if (@([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^[-/]noni' }).Count) { return $false }
+    try { return -not [Console]::IsInputRedirected } catch { return $true }
+}
+
+# Fragt einen Wert ab, bis er passt. -Check gibt bei einem Fehler den Hinweistext zurück, sonst nichts.
+function Read-ToolValue {
+    param(
+        [Parameter(Mandatory)][string]$Prompt,
+        [string]$Default,
+        [scriptblock]$Check,
+        [switch]$Optional,
+        [string]$ParameterName
+    )
+    if (-not (Test-ToolInteractive)) {
+        if ($Optional -or $Default) { return $Default }
+        throw (Get-ToolText "Ohne Rückfrage muss die Angabe als Parameter -$ParameterName kommen. Es fehlt: $Prompt" `
+                            "Without a prompt, the value must be passed as parameter -$ParameterName. Missing: $Prompt")
+    }
+    $hint = if ($Default) { " [$Default]" } elseif ($Optional) { Get-ToolText ' (leer = überspringen)' ' (empty = skip)' } else { '' }
+    while ($true) {
+        # Anführungszeichen entfernen: "Als Pfad kopieren" im Explorer setzt sie um den Pfad.
+        $value = "$(Read-Host "$Prompt$hint")".Trim().Trim('"')
+        if (-not $value) { $value = $Default }
+        if (-not $value) {
+            if ($Optional) { return '' }
+            Write-Host (Get-ToolText '  Hier wird eine Angabe gebraucht.' '  A value is needed here.') -ForegroundColor Yellow
+            continue
+        }
+        $problem = if ($Check) { & $Check $value }
+        if (-not $problem) { return $value }
+        Write-Host "  $problem" -ForegroundColor Yellow
+    }
+}
+
+# Auswahl aus einer nummerierten Liste, gibt den Index ab 0 zurück.
+function Read-ToolChoice {
+    param(
+        [Parameter(Mandatory)][string]$Prompt,
+        [Parameter(Mandatory)][string[]]$Options,
+        [int]$Default = 0,
+        [string]$ParameterName
+    )
+    if (-not (Test-ToolInteractive)) {
+        throw (Get-ToolText "Ohne Rückfrage muss die Auswahl als Parameter kommen: $ParameterName. Es fehlt: $Prompt" `
+                            "Without a prompt, the choice must be passed as a parameter: $ParameterName. Missing: $Prompt")
+    }
+    Write-Host "`n$Prompt" -ForegroundColor Cyan
+    for ($i = 0; $i -lt $Options.Count; $i++) { Write-Host ('  {0}  {1}' -f ($i + 1), $Options[$i]) }
+    while ($true) {
+        $value = "$(Read-Host "$(Get-ToolText 'Nummer' 'Number') [$($Default + 1)]")".Trim()
+        if (-not $value) { return $Default }
+        $number = 0
+        if ([int]::TryParse($value, [ref]$number) -and $number -ge 1 -and $number -le $Options.Count) { return $number - 1 }
+        Write-Host (Get-ToolText "  Bitte eine Zahl von 1 bis $($Options.Count)." "  Please enter a number from 1 to $($Options.Count).") -ForegroundColor Yellow
+    }
+}
+
+# Ja/Nein-Frage. Ohne Bediener gilt die Vorgabe, deshalb bei Änderungen -DefaultYes weglassen.
+function Read-ToolYesNo {
+    param([Parameter(Mandatory)][string]$Prompt, [switch]$DefaultYes)
+    if (-not (Test-ToolInteractive)) { return [bool]$DefaultYes }
+    $hint = if ($DefaultYes) { Get-ToolText '[J/n]' '[Y/n]' } else { Get-ToolText '[j/N]' '[y/N]' }
+    while ($true) {
+        $value = "$(Read-Host "$Prompt $hint")".Trim()
+        if (-not $value) { return [bool]$DefaultYes }
+        if ($value -match '^(j|ja|y|yes)$') { return $true }
+        if ($value -match '^(n|nein|no)$') { return $false }
+    }
+}
+
+# Bietet am Ende an, einen Bericht oder Ordner zu öffnen. Ohne Bediener geschieht nichts.
+function Open-ToolResult([string]$Path) {
+    if (-not (Test-ToolInteractive) -or -not (Test-Path -LiteralPath $Path)) { return }
+    if (Read-ToolYesNo -Prompt (Get-ToolText 'Ergebnis jetzt öffnen?' 'Open the result now?') -DefaultYes) { Invoke-Item -LiteralPath $Path }
+}
+
+# Sorgt dafür, dass ein Modul aus der PowerShell Gallery in ausreichender Fassung da ist.
+# Fehlt es, wird es für den angemeldeten Benutzer installiert. Gibt das Modul zurück, sonst Abbruch mit Grund.
+function Install-ToolModule {
+    param([Parameter(Mandatory)][string]$Name, [string]$MinimumVersion = '0.0')
+    $find = { Get-Module -ListAvailable $Name | Where-Object { $_.Version -ge [Version]$MinimumVersion } |
+              Sort-Object Version -Descending | Select-Object -First 1 }
+    $module = & $find
+    if ($module) { return $module }
+
+    $text = Get-ToolText "Das Modul $Name fehlt oder ist zu alt und wird jetzt für deinen Benutzer installiert. Das dauert etwa eine Minute." `
+                         "The module $Name is missing or too old and is now being installed for your user. This takes about a minute."
+    if (-not $script:ToolIsGui) { Write-Host $text -ForegroundColor Cyan }
+    Write-Progress -Activity $Name -Status $text
+    try {
+        if ($PSVersionTable.PSEdition -ne 'Core') {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            # Ohne diesen Anbieter fragt Install-Module nach, in einem Fenster ohne Konsole bliebe es dabei stehen.
+            if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [Version]'2.8.5.201' })) {
+                $null = Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force -ErrorAction Stop
+            }
+        }
+        Install-Module -Name $Name -MinimumVersion $MinimumVersion -Scope CurrentUser -Repository PSGallery -Force -AllowClobber -ErrorAction Stop
+    } catch {
+        throw (Get-ToolText "Das Modul $Name ließ sich nicht installieren: $($_.Exception.Message)`n`nOhne Internetzugang auf einem anderen Rechner laden (Save-Module $Name) und in einen Ordner aus `$env:PSModulePath kopieren." `
+                            "The module $Name could not be installed: $($_.Exception.Message)`n`nWithout internet access, download it on another computer (Save-Module $Name) and copy it to a folder in `$env:PSModulePath.")
+    } finally { Write-Progress -Activity $Name -Completed }
+
+    $module = & $find
+    if (-not $module) {
+        throw (Get-ToolText "Das Modul $Name wurde installiert, ist aber nicht auffindbar. Bitte ein neues PowerShell-Fenster öffnen und erneut starten." `
+                            "The module $Name was installed but cannot be found. Please open a new PowerShell window and start again.")
+    }
+    $module
+}
+
+# Nach "Mit PowerShell ausführen" schließt sich das Fenster sofort. Dann auf Enter warten, sonst nicht.
+function Wait-ToolWindow {
+    if (-not (Test-ToolInteractive)) { return }
+    try {
+        $me = Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction Stop
+        $parent = Get-Process -Id $me.ParentProcessId -ErrorAction Stop
+        if ($parent.ProcessName -ne 'explorer' -or $me.CommandLine -notmatch '\.ps1' -or $me.CommandLine -match '-noe') { return }
+    } catch { return }
+    $null = Read-Host (Get-ToolText "`nFertig. Enter schließt das Fenster" "`nDone. Press Enter to close the window")
+}
+# </prolog:start>
+
+
 
 #region ---------------------------------------------------------- Helper functions
 
@@ -136,10 +275,26 @@ function Confirm-Write {
         switch ($answer.ToLower()) {
             'y' { return $true }
             'n' { Write-Info 'Skipped by user.'; return $false }
-            'a' { Write-Warn 'Aborted by user.'; exit 1 }
+            'a' { Stop-ByUser }
             default { Write-Host 'Please enter y, n or a.' -ForegroundColor Red }
         }
     } while ($true)
+}
+
+function Stop-ByUser {
+    # Changes made before the abort stay in place, so name them and what is still missing.
+    Write-Warn 'Aborted by user.'
+    if ($script:ChangeLog.Count) {
+        Write-Host 'Already changed before the abort:' -ForegroundColor Yellow
+        foreach ($entry in $script:ChangeLog) { Write-Host "  * $entry" -ForegroundColor Yellow }
+        if ($restartRequired) {
+            Write-Warn 'Not active until the transport services are restarted:'
+            Write-Host '        Restart-Service MSExchangeTransport, MSExchangeFrontEndTransport' -ForegroundColor Gray
+        }
+    }
+    else { Write-Info 'No changes were applied.' }
+    Wait-ToolWindow
+    exit 1
 }
 
 function Add-ChangeLogEntry {
@@ -162,9 +317,21 @@ function Find-ExchangeCertificate {
 }
 
 function Test-ExchangeShell {
+    # Started outside the Exchange Management Shell, the snap-in is loaded here.
+    if (-not (Get-Command Get-ExchangeCertificate -ErrorAction SilentlyContinue)) {
+        if ($PSVersionTable.PSEdition -eq 'Core') {
+            Write-Problem 'This script needs Windows PowerShell 5.1. Start it with powershell.exe instead of pwsh.exe.'
+            return $false
+        }
+        $snapin = 'Microsoft.Exchange.Management.PowerShell.SnapIn'
+        if (Get-PSSnapin -Registered -Name $snapin -ErrorAction SilentlyContinue) {
+            try { Add-PSSnapin $snapin -ErrorAction Stop }
+            catch { Write-Problem "The Exchange snap-in could not be loaded: $($_.Exception.Message)" }
+        }
+    }
     if (-not (Get-Command Get-ExchangeCertificate -ErrorAction SilentlyContinue)) {
         Write-Problem 'Exchange cmdlets are not available in this session.'
-        Write-Info    'Run this script from the Exchange Management Shell.'
+        Write-Info    'Run this script on an Exchange server.'
         return $false
     }
     return $true
@@ -174,6 +341,18 @@ function Test-Elevation {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     $pr = New-Object Security.Principal.WindowsPrincipal($id)
     return $pr.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Restart-Elevated {
+    # Starts the script again with administrative rights and the same parameters.
+    param([Collections.IDictionary]$Parameters)
+    $list = @('-NoProfile', '-NoExit', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"")
+    foreach ($k in $Parameters.Keys) {
+        if ($Parameters[$k] -is [switch]) { if ($Parameters[$k]) { $list += "-$k" } }
+        else { $list += @("-$k", "`"$($Parameters[$k])`"") }
+    }
+    Write-Info 'Administrative rights are needed. Restarting in a new window ...'
+    Start-Process -FilePath powershell.exe -Verb RunAs -ArgumentList $list -ErrorAction Stop
 }
 
 function Get-CertificateProviderName {
@@ -581,9 +760,17 @@ function Select-ExchangeCertificate {
 
     $table | Format-Table -AutoSize | Out-String -Width 220 | Write-Host
 
+    # Suggestion: the CA-issued certificate that is valid now and expires last.
+    $suggested = 0
+    for ($i = 0; $i -lt $certs.Count -and -not $suggested; $i++) {
+        if (-not $certs[$i].IsSelfSigned -and $certs[$i].NotAfter -gt (Get-Date) -and $certs[$i].NotBefore -le (Get-Date)) { $suggested = $i + 1 }
+    }
+    $hint = if ($suggested) { " [$suggested]" } else { '' }
+
     do {
-        $choice = Read-Host "Enter number 1-$($certs.Count) (or 'a' to abort)"
-        if ($choice -eq 'a') { Write-Warn 'Aborted by user.'; exit 1 }
+        $choice = Read-Host "Enter number 1-$($certs.Count), or 'a' to abort$hint"
+        if ($choice -eq 'a') { Stop-ByUser }
+        if (-not $choice -and $suggested) { $choice = "$suggested" }
         $parsed = 0
         $valid = [int]::TryParse($choice, [ref]$parsed) -and $parsed -ge 1 -and $parsed -le $certs.Count
         if (-not $valid) { Write-Host 'Invalid selection.' -ForegroundColor Red }
@@ -600,6 +787,43 @@ function Get-TlsCertificateName {
     return ('<I>{0}<S>{1}' -f $Certificate.Issuer, $Certificate.Subject)
 }
 
+function Get-ConnectorBindingState {
+    <#
+        Judges the TlsCertificateName of a Receive Connector. Pure function (no Exchange calls).
+          Match      - names the target certificate
+          Superseded - names another certificate with the subject of the target (earlier issuer)
+          Stale      - names a certificate that is missing or expired on this server
+          Other      - names a different, valid certificate: deliberate, leave it alone
+    #>
+    param([string]$TlsName, $Target, [object[]]$Certificates)
+    $norm = { param($s) ("$s" -replace '\s', '').ToUpperInvariant() }
+    $name = & $norm $TlsName
+    if ($name -eq (& $norm (Get-TlsCertificateName -Certificate $Target))) { return 'Match' }
+    if ($name.EndsWith((& $norm "<S>$($Target.Subject)"))) { return 'Superseded' }
+    $valid = @($Certificates | Where-Object { $_.NotAfter -gt (Get-Date) -and (& $norm (Get-TlsCertificateName -Certificate $_)) -eq $name })
+    if ($valid.Count) { return 'Other' }
+    return 'Stale'
+}
+
+function Get-ConnectorReport {
+    <#
+        Receive Connectors with a TlsCertificateName and their state. Connectors of other servers
+        get the state 'Remote': their certificate store is not known here. Throws if a query fails.
+    #>
+    param([Parameter(Mandatory = $true)]$Target)
+    $certs = @(Get-ExchangeCertificate -ErrorAction Stop)
+    foreach ($rc in @(Get-ReceiveConnector -ErrorAction Stop)) {
+        if (-not $rc.TlsCertificateName) { continue }
+        $server = ($rc.Identity.ToString() -split '\\')[0]
+        [PSCustomObject]@{
+            Identity = $rc.Identity
+            Current  = $rc.TlsCertificateName.ToString()
+            State    = if ($server -ne $env:COMPUTERNAME) { 'Remote' }
+                       else { Get-ConnectorBindingState -TlsName $rc.TlsCertificateName.ToString() -Target $Target -Certificates $certs }
+        }
+    }
+}
+
 #endregion
 
 #region ---------------------------------------------------------- Preflight
@@ -611,16 +835,29 @@ Write-Info "Run as        : $env:USERDOMAIN\$env:USERNAME"
 Write-Info "Mode          : $(if ($DiagnoseOnly) { 'DIAGNOSE ONLY (read-only)' } else { 'INTERACTIVE (write operations require confirmation)' })"
 Write-Info "Working folder: $WorkingFolder"
 
-if (-not (Test-ExchangeShell)) { exit 1 }
-
 if (-not (Test-Elevation)) {
+    if ((Test-ToolInteractive) -and $PSCommandPath) {
+        try { Restart-Elevated -Parameters $PSBoundParameters; exit 0 }
+        catch { Write-Problem "Restarting with administrative rights failed: $($_.Exception.Message)" }
+    }
     Write-Problem 'This script must run elevated (Run as Administrator).'
+    Wait-ToolWindow
     exit 1
+}
+if (-not (Test-ExchangeShell)) { Wait-ToolWindow; exit 1 }
+
+if (-not (Test-ToolInteractive)) {
+    if (-not $Thumbprint) { Write-Problem 'No certificate given. Without an operator, pass -Thumbprint.'; exit 1 }
+    if (-not $DiagnoseOnly) {
+        Write-Warn 'Nobody can confirm changes in this session. Running as -DiagnoseOnly.'
+        $DiagnoseOnly = $true
+    }
 }
 Write-Ok 'Exchange Management Shell detected and session is elevated.'
 
 if (-not (Test-Path $WorkingFolder)) {
     Write-Problem "Working folder does not exist: $WorkingFolder"
+    Wait-ToolWindow
     exit 1
 }
 
@@ -639,16 +876,20 @@ if ($Thumbprint) {
     try { $target = Find-ExchangeCertificate -Thumbprint $Thumbprint }
     catch {
         Write-Problem "The Exchange certificates cannot be read: $($_.Exception.Message)"
+        Wait-ToolWindow
         exit 1
     }
     if (-not $target) {
         Write-Problem "Certificate with thumbprint '$Thumbprint' not found."
+        Wait-ToolWindow
         exit 1
     }
 }
 else {
-    $target = Select-ExchangeCertificate
-    if (-not $target) { exit 1 }
+    try { $target = Select-ExchangeCertificate }
+    catch { $target = $null; Write-Problem "The Exchange certificates cannot be read: $($_.Exception.Message)" }
+    if (-not $target) { Wait-ToolWindow; exit 1 }
+    Write-Info "Next time directly: .\$(Split-Path $PSCommandPath -Leaf) -Thumbprint $($target.Thumbprint)"
 }
 
 Write-Section 'Target certificate'
@@ -774,27 +1015,15 @@ else {
 }
 
 # --- Check 7: Receive Connector TlsCertificateName ---------------------------
-$expectedTlsName = Get-TlsCertificateName -Certificate $target
-$connectors = @()
+$connectorReport = @()
 $queryError = $null
-try { $connectors = @(Get-ReceiveConnector -ErrorAction Stop) } catch { $queryError = $_.Exception.Message }
-$mismatchedConnectors = New-Object System.Collections.ArrayList
-
-foreach ($rc in $connectors) {
-    $current = if ($rc.TlsCertificateName) { $rc.TlsCertificateName.ToString() } else { $null }
-    if ($current -and $current -ne $expectedTlsName) {
-        [void]$mismatchedConnectors.Add(
-            [PSCustomObject]@{
-                Identity = $rc.Identity.ToString()
-                Current  = $current
-            }
-        )
-    }
-}
+try { $connectorReport = @(Get-ConnectorReport -Target $target) } catch { $queryError = $_.Exception.Message }
+$mismatchedConnectors = @($connectorReport | Where-Object { $_.State -in 'Superseded', 'Stale' })
+$otherConnectors      = @($connectorReport | Where-Object { $_.State -in 'Other', 'Remote' })
 
 if ($queryError) { Add-Unchecked 'Receive Connector TlsCertificateName' $queryError }
 elseif ($mismatchedConnectors.Count -gt 0) {
-    Write-Problem "$($mismatchedConnectors.Count) Receive Connector(s) have a hard-coded TlsCertificateName that does NOT match the target certificate."
+    Write-Problem "$($mismatchedConnectors.Count) Receive Connector(s) name a certificate that is superseded, expired or missing."
     Write-Info 'Enable-ExchangeCertificate has no effect on these connectors.'
     foreach ($m in $mismatchedConnectors) {
         Write-Host "         $($m.Identity)" -ForegroundColor Yellow
@@ -804,6 +1033,11 @@ elseif ($mismatchedConnectors.Count -gt 0) {
 }
 else {
     Write-Ok 'No Receive Connector has a conflicting TlsCertificateName binding.'
+}
+foreach ($o in $otherConnectors) {
+    $why = if ($o.State -eq 'Remote') { 'belongs to another server, run the script there to check it' } else { 'names a different valid certificate, which can be intended. It is not changed' }
+    Write-Info "$($o.Identity) $why."
+    Write-Host "           current : $($o.Current)" -ForegroundColor DarkGray
 }
 
 # --- Check 8: internal transport (default SMTP) certificate ------------------
@@ -860,6 +1094,7 @@ if ($script:Unchecked.Count -gt 0) {
 
 if ($DiagnoseOnly) {
     Write-Section 'DiagnoseOnly mode - no changes were made'
+    Wait-ToolWindow
     return
 }
 
@@ -868,6 +1103,7 @@ if ($issues.Count -eq 0 -and -not $RestoreSelfSignedDefault) {
     else { Write-Info 'Nothing to remediate.' }
     $after = Get-SmtpCertificateSnapshot
     Show-SmtpCertificateSnapshot -Snapshot $after -Label 'AFTER (unchanged)'
+    Wait-ToolWindow
     return
 }
 
@@ -886,11 +1122,13 @@ if ($issues -contains 'NoPrivateKey') {
     Write-Problem 'Cannot remediate: the certificate has no private key.'
     Write-Info    'Re-request the certificate using New-ExchangeCertificate -GenerateRequest'
     Write-Info    'so the key is created in the correct CSP from the start.'
+    Wait-ToolWindow
     return
 }
 
 if ($issues -contains 'Expired') {
     Write-Problem 'Cannot remediate: the certificate is expired. Obtain a new certificate first.'
+    Wait-ToolWindow
     return
 }
 
@@ -1006,6 +1244,7 @@ if ($issues -contains 'CngProvider') {
         try { $activeCert = Find-ExchangeCertificate -Thumbprint $activeThumbprint } catch { $queryError = $_.Exception.Message }
         if (-not $activeCert) {
             Write-Problem "Could not reload the certificate after conversion ($queryError). Aborting."
+            Wait-ToolWindow
             return
         }
     }
@@ -1293,11 +1532,7 @@ try {
     if (-not $activeCert) { throw "certificate $activeThumbprint not found" }
     $newTlsName = Get-TlsCertificateName -Certificate $activeCert
     $connectorsToFix = @(
-        Get-ReceiveConnector -ErrorAction Stop |
-            Where-Object {
-                $_.TlsCertificateName -and
-                $_.TlsCertificateName.ToString() -ne $newTlsName
-            }
+        Get-ConnectorReport -Target $activeCert | Where-Object { $_.State -in 'Superseded', 'Stale' }
     )
 }
 catch {
@@ -1311,7 +1546,7 @@ if ($activeCert) {
 
         $ok = Confirm-Write `
             -Action 'Update TlsCertificateName on a Receive Connector' `
-            -Detail ("Connector: {0}`n                 old: {1}`n                 new: {2}" -f $rc.Identity, $rc.TlsCertificateName, $newTlsName) `
+            -Detail ("Connector: {0}`n                 old: {1}`n                 new: {2}" -f $rc.Identity, $rc.Current, $newTlsName) `
             -Impact 'Binds this connector explicitly to the target certificate. A hard-coded stale binding here overrides the default SMTP certificate.'
 
         if ($ok) {
@@ -1417,5 +1652,6 @@ Write-Host ''
 Write-Info 'Or check the Exchange transport log for TLS negotiation:'
 Write-Host '  Get-Content "$env:ExchangeInstallPath\TransportRoles\Logs\FrontEnd\ProtocolLog\SmtpReceive\*.log" -Tail 50' -ForegroundColor Gray
 Write-Host ''
+Wait-ToolWindow
 
 #endregion

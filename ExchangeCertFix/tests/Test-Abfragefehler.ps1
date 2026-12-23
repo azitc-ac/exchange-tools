@@ -29,6 +29,8 @@ $ersatz = @'
 function Clear-Host { }
 function Test-ExchangeShell { $true }
 function Test-Elevation { $true }
+function Test-ToolInteractive { -not $global:Cf.OhneBediener }
+function Wait-ToolWindow { }
 function Get-CertificateProviderName { param($Thumbprint) [pscustomobject]@{ HasPrivateKey = $true; IsCng = $false; ProviderName = 'x'; KeyContainer = '' } }
 function Get-PrivateKeyFilePath { param($Thumbprint) }
 function Get-InternalTransportCertificate { param($Server) [pscustomobject]@{ Thumbprint = $global:Cf.Selbst; Subject = 'CN=x'; NotAfter = (Get-Date).AddYears(1); IsSelfSigned = $true; InStore = $true; Error = $null } }
@@ -53,7 +55,7 @@ $modul = New-Module -Name CfAttrappe {
         [CmdletBinding()] param()
         $global:Cf.C++
         if ($global:Cf.C -ge $global:Cf.ConnAb) { Write-Error 'RPC-Fehler'; return }
-        [pscustomobject]@{ Identity = 'EX01\Default'; TlsCertificateName = $global:Cf.Tls }
+        [pscustomobject]@{ Identity = "$env:COMPUTERNAME\Default"; TlsCertificateName = $global:Cf.Tls }
     }
     function Set-ReceiveConnector { [CmdletBinding()] param($Identity, $TlsCertificateName) $global:Cf.Gesetzt += $Identity }
     function Enable-ExchangeCertificate { throw 'darf nicht laufen' }
@@ -84,16 +86,18 @@ try {
     Lauf @{ ConnAb = 1 }
     Check 'ohne Befund, aber mit Lücke: nicht "Nothing to remediate"' ($aus -notmatch 'Nothing to remediate' -and $aus -match 'run again')
     Lauf @{ Tls = '<I>CN=CA<S>CN=alt' }
-    Check 'veraltete Bindung wird umgestellt' (($global:Cf.Gesetzt -join ',') -eq 'EX01\Default')
+    Check 'veraltete Bindung wird umgestellt' (($global:Cf.Gesetzt -join ',') -eq "$env:COMPUTERNAME\Default")
     Lauf @{ Tls = '<I>CN=CA<S>CN=alt'; ConnAb = 3 }
     Check 'Connector-Abfrage scheitert beim Beheben: Meldung statt Stille' ($global:Cf.Gesetzt.Count -eq 0 -and $aus -match 'NOT updated.*RPC-Fehler' -and $aus -match 'Not checked or not done')
     Lauf @{ Dienste = 'IIS' }
     Check 'fehlender SMTP-Dienst wird angeboten' (@($global:Cf.Gefragt | Where-Object { $_ -match 'service|Enable|SMTP' }).Count -ge 1)
-    Lauf @{ Dienste = 'IIS'; ZertAb = 6 }
+    Lauf @{ Dienste = 'IIS'; ZertAb = 7 }
     Check 'Zertifikatliste scheitert beim Beheben: nichts angeboten, Meldung' ($global:Cf.Gefragt.Count -eq 0 -and $aus -match 'default certificate, NOT changed.*RPC-Fehler')
     Check 'Vergleich nur mit zwei lesbaren Ständen' ($aus -match 'cannot be compared' -and $aus -notmatch 'REMOVED')
     Lauf @{ ZertAb = 1 }
     Check 'Zielzertifikat nicht lesbar ist nicht "nicht gefunden"' ($aus -match 'cannot be read: RPC-Fehler' -and $aus -notmatch "not found")
+    Lauf @{ Tls = '<I>CN=CA<S>CN=alt'; OhneBediener = $true }
+    Check 'ohne Bediener: nur Diagnose, keine Änderung' ($global:Cf.Gesetzt.Count -eq 0 -and $aus -match 'Running as -DiagnoseOnly')
     Lauf @{} @{ Thumbprint = 'C' * 40 }
     Check 'unbekannter Fingerabdruck: nicht gefunden' ($aus -match "'C{40}' not found")
 } finally { Remove-Module CfAttrappe; Remove-Item $ziel -Force }

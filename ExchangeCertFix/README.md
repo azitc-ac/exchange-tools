@@ -14,7 +14,7 @@ löschen. Beide laufen auf dem Exchange-Server, beide ändern nichts ohne Rückf
 ```powershell
 .\Repair-ExchangeSmtpCertificate.ps1 -DiagnoseOnly          # nur ansehen, nichts ändern
 .\Repair-ExchangeSmtpCertificate.ps1 -Thumbprint <40 Hex>   # gezielt ein Zertifikat behandeln
-.\Repair-ExchangeSmtpCertificate.ps1                        # Auswahl im Dialog
+.\Repair-ExchangeSmtpCertificate.ps1                        # Auswahl aus einer nummerierten Liste
 .\Repair-ExchangeSmtpCertificate.ps1 -KeepDefaultSmtp       # SMTP setzen, Standard-SMTP-Zertifikat behalten
 .\Repair-ExchangeSmtpCertificate.ps1 -RestoreSelfSignedDefault  # Standard zurück auf das selbstsignierte (oder neu anlegen)
 ```
@@ -22,6 +22,10 @@ löschen. Beide laufen auf dem Exchange-Server, beide ändern nichts ohne Rückf
 Der Ablauf ist immer derselbe: Ist-Zustand aufnehmen → Diagnose → Zusammenfassung → Behebung nur
 nach Bestätigung → Änderungsprotokoll → Vorher/Nachher-Vergleich → Prüfung. Mit `-DiagnoseOnly`
 endet er nach der Zusammenfassung.
+
+Ohne `-Thumbprint` nimmt Enter das neueste gültige Zertifikat einer Zertifizierungsstelle. Kann niemand
+antworten, etwa in einer geplanten Aufgabe, läuft nur die Diagnose, und `-Thumbprint` ist Pflicht. Ein
+Abbruch mit `a` nennt, was schon geändert ist und ob der Neustart der Transportdienste noch fehlt.
 
 Scheitert eine Abfrage, steht der Punkt mit dem Grund unter „Not checked“ statt als OK. Beim Beheben
 bleibt dann unverändert, was von dieser Abfrage abhängt, und die Meldung sagt es.
@@ -41,7 +45,9 @@ Geprüft und behoben werden die Ursachen, die in der Praxis dahinterstecken:
    Speicher oder abgelaufen, Transport-Ereignis 12013) und fragt beim Aktivieren mit Empfehlung,
    ob es überschrieben werden soll (siehe unten).
 4. **Receive-Connectors mit fest eingetragenem `TlsCertificateName`**, der weiter auf das alte
-   Zertifikat zeigt.
+   Zertifikat zeigt, also auf eines gleichen Namens von einem früheren Aussteller oder auf eines, das
+   abgelaufen ist oder fehlt. Nennt ein Connector ein anderes gültiges Zertifikat, wird das nur
+   angezeigt und nicht geändert. Dasselbe gilt für Connectoren anderer Server.
 5. **Die Website „Exchange Back End“ (Port 444)** hängt an einem abgelaufenen oder gelöschten
    Zertifikat – typisch, wenn das selbstsignierte Zertifikat nach 5 Jahren abläuft. Das Skript
    bindet sie auf Wunsch an ein gültiges selbstsigniertes Zertifikat um (nur Port 444).
@@ -69,6 +75,10 @@ selbstsigniertes oder neues selbstsigniertes. `-KeepDefaultSmtp` lässt den Stan
 `-RestoreSelfSignedDefault` holt ihn zurück auf das selbstsignierte Zertifikat (bevorzugt das am
 Back End gebundene) – auch wenn sonst nichts zu beheben ist.
 
+> **Zusammen mit AcmeExchange:** [AcmeExchange](../AcmeExchange/) macht sein Zertifikat bei jeder
+> Erneuerung wieder zum Standard (`Enable-ExchangeCertificate -Force`). Wer hier auf das selbstsignierte
+> zurückstellt, muss das nach der nächsten Erneuerung mit `-RestoreSelfSignedDefault` wiederholen.
+
 **Nach 5 Jahren:** Microsoft erneuert per `Get-ExchangeCertificate <Thumbprint> |
 New-ExchangeCertificate -Force -PrivateKeyExportable $true`. Der Klon übernimmt aber die Dienste
 des alten Zertifikats, bei IIS womöglich auch die Bindung der vorderen Website. Das Skript legt ein
@@ -79,6 +89,7 @@ neues **ohne** Dienste an (`CN=<Server>`, SAN Server und FQDN, wie Setup) und we
 
 ```powershell
 .\Remove-SupersededExchangeCertificate.ps1
+.\Remove-SupersededExchangeCertificate.ps1 -NewThumbprint <40 Hex> -OldThumbprint <40 Hex>
 ```
 
 Für Erneuerungen unter gleichem Namen (gleicher Aussteller, gleicher Antragsteller). Genau dann
@@ -86,11 +97,14 @@ verweigert `Remove-ExchangeCertificate` den Dienst: Ein Connector verweist über
 `TlsCertificateName` auf `<I>Aussteller<S>Antragsteller` – und dieser Name gehört nach der
 Erneuerung zu beiden Zertifikaten.
 
-Das Skript wählt neues und alte Zertifikate im Dialog, prüft, entfernt und stellt wieder her:
+Das Skript fragt nach dem neuen Zertifikat (Vorschlag: das mit dem spätesten Ablauf) und bietet als alte
+nur an, was sich gefahrlos entfernen lässt. Dann prüft es, fragt, entfernt und stellt wieder her:
 
-- **Prüfungen vorab**: gleicher Name wie das neue Zertifikat, das alte ist nicht mehr für IIS
-  aktiv, das neue ist für SMTP aktiv, und das zu löschende ist nicht das interne
-  Transportzertifikat des Servers.
+- **Prüfungen vorab**: gleicher Name wie das neue Zertifikat, das neue läuft später ab und ist gültig,
+  das alte ist nicht mehr für IIS aktiv, das neue ist für SMTP aktiv, und das zu löschende ist nicht
+  das interne Transportzertifikat des Servers.
+- **Zustimmung**: Vor dem Löschen steht eine Frage mit der Vorgabe Nein, auch wenn beide Fingerabdrücke
+  übergeben sind. Ohne jemanden an der Tastatur wird nichts gelöscht.
 - **Kein Löschen auf Verdacht**: Lässt sich eine dieser Prüfungen oder die Liste der Connectoren nicht
   abfragen, bricht das Skript vor der Rückfrage ab und ändert nichts.
 - **Danach**: `TlsCertificateName` auf allen verweisenden Send- und Receive-Connectors leeren,
@@ -104,8 +118,8 @@ Das Skript wählt neues und alte Zertifikate im Dialog, prüft, entfernt und ste
 ## Voraussetzungen
 
 Exchange Server 2013 oder neuer, Windows PowerShell 5.1, Ausführung **auf dem Server**.
-Administratorrechte: `Remove-SupersededExchangeCertificate` startet sich bei Bedarf selbst neu
-mit erhöhten Rechten, `Repair-ExchangeSmtpCertificate` prüft und bricht mit Hinweis ab.
+Beide Skripte starten sich bei Bedarf selbst neu mit Administratorrechten und laden das
+Exchange-Snap-in, „Mit PowerShell ausführen“ genügt also.
 
 ## Verwandt
 
