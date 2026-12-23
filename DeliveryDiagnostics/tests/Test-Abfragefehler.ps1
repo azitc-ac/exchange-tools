@@ -23,7 +23,7 @@ function Check([string]$Name, $Ok) {
 
 function Hole-Baum([string]$Name) { [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $Quelle $Name), [ref]$null, [ref]$null) }
 $baum = Hole-Baum 'Test-MailboxDelivery.ps1'
-foreach ($fn in 'Line', 'Invoke-OnServer') {
+foreach ($fn in 'Line', 'Invoke-OnServer', 'Get-TextLevel') {
     $d = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq $fn }, $true)
     . ([scriptblock]::Create($d.Extent.Text))
 }
@@ -81,6 +81,14 @@ Check 'Back Pressure: kein Treffer ist OK' ((Lauf 'leer' $t) -match 'keine Back-
 $aus = Lauf 'kaputt' $t
 Check 'Back Pressure: Abfrage scheitert, nicht als OK gemeldet' ($aus -match 'nicht prüfbar: Zugriff verweigert' -and $aus -notmatch 'keine Back-Pressure')
 Check 'Back Pressure: Treffer' ((Lauf '' $t) -match 'Back-Pressure-Ereignis 15004')
+# Über WinRM kommt "kein Treffer" als leeres Objekt zurück, nicht als $null.
+$fern = 'function Invoke-OnServer { [pscustomobject]@{ Events = (New-Object psobject); EventError = $null; Disks = @() } }' + "`n"
+$aus = Lauf 'leer' $t $fern
+Check 'Back Pressure: leeres Objekt von einem entfernten Server ist kein Befund' ($aus -match 'keine Back-Pressure-Ereignisse' -and $script:Findings.Count -eq 0)
+
+# .NET gibt das Zertifikat aus dem Rückruf nach dem Handshake frei. Nur eine Kopie bleibt lesbar.
+$rueckruf = (Hole-Baum 'Get-SmtpTlsCertificate.ps1').Find({ param($a) $a -is [System.Management.Automation.Language.AssignmentStatementAst] -and $a.Left.Extent.Text -eq '$script:capturedCert' }, $true)
+Check 'SMTP-Zertifikat: im Rückruf wird eine Kopie angelegt' ($rueckruf -and $rueckruf.Right.Extent.Text -match '^New-Object .*X509Certificate2\(\$certificate\)$')
 
 $t = Hole-Schleife 'Get-NetTCPConnection'
 Check 'Port 475: niemand lauscht' ((Lauf 'leer' $t) -match 'NIEMAND lauscht')

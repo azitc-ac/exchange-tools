@@ -1,12 +1,28 @@
 # DeliveryDiagnostics
 
-Vier Werkzeuge für die Frage „warum kommt die Mail nicht ins Postfach" – und für das, was man
+Werkzeuge für die Frage „warum kommt die Mail nicht ins Postfach" – und für das, was man
 dabei regelmäßig wissen muss: welches Zertifikat SMTP tatsächlich vorzeigt.
+
+## Starten
+
+`Start-DeliveryDiagnostics.ps1` fragt, worum es geht, und ruft das passende Skript auf – im Explorer
+per Rechtsklick „Mit PowerShell ausführen“ oder in der Exchange-Verwaltungsshell:
+
+```powershell
+.\Start-DeliveryDiagnostics.ps1
+```
+
+Jedes Skript lässt sich auch direkt starten. Fehlt eine nötige Angabe, wird sie abgefragt; danach
+steht der fertige Befehl für das nächste Mal da. Mit Parametern kommt keine Rückfrage. In geplanten
+Aufgaben wird nie gefragt, das Skript bricht dann ab und nennt den fehlenden Parameter.
+
+Blockt Windows die Dateien als „aus dem Internet“: `Get-ChildItem *.ps1 | Unblock-File`.
 
 | Skript | |
 |---|---|
-| `Test-MailboxDelivery.ps1` | Vergleicht einen auffälligen Server mit einem funktionierenden |
+| `Start-DeliveryDiagnostics.ps1` | Auswahl nach Anliegen |
 | `Save-DeliveryEvidence.ps1` | Sichert den Laufzeitzustand, solange der Fehler noch da ist |
+| `Test-MailboxDelivery.ps1` | Vergleicht einen auffälligen Server mit einem funktionierenden |
 | `Get-SmtpCertificate.ps1` | Überblick über alle Server: zugewiesen, intern, tatsächlich vorgezeigt |
 | `Get-SmtpTlsCertificate.ps1` | Einzelprüfung im Detail, mit Kettenexport |
 
@@ -22,24 +38,6 @@ Daraus folgt der häufigste Befund: Die Zustellung scheitert nur, wenn eine best
 Datenbankkopie aktiv ist – nämlich auf dem Server, dessen internes Transportzertifikat nicht
 (mehr) stimmt. Genau darauf zielen diese Skripte.
 
-## Test-MailboxDelivery
-
-```powershell
-.\Test-MailboxDelivery.ps1 -BadServer EX02
-.\Test-MailboxDelivery.ps1 -BadServer EX02 -GoodServer EX01
-.\Test-MailboxDelivery.ps1 -BadServer EX02 -SkipRemote -EventHours 24
-```
-
-| Parameter | |
-|---|---|
-| `-BadServer` | der Server, auf dem die Zustellung scheitert (Pflicht) |
-| `-GoodServer` | ein funktionierender Server zum Vergleich – die Unterschiede sind der Befund |
-| `-EventHours` | wie weit die Ereignisprotokolle zurück ausgewertet werden (Standard 6) |
-| `-SkipRemote` | nur lokal Prüfbares, wenn kein WinRM zum Zielserver besteht |
-
-Jeder Punkt wird als OK, WARN oder BAD ausgegeben; am Ende stehen die Auffälligkeiten
-gesammelt. Eine gescheiterte Abfrage steht als „nicht prüfbar“ mit dem Grund unter WARN.
-
 ## Wenn der Fehler gerade auftritt
 
 ```powershell
@@ -47,11 +45,34 @@ gesammelt. Eine gescheiterte Abfrage steht als „nicht prüfbar“ mit dem Grun
 .\Save-DeliveryEvidence.ps1 -Server EX02 -OutFolder D:\Beweise -EventHours 24
 ```
 
-Zuerst dieses Skript, dann alles andere. Es hält fest, was nach einem Neustart weg ist: aktive
-Datenbankkopien, Zustand der Transportdienste, das interne Transportzertifikat jedes Servers,
-Warteschlangen, Ereignisse und die letzten Zeilen der Zustellprotokolle – alles in eine
-Textdatei unter `%TEMP%\DeliveryEvidence`. Ein Neustart behebt solche Fälle oft und vernichtet
+Zuerst dieses Skript, dann alles andere. Es hält fest, was nach einem Neustart weg ist:
+Warteschlangen, Transportprozesse und -dienste, Verbindungen und Portbereiche, Ereignisse und die
+letzten Zeilen der Zustellprotokolle – alles in eine
+Textdatei unter `%TEMP%\DeliveryEvidence`. Die Datei wächst mit jedem Abschnitt, ein Abbruch kostet
+also nur den Rest. Ohne Exchange-Verwaltungsshell entfallen Warteschlangen und Zustellprotokolle,
+alles andere wird trotzdem gesichert; die Lücke steht in der Datei. Ein Neustart behebt solche Fälle oft und vernichtet
 dabei jeden Beleg.
+
+## Test-MailboxDelivery
+
+```powershell
+.\Test-MailboxDelivery.ps1                                    # fragt nach den Servern
+.\Test-MailboxDelivery.ps1 -BadServer EX02
+.\Test-MailboxDelivery.ps1 -BadServer EX02 -GoodServer EX01
+.\Test-MailboxDelivery.ps1 -BadServer EX02 -SkipRemote -EventHours 24
+```
+
+| Parameter | |
+|---|---|
+| `-BadServer` | der Server, auf dem die Zustellung scheitert. Ohne Angabe: Auswahl aus einer Liste. Vorgeschlagen wird der Server, auf dem die Datenbank mit den meisten wartenden Nachrichten aktiv ist |
+| `-GoodServer` | ein funktionierender Server zum Vergleich – die Unterschiede sind der Befund |
+| `-EventHours` | wie weit die Ereignisprotokolle zurück ausgewertet werden (Standard 6) |
+| `-SkipRemote` | nur lokal Prüfbares, wenn kein WinRM zum Zielserver besteht |
+
+Jeder Punkt wird als OK, WARN oder BAD ausgegeben; am Ende stehen die Auffälligkeiten
+gesammelt, dazu der nächste Schritt, wenn Port 475 nicht erreichbar ist oder der TLS-Handshake
+scheitert. Mit `-SkipRemote` übersprungene Prüfungen zählen nicht als Befund, das Ergebnis wird aber
+als unvollständig bezeichnet. Eine gescheiterte Abfrage steht als „nicht prüfbar“ mit dem Grund unter WARN.
 
 ## Die beiden Zertifikatsskripte
 
@@ -67,25 +88,30 @@ Sie beantworten verschiedene Fragen und ergänzen sich:
 
 Stellt drei Dinge nebeneinander: welches Zertifikat die SMTP-Kennung trägt, was im AD-Attribut
 für den internen Transport steht, und was bei einem echten STARTTLS-Handshake auf Port 25 und
-587 tatsächlich geliefert wird. Weichen die voneinander ab, ist das der Befund.
+587 tatsächlich geliefert wird. Das interne Transportzertifikat darf ein anderes sein als das
+vorgezeigte, es ist meist selbstsigniert. Ein Befund ist es, wenn Port 25 oder 587 nicht das
+Zertifikat zeigt, das du für SMTP vorgesehen hast, oder eines der beiden abgelaufen ist.
 
 **`Get-SmtpTlsCertificate.ps1`** – die Einzelprüfung:
 
 ```powershell
-.\Get-SmtpTlsCertificate.ps1 -Server mail.example.com
+.\Get-SmtpTlsCertificate.ps1                                  # fragt nach Server und Port
+.\Get-SmtpTlsCertificate.ps1 -Server mail.example.com         # Port 587
 .\Get-SmtpTlsCertificate.ps1 -Server mail.example.com -Port 465 -Mode ImplicitTls
 .\Get-SmtpTlsCertificate.ps1 -Server EX01 -Port 25 -ExportPath C:\Temp\smtp.cer -ExportChain
 ```
 
 Ein Ziel, dafür genau: `-Mode` unterscheidet STARTTLS von implizitem TLS (`Auto` entscheidet
-anhand des Ports), `-ExportPath` schreibt das Zertifikat weg, `-ExportChain` die ganze Kette.
+anhand des Ports), `-ExportPath` schreibt das Zertifikat weg, `-ExportChain` dazu die Kette, wie
+dieser Rechner sie gebildet hat (nur zusammen mit `-ExportPath`).
 Läuft von jedem Rechner aus, auch gegen fremde Server – das ist die Antwort, die zählt, wenn
 eine Gegenstelle sich über das Zertifikat beschwert.
 
 ## Voraussetzungen
 
-Exchange-Verwaltungsshell auf dem Server für `Test-MailboxDelivery`, `Save-DeliveryEvidence` und
-`Get-SmtpCertificate` (letzteres lädt das Snap-In selbst). `Get-SmtpTlsCertificate` braucht nur
+Ein Exchange-Server oder ein Rechner mit den Exchange-Verwaltungswerkzeugen für `Test-MailboxDelivery`,
+`Save-DeliveryEvidence` und `Get-SmtpCertificate`; das Snap-in laden sie selbst. Für Protokolle über die
+administrative Freigabe und für entfernte Server mit Administratorrechten starten. `Get-SmtpTlsCertificate` braucht nur
 Windows PowerShell 5.1.
 
 ## Verwandt

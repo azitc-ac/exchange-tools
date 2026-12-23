@@ -21,7 +21,7 @@ function Check([string]$Name, $Ok) {
 }
 $baum = [System.Management.Automation.Language.Parser]::ParseFile($Skript, [ref]$null, [ref]$null)
 $line = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq 'Line' }, $true)
-$teil = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.ForEachStatementAst] -and $a.Extent.Text -match 'Get-Queue' }, $true)
+$teil = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.ForEachStatementAst] -and $a.Condition.Extent.Text -eq '$servers' -and $a.Extent.Text -match 'Get-Queue' }, $true)
 if (-not $line -or -not $teil) { Write-Output '  FEHL Line oder Abschnitt Warteschlangen fehlt'; exit 1 }
 . ([scriptblock]::Create($line.Extent.Text))
 

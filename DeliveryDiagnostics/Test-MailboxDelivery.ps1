@@ -23,13 +23,17 @@
       8. Ereignisprotokoll der letzten Stunden
     Zum Schluss werden die Unterschiede zwischen den Servern hervorgehoben.
 
+    Ohne -BadServer fragt das Skript nach den beiden Servern und schlägt den Server vor, auf dem
+    die Datenbank mit den meisten wartenden Nachrichten aktiv ist.
+
 .EXAMPLE
+    .\Test-MailboxDelivery.ps1
     .\Test-MailboxDelivery.ps1 -BadServer SRVA -GoodServer SRVB
     .\Test-MailboxDelivery.ps1 -BadServer SRVA -GoodServer SRVB -EventHours 24
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)] [string]$BadServer,
+    [string]$BadServer,
     [string]$GoodServer,
     [int]$EventHours = 6,
     [switch]$SkipRemote          # nur lokal prüfbare Dinge (wenn kein WinRM zum Zielserver)
@@ -40,6 +44,9 @@ $script:Version = '1.0.0'
 
 $ErrorActionPreference = 'Continue'
 $script:Findings = New-Object Collections.ArrayList
+$script:Uebersprungen = 0
+$script:TlsGescheitert = @()
+$script:NichtErreichbar = @()
 
 function Section([string]$T) { Write-Host ''; Write-Host "=== $T ===" -ForegroundColor Cyan }
 function Line([string]$T, [string]$Level = 'INFO') {
@@ -52,11 +59,149 @@ function Line([string]$T, [string]$Level = 'INFO') {
 # und wird von build/Sync-Prolog.ps1 gepflegt - nicht von Hand aendern.
 $script:RequiredCmdlets = @('Get-ExchangeServer', 'Get-ExchangeCertificate', 'Get-Queue')
 $script:ToolIsGui       = $false
-# <prolog:onprem v1 - Quelle: build/Prolog.OnPrem.ps1, eingefügt von build/Sync-Prolog.ps1.
+$script:ToolLanguage = 'de'
+# <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
+#                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
+# Erwartet davor gesetzt:
+#   $script:ToolLanguage = 'de'|'en'      (Sprache der Rückfragen, Vorgabe de)
+#   $script:ToolIsGui    = $true|$false   (bei $true keine Konsolenausgabe)
+
+function Get-ToolText([string]$De, [string]$En) { if ($script:ToolLanguage -eq 'en') { $En } else { $De } }
+
+# Kann hier jemand antworten? Geplante Aufgaben, Dienste, -NonInteractive und umgeleitete Eingaben nicht.
+function Test-ToolInteractive {
+    if (-not [Environment]::UserInteractive) { return $false }
+    if (@([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^[-/]noni' }).Count) { return $false }
+    try { return -not [Console]::IsInputRedirected } catch { return $true }
+}
+
+# Fragt einen Wert ab, bis er passt. -Check gibt bei einem Fehler den Hinweistext zurück, sonst nichts.
+function Read-ToolValue {
+    param(
+        [Parameter(Mandatory)][string]$Prompt,
+        [string]$Default,
+        [scriptblock]$Check,
+        [switch]$Optional,
+        [string]$ParameterName
+    )
+    if (-not (Test-ToolInteractive)) {
+        if ($Optional -or $Default) { return $Default }
+        throw (Get-ToolText "Ohne Rückfrage muss die Angabe als Parameter -$ParameterName kommen. Es fehlt: $Prompt" `
+                            "Without a prompt, the value must be passed as parameter -$ParameterName. Missing: $Prompt")
+    }
+    $hint = if ($Default) { " [$Default]" } elseif ($Optional) { Get-ToolText ' (leer = überspringen)' ' (empty = skip)' } else { '' }
+    while ($true) {
+        # Anführungszeichen entfernen: "Als Pfad kopieren" im Explorer setzt sie um den Pfad.
+        $value = "$(Read-Host "$Prompt$hint")".Trim().Trim('"')
+        if (-not $value) { $value = $Default }
+        if (-not $value) {
+            if ($Optional) { return '' }
+            Write-Host (Get-ToolText '  Hier wird eine Angabe gebraucht.' '  A value is needed here.') -ForegroundColor Yellow
+            continue
+        }
+        $problem = if ($Check) { & $Check $value }
+        if (-not $problem) { return $value }
+        Write-Host "  $problem" -ForegroundColor Yellow
+    }
+}
+
+# Auswahl aus einer nummerierten Liste, gibt den Index ab 0 zurück.
+function Read-ToolChoice {
+    param(
+        [Parameter(Mandatory)][string]$Prompt,
+        [Parameter(Mandatory)][string[]]$Options,
+        [int]$Default = 0,
+        [string]$ParameterName
+    )
+    if (-not (Test-ToolInteractive)) {
+        throw (Get-ToolText "Ohne Rückfrage muss die Auswahl als Parameter kommen: $ParameterName. Es fehlt: $Prompt" `
+                            "Without a prompt, the choice must be passed as a parameter: $ParameterName. Missing: $Prompt")
+    }
+    Write-Host "`n$Prompt" -ForegroundColor Cyan
+    for ($i = 0; $i -lt $Options.Count; $i++) { Write-Host ('  {0}  {1}' -f ($i + 1), $Options[$i]) }
+    while ($true) {
+        $value = "$(Read-Host "$(Get-ToolText 'Nummer' 'Number') [$($Default + 1)]")".Trim()
+        if (-not $value) { return $Default }
+        $number = 0
+        if ([int]::TryParse($value, [ref]$number) -and $number -ge 1 -and $number -le $Options.Count) { return $number - 1 }
+        Write-Host (Get-ToolText "  Bitte eine Zahl von 1 bis $($Options.Count)." "  Please enter a number from 1 to $($Options.Count).") -ForegroundColor Yellow
+    }
+}
+
+# Ja/Nein-Frage. Ohne Bediener gilt die Vorgabe, deshalb bei Änderungen -DefaultYes weglassen.
+function Read-ToolYesNo {
+    param([Parameter(Mandatory)][string]$Prompt, [switch]$DefaultYes)
+    if (-not (Test-ToolInteractive)) { return [bool]$DefaultYes }
+    $hint = if ($DefaultYes) { Get-ToolText '[J/n]' '[Y/n]' } else { Get-ToolText '[j/N]' '[y/N]' }
+    while ($true) {
+        $value = "$(Read-Host "$Prompt $hint")".Trim()
+        if (-not $value) { return [bool]$DefaultYes }
+        if ($value -match '^(j|ja|y|yes)$') { return $true }
+        if ($value -match '^(n|nein|no)$') { return $false }
+    }
+}
+
+# Bietet am Ende an, einen Bericht oder Ordner zu öffnen. Ohne Bediener geschieht nichts.
+function Open-ToolResult([string]$Path) {
+    if (-not (Test-ToolInteractive) -or -not (Test-Path -LiteralPath $Path)) { return }
+    if (Read-ToolYesNo -Prompt (Get-ToolText 'Ergebnis jetzt öffnen?' 'Open the result now?') -DefaultYes) { Invoke-Item -LiteralPath $Path }
+}
+
+# Sorgt dafür, dass ein Modul aus der PowerShell Gallery in ausreichender Fassung da ist.
+# Fehlt es, wird es für den angemeldeten Benutzer installiert. Gibt das Modul zurück, sonst Abbruch mit Grund.
+function Install-ToolModule {
+    param([Parameter(Mandatory)][string]$Name, [string]$MinimumVersion = '0.0')
+    $find = { Get-Module -ListAvailable $Name | Where-Object { $_.Version -ge [Version]$MinimumVersion } |
+              Sort-Object Version -Descending | Select-Object -First 1 }
+    $module = & $find
+    if ($module) { return $module }
+
+    $text = Get-ToolText "Das Modul $Name fehlt oder ist zu alt und wird jetzt für deinen Benutzer installiert. Das dauert etwa eine Minute." `
+                         "The module $Name is missing or too old and is now being installed for your user. This takes about a minute."
+    if (-not $script:ToolIsGui) { Write-Host $text -ForegroundColor Cyan }
+    Write-Progress -Activity $Name -Status $text
+    try {
+        if ($PSVersionTable.PSEdition -ne 'Core') {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            # Ohne diesen Anbieter fragt Install-Module nach, in einem Fenster ohne Konsole bliebe es dabei stehen.
+            if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [Version]'2.8.5.201' })) {
+                $null = Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force -ErrorAction Stop
+            }
+        }
+        Install-Module -Name $Name -MinimumVersion $MinimumVersion -Scope CurrentUser -Repository PSGallery -Force -AllowClobber -ErrorAction Stop
+    } catch {
+        throw (Get-ToolText "Das Modul $Name ließ sich nicht installieren: $($_.Exception.Message)`n`nOhne Internetzugang auf einem anderen Rechner laden (Save-Module $Name) und in einen Ordner aus `$env:PSModulePath kopieren." `
+                            "The module $Name could not be installed: $($_.Exception.Message)`n`nWithout internet access, download it on another computer (Save-Module $Name) and copy it to a folder in `$env:PSModulePath.")
+    } finally { Write-Progress -Activity $Name -Completed }
+
+    $module = & $find
+    if (-not $module) {
+        throw (Get-ToolText "Das Modul $Name wurde installiert, ist aber nicht auffindbar. Bitte ein neues PowerShell-Fenster öffnen und erneut starten." `
+                            "The module $Name was installed but cannot be found. Please open a new PowerShell window and start again.")
+    }
+    $module
+}
+
+# Nach "Mit PowerShell ausführen" schließt sich das Fenster sofort. Dann auf Enter warten, sonst nicht.
+function Wait-ToolWindow {
+    if (-not (Test-ToolInteractive)) { return }
+    try {
+        $me = Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction Stop
+        $parent = Get-Process -Id $me.ParentProcessId -ErrorAction Stop
+        if ($parent.ProcessName -ne 'explorer' -or $me.CommandLine -notmatch '\.ps1' -or $me.CommandLine -match '-noe') { return }
+    } catch { return }
+    $null = Read-Host (Get-ToolText "`nFertig. Enter schließt das Fenster" "`nDone. Press Enter to close the window")
+}
+# </prolog:start>
+# Scheitert der Start, bleibt der Grund lesbar stehen, auch nach "Mit PowerShell ausführen".
+if ($true) {
+trap { Write-Host "$($_.Exception.Message)" -ForegroundColor Red; Wait-ToolWindow; break }
+# <prolog:onprem v2 - Quelle: build/Prolog.OnPrem.ps1, eingefügt von build/Sync-Prolog.ps1.
 #                     NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
 # Erwartet davor gesetzt:
 #   $script:RequiredCmdlets = @('Get-Queue')      (Cmdlets, die das Werkzeug wirklich braucht)
 #   $script:ToolIsGui       = $true|$false        (bei $true kommen Fehler als MessageBox)
+#   Start-Prolog                                  (liefert Get-ToolText)
 function Initialize-OnPremPrerequisite {
     [CmdletBinding()]
     param(
@@ -70,7 +215,7 @@ function Initialize-OnPremPrerequisite {
         if ($Gui) {
             try {
                 Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
-                [void][System.Windows.Forms.MessageBox]::Show($Text, 'Voraussetzung fehlt', 'OK', 'Warning')
+                [void][System.Windows.Forms.MessageBox]::Show($Text, (Get-ToolText 'Voraussetzung fehlt' 'Prerequisite missing'), 'OK', 'Warning')
             } catch { Write-Warning $Text }
         }
         throw $Text
@@ -79,29 +224,36 @@ function Initialize-OnPremPrerequisite {
     # 1. Das Exchange-Snap-in ist .NET-Framework-Code und lädt nur in Windows PowerShell 5.1.
     #    In PowerShell 7 scheitert Add-PSSnapin mit einer Meldung, die das nicht verrät.
     if ($PSVersionTable.PSEdition -eq 'Core') {
-        Stop-WithReason ("Dieses Werkzeug braucht die Exchange-Verwaltungsshell und läuft deshalb nur in " +
+        Stop-WithReason (Get-ToolText ("Dieses Werkzeug braucht die Exchange-Verwaltungsshell und läuft deshalb nur in " +
                          "Windows PowerShell 5.1, nicht in PowerShell $($PSVersionTable.PSVersion).`n`n" +
-                         'Über "Exchange Management Shell" starten oder powershell.exe statt pwsh.exe verwenden.')
+                         'Über "Exchange Management Shell" starten oder powershell.exe statt pwsh.exe verwenden.') `
+                         ("This tool needs the Exchange Management Shell and therefore only runs in " +
+                         "Windows PowerShell 5.1, not in PowerShell $($PSVersionTable.PSVersion).`n`n" +
+                         'Start it from the "Exchange Management Shell" or use powershell.exe instead of pwsh.exe.'))
     }
 
     # 2. Snap-in laden, falls die Sitzung es noch nicht hat (etwa beim Start per Doppelklick
     #    oder aus einer EXE heraus - dort ist die EMS-Umgebung nicht vorhanden).
     if (-not (Get-PSSnapin -Name Microsoft.Exchange.Management.PowerShell.SnapIn -ErrorAction SilentlyContinue)) {
         if (-not (Get-PSSnapin -Registered -Name Microsoft.Exchange.Management.PowerShell.SnapIn -ErrorAction SilentlyContinue)) {
-            Stop-WithReason ("Auf diesem Rechner ist keine Exchange-Verwaltungsshell installiert.`n`n" +
-                             'Dieses Werkzeug gehört auf einen Exchange-Server oder einen Rechner mit den Exchange-Verwaltungswerkzeugen.')
+            Stop-WithReason (Get-ToolText ("Auf diesem Rechner ist keine Exchange-Verwaltungsshell installiert.`n`n" +
+                             'Dieses Werkzeug gehört auf einen Exchange-Server oder einen Rechner mit den Exchange-Verwaltungswerkzeugen.') `
+                             ("The Exchange Management Shell is not installed on this computer.`n`n" +
+                             'Run this tool on an Exchange server or on a computer with the Exchange management tools.'))
         }
         try { Add-PSSnapin Microsoft.Exchange.Management.PowerShell.SnapIn -ErrorAction Stop }
-        catch { Stop-WithReason "Das Exchange-Snap-in ließ sich nicht laden: $($_.Exception.Message)" }
+        catch { Stop-WithReason (Get-ToolText "Das Exchange-Snap-in ließ sich nicht laden: $($_.Exception.Message)" "The Exchange snap-in could not be loaded: $($_.Exception.Message)") }
     }
 
     # 3. Snap-in geladen heißt noch nicht berechtigt: auch on-premises blendet RBAC
     #    Cmdlets aus, für die die Rolle nicht reicht.
     $fehlt = @($Cmdlets | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) })
     if ($fehlt) {
-        Stop-WithReason ("Die Exchange-Verwaltungsshell ist geladen, aber diese Cmdlets fehlen:`n" +
+        Stop-WithReason ((Get-ToolText "Die Exchange-Verwaltungsshell ist geladen, aber diese Cmdlets fehlen:`n" `
+                                        "The Exchange Management Shell is loaded, but these cmdlets are missing:`n") +
                          ("    " + ($fehlt -join "`n    ")) +
-                         "`n`nDas ist eine Frage der RBAC-Rolle, nicht der Installation.")
+                         (Get-ToolText "`n`nDas ist eine Frage der RBAC-Rolle, nicht der Installation." `
+                                       "`n`nThis is a matter of the RBAC role, not of the installation."))
     }
 
     # 4. Exchange gibt Datumsangaben und Zahlen in der Sprache des Servers zurück.
@@ -110,6 +262,55 @@ function Initialize-OnPremPrerequisite {
 }
 Initialize-OnPremPrerequisite
 # </prolog:onprem>
+
+function Get-SuspectServer {
+    # Wartet Post für eine Datenbank, steht die Warteschlange auf dem sendenden Server und nennt als
+    # Ziel die Datenbank. Verdächtig ist der Server, auf dem diese Datenbank gerade aktiv ist.
+    param([string[]]$Names)
+    $stau = @(foreach ($n in $Names) {
+        try {
+            Get-Queue -Server $n -ResultSize Unlimited -ErrorAction Stop |
+                Where-Object { "$($_.DeliveryType)" -eq 'SmtpDeliveryToMailbox' -and $_.MessageCount -gt 0 }
+        } catch { Write-Host "  Warteschlangen auf $n nicht abfragbar: $($_.Exception.Message)" -ForegroundColor Yellow }
+    })
+    $db = $stau | Group-Object { "$($_.NextHopDomain)" } |
+          Sort-Object { ($_.Group | Measure-Object MessageCount -Sum).Sum } -Descending | Select-Object -First 1
+    if (-not $db) { return '' }
+    try { return ("$((Get-MailboxDatabase -Identity $db.Name -Status -ErrorAction Stop).MountedOnServer)" -split '\.')[0] }
+    catch { return '' }
+}
+
+function Read-DeliveryServer {
+    # Fragt nach dem betroffenen und dem Vergleichsserver. Rückgabe: @{ Bad = Name; Good = Name oder '' }
+    $namen = @(Get-ExchangeServer -ErrorAction Stop | Where-Object { "$($_.ServerRole)" -match 'Mailbox' } |
+               Sort-Object Name | ForEach-Object { "$($_.Name)" })
+    if (-not $namen.Count) { throw 'Exchange nennt keinen Mailbox-Server. Bitte den Server mit -BadServer angeben.' }
+    Write-Host 'Warteschlangen werden gelesen, um den betroffenen Server vorzuschlagen ...' -ForegroundColor Gray
+    $verdacht = Get-SuspectServer $namen
+    $vorgabe = 0; $grund = ''
+    for ($i = 0; $i -lt $namen.Count; $i++) { if ($namen[$i] -eq $env:COMPUTERNAME) { $vorgabe = $i } }
+    for ($i = 0; $i -lt $namen.Count; $i++) {
+        if ($verdacht -and $namen[$i] -eq $verdacht) { $vorgabe = $i; $grund = '   <- hier ist die Datenbank mit den meisten wartenden Nachrichten aktiv' }
+    }
+    $zeilen = @($namen); $zeilen[$vorgabe] += $grund
+    $schlecht = $namen[(Read-ToolChoice -Prompt 'Auf welchem Server scheitert die Zustellung ins Postfach?' -Options $zeilen -Default $vorgabe -ParameterName '-BadServer')]
+    $andere = @($namen | Where-Object { $_ -ne $schlecht })
+    $gut = ''
+    if ($andere.Count) {
+        $wahl = Read-ToolChoice -Prompt 'Mit welchem funktionierenden Server vergleichen?' -Options (@($andere) + 'mit keinem') -ParameterName '-GoodServer'
+        if ($wahl -lt $andere.Count) { $gut = $andere[$wahl] }
+    }
+    return @{ Bad = $schlecht; Good = $gut }
+}
+
+if (-not $BadServer) {
+    if (-not (Test-ToolInteractive)) { throw 'Es fehlt eine Angabe: der Server, auf dem die Zustellung scheitert. Bitte als Parameter -BadServer übergeben.' }
+    $gewaehlt = Read-DeliveryServer
+    $BadServer = $gewaehlt.Bad
+    if (-not $GoodServer) { $GoodServer = $gewaehlt.Good }
+    Write-Host ("`nBeim nächsten Mal direkt: .\Test-MailboxDelivery.ps1 -BadServer {0}{1}" -f $BadServer, $(if ($GoodServer) { " -GoodServer $GoodServer" })) -ForegroundColor Cyan
+}
+}
 $servers = @($BadServer) + @($GoodServer | Where-Object { $_ })
 
 #--------------------------------------------------------------------- Hilfsfunktionen
@@ -119,9 +320,15 @@ function Invoke-OnServer {
     param([string]$Name, [scriptblock]$Script, [object[]]$ArgumentList = @())
     $local = ($Name -eq $env:COMPUTERNAME -or $Name -like "$env:COMPUTERNAME.*")
     if ($local) { return (& $Script @ArgumentList) }
-    if ($SkipRemote) { return 'übersprungen (-SkipRemote)' }
+    if ($SkipRemote) { $script:Uebersprungen++; return 'übersprungen (-SkipRemote)' }
     try { return (Invoke-Command -ComputerName $Name -ScriptBlock $Script -ArgumentList $ArgumentList -ErrorAction Stop) }
     catch { return "nicht abfragbar: $($_.Exception.Message)" }
+}
+
+function Get-TextLevel([string]$Text) {
+    # Kommt statt eines Ergebnisses ein Text zurück, wurde nichts geprüft: bewusst übersprungen
+    # oder nicht abfragbar. Beides ist kein Befund am Server.
+    if ($Text -like 'übersprungen*') { 'INFO' } else { 'WARN' }
 }
 
 function Test-DeliveryPort {
@@ -155,10 +362,10 @@ function Test-DeliveryPort {
                     $ssl.AuthenticateAsClient($Fqdn)
                     $cert = New-Object Security.Cryptography.X509Certificates.X509Certificate2($ssl.RemoteCertificate)
                     $res.TlsHandshake = "OK - Zertifikat $($cert.Thumbprint) ($($cert.Subject)), gültig bis $($cert.NotAfter.ToString('yyyy-MM-dd'))"
-                } catch { $res.TlsHandshake = "FEHLGESCHLAGEN: $($_.Exception.Message)" }
+                } catch { $res.TlsHandshake = "FEHLGESCHLAGEN: $($_.Exception.GetBaseException().Message)" }
             } else { $res.TlsHandshake = "X-ANONYMOUSTLS abgelehnt: $r" }
         }
-    } catch { $res.Error = $_.Exception.Message }
+    } catch { $res.Error = $_.Exception.GetBaseException().Message }
     finally { $tcp.Close() }
     return [pscustomobject]$res
 }
@@ -183,8 +390,9 @@ Section '2. Transportdienste'
 foreach ($s in $servers) {
     Write-Host "$s" -ForegroundColor White
     $svc = Invoke-OnServer $s { Get-Service MSExchangeTransport, MSExchangeDelivery, MSExchangeSubmission, MSExchangeIS -ErrorAction SilentlyContinue |
-                                 Select-Object Name, Status, StartType }
-    if ($svc -is [string]) { Line $svc 'WARN' }
+                                 # Als Text: Aus einer Remotesitzung kommt der Status sonst als Zahl zurück.
+                                 Select-Object Name, @{n='Status';e={"$($_.Status)"}} }
+    if ($svc -is [string]) { Line $svc (Get-TextLevel $svc) }
     else { foreach ($x in $svc) { Line ("{0,-24} {1}" -f $x.Name, $x.Status) $(if ($x.Status -ne 'Running') { 'BAD' } else { 'OK' }) } }
 }
 
@@ -201,16 +409,19 @@ foreach ($s in $servers) {
         if ($echt) { return "Port 475 nicht prüfbar: $($echt[0].Exception.Message)" }
         @($tcp | Select-Object LocalAddress, @{n='Process';e={(Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).Name}})
     }
-    if ($listen -is [string]) { Line $listen 'WARN' }
+    if ($listen -is [string]) { Line $listen (Get-TextLevel $listen) }
     elseif (-not $listen) { Line 'NIEMAND lauscht auf Port 475 - MSExchangeDelivery läuft nicht oder ist blockiert' 'BAD' }
     else { foreach ($x in $listen) { Line ("lauscht auf {0} (Prozess {1})" -f $x.LocalAddress, $x.Process) 'OK' } }
 
     $probe = Test-DeliveryPort -Fqdn $fqdn
-    if (-not $probe.Reachable) { Line ("Port 475 von hier NICHT erreichbar: {0}" -f $probe.Error) 'BAD' }
+    if (-not $probe.Reachable) { $script:NichtErreichbar += $s; Line ("Port 475 von hier NICHT erreichbar: {0}" -f $probe.Error) 'BAD' }
     else {
         Line ("Verbindung steht, Begrüßung: {0}" -f $probe.Banner) 'OK'
         if (-not $probe.AnonymousTls) { Line 'X-ANONYMOUSTLS wird NICHT angeboten - genau das braucht die interne Zustellung' 'BAD' }
-        else { Line ("TLS-Handshake: {0}" -f $probe.TlsHandshake) $(if ($probe.TlsHandshake -like 'OK*') { 'OK' } else { 'BAD' }) }
+        else {
+            if ($probe.TlsHandshake -notlike 'OK*') { $script:TlsGescheitert += $s }
+            Line ("TLS-Handshake: {0}" -f $probe.TlsHandshake) $(if ($probe.TlsHandshake -like 'OK*') { 'OK' } else { 'BAD' })
+        }
     }
 }
 
@@ -254,7 +465,7 @@ foreach ($s in $servers) {
                     return 'privater Schlüssel lesbar'
                 } catch { return "privater Schlüssel NICHT lesbar: $($_.Exception.Message)" }
             } -ArgumentList @($thumb)
-            if ($keyCheck -is [string]) { Line $keyCheck $(if ($keyCheck -like 'privater Schlüssel lesbar*') { 'OK' } else { 'BAD' }) }
+            if ($keyCheck -is [string]) { Line $keyCheck $(if ($keyCheck -like 'privater Schlüssel lesbar*') { 'OK' } elseif ($keyCheck -match '^(übersprungen|nicht abfragbar)') { Get-TextLevel $keyCheck } else { 'BAD' }) }
         }
     }
 }
@@ -273,13 +484,13 @@ foreach ($s in $servers) {
                 Select-Object DeviceID, @{n='FreeGB';e={[math]::Round($_.FreeSpace/1GB,1)}}, @{n='PctFree';e={[math]::Round(100*$_.FreeSpace/$_.Size,1)}}
         [pscustomobject]@{ Events = $ev; EventError = $evErr; Disks = $disk }
     }
-    if ($bp -is [string]) { Line $bp 'WARN'; continue }
+    if ($bp -is [string]) { Line $bp (Get-TextLevel $bp); continue }
     foreach ($d in $bp.Disks) {
         $lvl = if ($d.PctFree -lt 10) { 'BAD' } elseif ($d.PctFree -lt 20) { 'WARN' } else { 'OK' }
         Line ("{0} frei: {1} GB ({2} %)" -f $d.DeviceID, $d.FreeGB, $d.PctFree) $lvl
     }
     if ($bp.EventError) { Line "Back-Pressure-Ereignisse nicht prüfbar: $($bp.EventError)" 'WARN' }
-    elseif ($bp.Events) { foreach ($e in $bp.Events) { Line ("Back-Pressure-Ereignis {0}: {1}" -f $e.EventID, ($e.Message -split "`n")[0]) 'BAD' } }
+    elseif (@($bp.Events | Where-Object EventID).Count) { foreach ($e in @($bp.Events | Where-Object EventID)) { Line ("Back-Pressure-Ereignis {0}: {1}" -f $e.EventID, ($e.Message -split "`n")[0]) 'BAD' } }
     else { Line 'keine Back-Pressure-Ereignisse' 'OK' }
 }
 
@@ -306,7 +517,7 @@ foreach ($s in $servers) {
         }
         $out
     }
-    if ($tls -is [string]) { Line $tls 'WARN'; continue }
+    if ($tls -is [string]) { Line $tls (Get-TextLevel $tls); continue }
     $tlsData[$s] = $tls
     foreach ($k in $tls.Keys) { Line ("{0,-28} {1}" -f $k, $tls[$k]) }
 }
@@ -326,7 +537,7 @@ foreach ($s in $servers) {
             }
         }
     }
-    if ($nic -is [string]) { Line $nic 'WARN'; continue }
+    if ($nic -is [string]) { Line $nic (Get-TextLevel $nic); continue }
     foreach ($n in $nic) {
         Line ("{0} | {1} | MTU {2}" -f $n.Name, $n.Speed, $n.MTU)
         foreach ($p in $n.Props) { Line ("   $p") }
@@ -386,9 +597,19 @@ if ($GoodServer -and $tlsData.Count -eq 2) {
 Section 'Zusammenfassung der Auffälligkeiten'
 if (-not $script:Findings.Count) { Write-Host '  nichts Auffälliges gefunden' -ForegroundColor Green }
 else { foreach ($f in $script:Findings) { Write-Host "  $f" -ForegroundColor $(if ($f -like '`[BAD`]*') { 'Red' } else { 'Yellow' }) } }
-Write-Host ''
-Write-Host 'Nächster Schritt, falls Port 475 erreichbar ist und der TLS-Handshake scheitert:' -ForegroundColor Cyan
-Write-Host '  Das interne Transportzertifikat des betroffenen Servers neu erzeugen und zuweisen'
-Write-Host '  (Abschnitt 4 zeigt, ob es fehlt, abgelaufen ist oder der private Schlüssel klemmt).'
-Write-Host 'Falls die Verbindung gar nicht zustande kommt: Virenschutz/EDR und lokale Firewall auf dem'
-Write-Host '  betroffenen Server prüfen - Port 475 wird gern von Mail-Scannern abgefangen.'
+if ($script:Uebersprungen) {
+    Write-Host "  $($script:Uebersprungen) Prüfungen auf entfernten Servern übersprungen (-SkipRemote), das Ergebnis ist unvollständig." -ForegroundColor Yellow
+}
+if ($script:TlsGescheitert) {
+    Write-Host ''
+    Write-Host "Nächster Schritt für $($script:TlsGescheitert -join ', '): Port 475 antwortet, aber der TLS-Handshake scheitert." -ForegroundColor Cyan
+    Write-Host '  Abschnitt 4 zeigt, ob das interne Transportzertifikat fehlt, abgelaufen ist oder der private Schlüssel klemmt.'
+    Write-Host '  Prüfen und beheben: Repair-ExchangeSmtpCertificate.ps1 aus ExchangeCertFix, mit -DiagnoseOnly ohne Änderung.'
+}
+if ($script:NichtErreichbar) {
+    Write-Host ''
+    Write-Host "Nächster Schritt für $($script:NichtErreichbar -join ', '): Port 475 ist nicht erreichbar." -ForegroundColor Cyan
+    Write-Host '  Läuft MSExchangeDelivery (Abschnitt 2), dann Virenschutz/EDR und die lokale Firewall auf dem Server prüfen -'
+    Write-Host '  Port 475 wird gern von Mail-Scannern abgefangen.'
+}
+Wait-ToolWindow
