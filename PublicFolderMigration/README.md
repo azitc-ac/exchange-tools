@@ -4,9 +4,10 @@ Robust PowerShell toolset for migrating Exchange public folder structure and con
 
 ## Overview
 
-This project provides two complementary scripts for public folder migration:
+This project provides two scripts and their function library for public folder migration:
 
 - **`Migrate-PublicFolders.ps1`** – Orchestrator script. Orchestrates the end-to-end migration: folder hierarchy creation, item copying, permission migration, and mailflow cutover.
+- **`Migrate-PublicFolders-BatchLevel1.ps1`** – Batch script. Runs the migration once per top-level folder, each into its own mailbox.
 - **`PFmig-Functions.ps1`** – Function library. Provides helpers for EWS connectivity, folder management, item copying, and error handling.
 
 **Key Features:**
@@ -25,10 +26,10 @@ This project provides two complementary scripts for public folder migration:
 ## Requirements
 
 ### Software
-- **PowerShell 5.1** or later (on Windows)
+- **Windows PowerShell 5.1** – PowerShell 7 cannot load the Exchange snap-in
 - **EWS Managed API 2.2** (Microsoft.Exchange.WebServices.dll)
-  - Separate component – **not** installed with Exchange Server by default
-  - The old Microsoft download (`details.aspx?id=42951`) has been **retired**; obtain the DLL via **NuGet** (see [Installing the EWS Managed API](#installing-the-ews-managed-api))
+  - Every Exchange server has it in its `Bin` folder, the script finds it there
+  - Elsewhere the script offers to download it, see [EWS Managed API](#ews-managed-api)
 - **Windows Integrated Authentication** with Exchange
 
 ### Permissions
@@ -51,54 +52,24 @@ git clone https://github.com/azitc-ac/exchange-tools.git
 cd exchange-tools\PublicFolderMigration
 ```
 
-Then install the EWS Managed API (see below).
+## EWS Managed API
 
-## Installing the EWS Managed API
-
-The Microsoft download page for the EWS Managed API 2.2 MSI has been retired. The assembly is now distributed via **NuGet** (`Microsoft.Exchange.WebServices`, v2.2.0).
-
-The script's loader (`Load-EWSManagedAPI`) searches for `Microsoft.Exchange.WebServices.dll` in this order:
-1. Explicit path passed to the function (`-DllPath`)
+On an Exchange server there is nothing to do. The script looks for `Microsoft.Exchange.WebServices.dll` in this order:
+1. Explicit path passed to `Load-EWSManagedAPI` (`-DllPath`)
 2. Environment variable `EWS_MANAGED_API_DLL`
-3. **Next to the scripts** (script folder)
-4. A **`lib`** subfolder next to the scripts
-5. Legacy MSI install (registry `HKLM\SOFTWARE\Microsoft\Exchange\Web Services`)
+3. Next to the scripts and in the `lib` subfolder
+4. Legacy MSI install (registry `HKLM\SOFTWARE\Microsoft\Exchange\Web Services`)
+5. `Bin` folder of the Exchange server
 
-So the simplest setup is: get the DLL via NuGet and drop it into the repo's `lib` folder.
+If it is missing, the script asks whether to download the official package `Microsoft.Exchange.WebServices` 2.2.0 from
+nuget.org to `lib`. The DLL is only used if it has a valid Microsoft signature. An unattended run does not download
+anything and stops with a message.
 
-### Option A – `nuget.exe` (no admin rights needed)
+Without internet access, download the package on another computer, open the `.nupkg` as a ZIP file and copy
+`lib\40\Microsoft.Exchange.WebServices.dll` to `lib` next to the scripts, then:
 ```powershell
-# Download nuget.exe if you don't have it: https://www.nuget.org/downloads
-.\nuget.exe install Microsoft.Exchange.WebServices -Version 2.2.0 -OutputDirectory .\packages
-
-# Copy the DLL into a lib folder next to the scripts
-New-Item -ItemType Directory -Force -Path .\lib | Out-Null
-Copy-Item .\packages\Microsoft.Exchange.WebServices.2.2.0\lib\40\Microsoft.Exchange.WebServices.dll .\lib\
+Unblock-File .\lib\Microsoft.Exchange.WebServices.dll
 ```
-
-### Option B – PowerShell `Install-Package` (PackageManagement)
-```powershell
-# Register the NuGet source once if needed:
-# Register-PackageSource -Name nuget.org -Location https://api.nuget.org/v3/index.json -ProviderName NuGet
-
-Install-Package Microsoft.Exchange.WebServices -RequiredVersion 2.2.0 -Source nuget.org -Scope CurrentUser -Force
-
-# Locate and copy the DLL into the lib folder
-$pkg = (Get-Package Microsoft.Exchange.WebServices).Source | Split-Path
-New-Item -ItemType Directory -Force -Path .\lib | Out-Null
-Copy-Item (Join-Path $pkg 'lib\40\Microsoft.Exchange.WebServices.dll') .\lib\
-```
-
-### Option C – point to an existing DLL
-If the DLL already exists somewhere on the machine (e.g. an old MSI install or another app):
-```powershell
-$env:EWS_MANAGED_API_DLL = 'C:\Path\To\Microsoft.Exchange.WebServices.dll'
-```
-
-> **Important – unblock the DLL.** A DLL downloaded from the internet (NuGet) is marked as blocked by Windows and .NET will refuse to load it. Clear the mark of the web:
-> ```powershell
-> Unblock-File .\lib\Microsoft.Exchange.WebServices.dll
-> ```
 
 ### Verify it loads
 ```powershell
@@ -113,7 +84,20 @@ Load-EWSManagedAPI -Verbose
 ```powershell
 .\Migrate-PublicFolders.ps1
 ```
-Prompts for folder selection, mailbox name, and target OU.
+Without parameters the script asks what to do (preview, copy, switch mail flow, undo a switch), then for the folder,
+the mailbox name and, for a new mailbox, the OU. It shows the plan and copies only after you confirm. The command for
+the next time is printed. Switching mail flow and undoing it are only previewed here; run the printed command to do it.
+
+With parameters nothing is confirmed. A run without anyone to answer stops and names the missing parameter.
+Folder list, mailbox access and certificate are checked before the mailbox is created.
+
+### All Top-Level Folders
+```powershell
+.\Migrate-PublicFolders-BatchLevel1.ps1
+.\Migrate-PublicFolders-BatchLevel1.ps1 -PublicFolderPath '\Sales','\HR' -OUforMBX 'OU=Shared,DC=contoso,DC=com'
+```
+Without parameters you choose the folders from a list and confirm the plan. The OU is asked once for the whole batch.
+With `-Confirm`, a folder answered with No is skipped. An unattended run without `-PublicFolderPath` takes all folders.
 
 ### With Mailflow Cutover
 ```powershell
@@ -162,11 +146,11 @@ was closed or the connection broke during a cutover. It can be repeated. Items a
 | OUforMBX | string | (OGV select) | OU for shared mailbox (cached) |
 | TargetMailboxName | string | (auto-derived) | Mailbox name |
 | DoNotCopyItems | switch | false | Folder structure only |
-| CopyOnly | switch | false | Skip permissions |
+| CopyOnly | switch | false | Folders and items only: no permissions in the mailbox are set or changed |
 | CutoverMailflow | switch | false | Disable PF, assign addresses |
 | RollbackCutover | string | (none) | Address file of a cutover; gives the folders their addresses back and ends, see [Undo a Cutover](#undo-a-cutover) |
 | PermissionMode | string | FullMailbox | `FullMailbox`: FullAccess for everyone who has Owner, PublishingEditor or Editor (or the same single rights) on **every** migrated folder; all others keep their rights per folder. `FolderACL`: rights per folder for everyone |
-| Url | string | https://COMPUTERNAME/EWS/Exchange.asmx | Explicit EWS endpoint (defaults to local server) |
+| Url | string | (first that answers) | EWS endpoint. Without it the script tries the local server by short name and FQDN, then the internal URLs from Exchange |
 | AutodiscoverUrl | string | (auto-derive) | Explicit Autodiscover URL |
 | AdditionalAdminSam | string | (none) | Additional Owner |
 | MaxItemSize | long | 10MB | Items larger than this are skipped (logged as oversized) and do not abort the run |
@@ -180,7 +164,7 @@ was closed or the connection broke during a cutover. It can be repeated. Items a
 
 The server certificate is validated by default. Certificates issued by an internal CA that the server trusts
 (e.g. AD CS on domain-joined machines) keep working without any switch. If the run stops with
-*"The server certificate of the Exchange server is not trusted"*, run again with `-SkipCertificateCheck`:
+*"The server certificate of the Exchange server is not trusted"*, use `-Url` with a name that is in the certificate, or run again with `-SkipCertificateCheck`:
 
 ```powershell
 .\Migrate-PublicFolders.ps1 -PublicFolderPath '\Projects' -SkipCertificateCheck
@@ -321,8 +305,3 @@ Usually caused by items that are too large or corrupt for EWS `Copy()`.
 
 - **Glen Scales** – Original EWS migration scripts
 - **Alexander Zarenko** – robustness, English translation, documentation
-
----
-
-**Version:** 2.0 (Refactored, English, Production-Ready)  
-**Updated:** 2026-06-16

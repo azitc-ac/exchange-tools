@@ -1,12 +1,70 @@
 ﻿<#
-    Orchestration script for Public Folder migration (on-prem, WIA)
-    Refactor: 2026-01
-    Requires: PFmig-Functions.ps1 in same directory
-    Notes:
-      - PS 5.1 compatible, supports -WhatIf / -Confirm
-      - OGV for PF/OU selection retained
-      - TLS certificates are validated; -SkipCertificateCheck accepts an invalid
-        certificate for the Exchange host only (since 1.1.0)
+.SYNOPSIS
+    Migrates a public folder with its subfolders to a shared mailbox on Exchange Server.
+
+.DESCRIPTION
+    Creates the mailbox if needed and copies folders, items and permissions over EWS. A repeated run copies only
+    new items. Mail flow changes only with -CutoverMailflow, and -RollbackCutover undoes that.
+
+    Without a source folder the script asks for everything, shows the plan and copies only after you confirm.
+    Supports -WhatIf and -Confirm. It needs Windows PowerShell 5.1, the Exchange Management Shell,
+    PFmig-Functions.ps1 in the same folder and the RBAC role ApplicationImpersonation.
+
+.PARAMETER PublicFolderPath
+    Source folder, e.g. '\Sales\Archive'. Its subfolders are included.
+
+.PARAMETER OUforMBX
+    OU for the shared mailbox if it has to be created.
+
+.PARAMETER TargetMailboxName
+    Name of the target mailbox. Default: PF_<folder name>.
+
+.PARAMETER DoNotCopyItems
+    Creates the folders only, without items.
+
+.PARAMETER CopyOnly
+    Copies folders and items, but sets no permissions.
+
+.PARAMETER CutoverMailflow
+    Disables the mail-enabled folders and moves their addresses to the target mailbox.
+
+.PARAMETER RollbackCutover
+    Address file of a cutover, PFMig_<timestamp>_addresses.csv. Gives the folders their addresses back.
+    Nothing else is done in this run.
+
+.PARAMETER PermissionMode
+    FullMailbox: FullAccess for everyone who has a write role on every migrated folder, rights per folder for all
+    others. FolderACL: rights per folder for everyone.
+
+.PARAMETER Url
+    EWS address. Default: the first of the local server and the internal URLs of Exchange that answers.
+
+.PARAMETER AutodiscoverUrl
+    Autodiscover address for the public folder routing.
+
+.PARAMETER AdditionalAdminSam
+    Account that additionally becomes Owner of the target folders.
+
+.PARAMETER MaxItemSize
+    Items larger than this are skipped and listed. Default: 10MB.
+
+.PARAMETER SkipCertificateCheck
+    Accepts an invalid certificate, for the Exchange host only.
+
+.PARAMETER PassThru
+    Returns an object with the outcome.
+
+.EXAMPLE
+    .\Migrate-PublicFolders.ps1
+    Asks for task, folder, mailbox and OU.
+
+.EXAMPLE
+    .\Migrate-PublicFolders.ps1 -PublicFolderPath '\Sales' -TargetMailboxName 'PF_Sales' -OUforMBX 'OU=Shared,DC=contoso,DC=com' -WhatIf
+    Shows what a copy run would do.
+
+.EXAMPLE
+    .\Migrate-PublicFolders.ps1 -RollbackCutover .\PFMig_<timestamp>_addresses.csv
+    Undoes a cutover.
 #>
 
 [CmdletBinding(SupportsShouldProcess=$true)]
@@ -33,9 +91,334 @@ param(
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
 $script:Version = '1.1.0'
 
+# Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
+$script:ToolLanguage = 'en'
+$script:ToolIsGui    = $false
+# <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
+#                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
+# Erwartet davor gesetzt:
+#   $script:ToolLanguage = 'de'|'en'      (Sprache der Rückfragen, Vorgabe de)
+#   $script:ToolIsGui    = $true|$false   (bei $true keine Konsolenausgabe)
+
+function Get-ToolText([string]$De, [string]$En) { if ($script:ToolLanguage -eq 'en') { $En } else { $De } }
+
+# Kann hier jemand antworten? Geplante Aufgaben, Dienste, -NonInteractive und umgeleitete Eingaben nicht.
+function Test-ToolInteractive {
+    if (-not [Environment]::UserInteractive) { return $false }
+    if (@([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^[-/]noni' }).Count) { return $false }
+    try { return -not [Console]::IsInputRedirected } catch { return $true }
+}
+
+# Fragt einen Wert ab, bis er passt. -Check gibt bei einem Fehler den Hinweistext zurück, sonst nichts.
+function Read-ToolValue {
+    param(
+        [Parameter(Mandatory)][string]$Prompt,
+        [string]$Default,
+        [scriptblock]$Check,
+        [switch]$Optional,
+        [string]$ParameterName
+    )
+    if (-not (Test-ToolInteractive)) {
+        if ($Optional -or $Default) { return $Default }
+        throw (Get-ToolText "Ohne Rückfrage muss die Angabe als Parameter -$ParameterName kommen. Es fehlt: $Prompt" `
+                            "Without a prompt, the value must be passed as parameter -$ParameterName. Missing: $Prompt")
+    }
+    $hint = if ($Default) { " [$Default]" } elseif ($Optional) { Get-ToolText ' (leer = überspringen)' ' (empty = skip)' } else { '' }
+    while ($true) {
+        # Anführungszeichen entfernen: "Als Pfad kopieren" im Explorer setzt sie um den Pfad.
+        $value = "$(Read-Host "$Prompt$hint")".Trim().Trim('"')
+        if (-not $value) { $value = $Default }
+        if (-not $value) {
+            if ($Optional) { return '' }
+            Write-Host (Get-ToolText '  Hier wird eine Angabe gebraucht.' '  A value is needed here.') -ForegroundColor Yellow
+            continue
+        }
+        $problem = if ($Check) { & $Check $value }
+        if (-not $problem) { return $value }
+        Write-Host "  $problem" -ForegroundColor Yellow
+    }
+}
+
+# Auswahl aus einer nummerierten Liste, gibt den Index ab 0 zurück.
+function Read-ToolChoice {
+    param(
+        [Parameter(Mandatory)][string]$Prompt,
+        [Parameter(Mandatory)][string[]]$Options,
+        [int]$Default = 0,
+        [string]$ParameterName
+    )
+    if (-not (Test-ToolInteractive)) {
+        throw (Get-ToolText "Ohne Rückfrage muss die Auswahl als Parameter kommen: $ParameterName. Es fehlt: $Prompt" `
+                            "Without a prompt, the choice must be passed as a parameter: $ParameterName. Missing: $Prompt")
+    }
+    Write-Host "`n$Prompt" -ForegroundColor Cyan
+    for ($i = 0; $i -lt $Options.Count; $i++) { Write-Host ('  {0}  {1}' -f ($i + 1), $Options[$i]) }
+    while ($true) {
+        $value = "$(Read-Host "$(Get-ToolText 'Nummer' 'Number') [$($Default + 1)]")".Trim()
+        if (-not $value) { return $Default }
+        $number = 0
+        if ([int]::TryParse($value, [ref]$number) -and $number -ge 1 -and $number -le $Options.Count) { return $number - 1 }
+        Write-Host (Get-ToolText "  Bitte eine Zahl von 1 bis $($Options.Count)." "  Please enter a number from 1 to $($Options.Count).") -ForegroundColor Yellow
+    }
+}
+
+# Ja/Nein-Frage. Ohne Bediener gilt die Vorgabe, deshalb bei Änderungen -DefaultYes weglassen.
+function Read-ToolYesNo {
+    param([Parameter(Mandatory)][string]$Prompt, [switch]$DefaultYes)
+    if (-not (Test-ToolInteractive)) { return [bool]$DefaultYes }
+    $hint = if ($DefaultYes) { Get-ToolText '[J/n]' '[Y/n]' } else { Get-ToolText '[j/N]' '[y/N]' }
+    while ($true) {
+        $value = "$(Read-Host "$Prompt $hint")".Trim()
+        if (-not $value) { return [bool]$DefaultYes }
+        if ($value -match '^(j|ja|y|yes)$') { return $true }
+        if ($value -match '^(n|nein|no)$') { return $false }
+    }
+}
+
+# Bietet am Ende an, einen Bericht oder Ordner zu öffnen. Ohne Bediener geschieht nichts.
+function Open-ToolResult([string]$Path) {
+    if (-not (Test-ToolInteractive) -or -not (Test-Path -LiteralPath $Path)) { return }
+    if (Read-ToolYesNo -Prompt (Get-ToolText 'Ergebnis jetzt öffnen?' 'Open the result now?') -DefaultYes) { Invoke-Item -LiteralPath $Path }
+}
+
+# Sorgt dafür, dass ein Modul aus der PowerShell Gallery in ausreichender Fassung da ist.
+# Fehlt es, wird es für den angemeldeten Benutzer installiert. Gibt das Modul zurück, sonst Abbruch mit Grund.
+function Install-ToolModule {
+    param([Parameter(Mandatory)][string]$Name, [string]$MinimumVersion = '0.0')
+    $find = { Get-Module -ListAvailable $Name | Where-Object { $_.Version -ge [Version]$MinimumVersion } |
+              Sort-Object Version -Descending | Select-Object -First 1 }
+    $module = & $find
+    if ($module) { return $module }
+
+    $text = Get-ToolText "Das Modul $Name fehlt oder ist zu alt und wird jetzt für deinen Benutzer installiert. Das dauert etwa eine Minute." `
+                         "The module $Name is missing or too old and is now being installed for your user. This takes about a minute."
+    if (-not $script:ToolIsGui) { Write-Host $text -ForegroundColor Cyan }
+    Write-Progress -Activity $Name -Status $text
+    try {
+        if ($PSVersionTable.PSEdition -ne 'Core') {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            # Ohne diesen Anbieter fragt Install-Module nach, in einem Fenster ohne Konsole bliebe es dabei stehen.
+            if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [Version]'2.8.5.201' })) {
+                $null = Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force -ErrorAction Stop
+            }
+        }
+        Install-Module -Name $Name -MinimumVersion $MinimumVersion -Scope CurrentUser -Repository PSGallery -Force -AllowClobber -ErrorAction Stop
+    } catch {
+        throw (Get-ToolText "Das Modul $Name ließ sich nicht installieren: $($_.Exception.Message)`n`nOhne Internetzugang auf einem anderen Rechner laden (Save-Module $Name) und in einen Ordner aus `$env:PSModulePath kopieren." `
+                            "The module $Name could not be installed: $($_.Exception.Message)`n`nWithout internet access, download it on another computer (Save-Module $Name) and copy it to a folder in `$env:PSModulePath.")
+    } finally { Write-Progress -Activity $Name -Completed }
+
+    $module = & $find
+    if (-not $module) {
+        throw (Get-ToolText "Das Modul $Name wurde installiert, ist aber nicht auffindbar. Bitte ein neues PowerShell-Fenster öffnen und erneut starten." `
+                            "The module $Name was installed but cannot be found. Please open a new PowerShell window and start again.")
+    }
+    $module
+}
+
+# Nach "Mit PowerShell ausführen" schließt sich das Fenster sofort. Dann auf Enter warten, sonst nicht.
+function Wait-ToolWindow {
+    if (-not (Test-ToolInteractive)) { return }
+    try {
+        $me = Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction Stop
+        $parent = Get-Process -Id $me.ParentProcessId -ErrorAction Stop
+        if ($parent.ProcessName -ne 'explorer' -or $me.CommandLine -notmatch '\.ps1' -or $me.CommandLine -match '-noe') { return }
+    } catch { return }
+    $null = Read-Host (Get-ToolText "`nFertig. Enter schließt das Fenster" "`nDone. Press Enter to close the window")
+}
+# </prolog:start>
+
 
 # Load functions
 . "$PSScriptRoot\PFmig-Functions.ps1"
+
+$script:RequiredCmdlets = @('Get-PublicFolder', 'Get-Mailbox', 'Set-ADServerSettings')
+try {
+# <prolog:onprem v2 - Quelle: build/Prolog.OnPrem.ps1, eingefügt von build/Sync-Prolog.ps1.
+#                     NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
+# Erwartet davor gesetzt:
+#   $script:RequiredCmdlets = @('Get-Queue')      (Cmdlets, die das Werkzeug wirklich braucht)
+#   $script:ToolIsGui       = $true|$false        (bei $true kommen Fehler als MessageBox)
+#   Start-Prolog                                  (liefert Get-ToolText)
+function Initialize-OnPremPrerequisite {
+    [CmdletBinding()]
+    param(
+        [string[]]$Cmdlets = $script:RequiredCmdlets,
+        [bool]$Gui         = [bool]$script:ToolIsGui
+    )
+
+    function Stop-WithReason([string]$Text) {
+        # Eine mit -noConsole gebaute EXE hat kein Fenster für Write-Host oder throw;
+        # ohne MessageBox bliebe der Start wortlos erfolglos.
+        if ($Gui) {
+            try {
+                Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+                [void][System.Windows.Forms.MessageBox]::Show($Text, (Get-ToolText 'Voraussetzung fehlt' 'Prerequisite missing'), 'OK', 'Warning')
+            } catch { Write-Warning $Text }
+        }
+        throw $Text
+    }
+
+    # 1. Das Exchange-Snap-in ist .NET-Framework-Code und lädt nur in Windows PowerShell 5.1.
+    #    In PowerShell 7 scheitert Add-PSSnapin mit einer Meldung, die das nicht verrät.
+    if ($PSVersionTable.PSEdition -eq 'Core') {
+        Stop-WithReason (Get-ToolText ("Dieses Werkzeug braucht die Exchange-Verwaltungsshell und läuft deshalb nur in " +
+                         "Windows PowerShell 5.1, nicht in PowerShell $($PSVersionTable.PSVersion).`n`n" +
+                         'Über "Exchange Management Shell" starten oder powershell.exe statt pwsh.exe verwenden.') `
+                         ("This tool needs the Exchange Management Shell and therefore only runs in " +
+                         "Windows PowerShell 5.1, not in PowerShell $($PSVersionTable.PSVersion).`n`n" +
+                         'Start it from the "Exchange Management Shell" or use powershell.exe instead of pwsh.exe.'))
+    }
+
+    # 2. Snap-in laden, falls die Sitzung es noch nicht hat (etwa beim Start per Doppelklick
+    #    oder aus einer EXE heraus - dort ist die EMS-Umgebung nicht vorhanden).
+    if (-not (Get-PSSnapin -Name Microsoft.Exchange.Management.PowerShell.SnapIn -ErrorAction SilentlyContinue)) {
+        if (-not (Get-PSSnapin -Registered -Name Microsoft.Exchange.Management.PowerShell.SnapIn -ErrorAction SilentlyContinue)) {
+            Stop-WithReason (Get-ToolText ("Auf diesem Rechner ist keine Exchange-Verwaltungsshell installiert.`n`n" +
+                             'Dieses Werkzeug gehört auf einen Exchange-Server oder einen Rechner mit den Exchange-Verwaltungswerkzeugen.') `
+                             ("The Exchange Management Shell is not installed on this computer.`n`n" +
+                             'Run this tool on an Exchange server or on a computer with the Exchange management tools.'))
+        }
+        try { Add-PSSnapin Microsoft.Exchange.Management.PowerShell.SnapIn -ErrorAction Stop }
+        catch { Stop-WithReason (Get-ToolText "Das Exchange-Snap-in ließ sich nicht laden: $($_.Exception.Message)" "The Exchange snap-in could not be loaded: $($_.Exception.Message)") }
+    }
+
+    # 3. Snap-in geladen heißt noch nicht berechtigt: auch on-premises blendet RBAC
+    #    Cmdlets aus, für die die Rolle nicht reicht.
+    $fehlt = @($Cmdlets | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) })
+    if ($fehlt) {
+        Stop-WithReason ((Get-ToolText "Die Exchange-Verwaltungsshell ist geladen, aber diese Cmdlets fehlen:`n" `
+                                        "The Exchange Management Shell is loaded, but these cmdlets are missing:`n") +
+                         ("    " + ($fehlt -join "`n    ")) +
+                         (Get-ToolText "`n`nDas ist eine Frage der RBAC-Rolle, nicht der Installation." `
+                                       "`n`nThis is a matter of the RBAC role, not of the installation."))
+    }
+
+    # 4. Exchange gibt Datumsangaben und Zahlen in der Sprache des Servers zurück.
+    #    Ohne feste Kultur brechen Vergleiche und Parser auf deutschen Systemen.
+    [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::InvariantCulture
+}
+Initialize-OnPremPrerequisite
+# </prolog:onprem>
+} catch { Wait-RunEnd $_.Exception.Message; throw }
+
+function Select-SourceFolder {
+    # Path of the public folder chosen from a list, nothing on cancel.
+    if (-not (Test-ToolInteractive)) { throw 'A value is missing: source folder. Without a prompt, pass it as parameter -PublicFolderPath.' }
+    Write-Host 'Reading the public folders ...'
+    $list = @(Get-PublicFolder -Recurse -ResultSize Unlimited -ErrorAction Stop | Where-Object { $_.ParentPath } |
+        Select-Object Name, ParentPath, MailEnabled)
+    if (-not $list.Count) { throw 'There are no public folders.' }
+    $choice = $list | Out-GridView -OutputMode Single -Title 'Select the source folder (its subfolders are included)'
+    if ($choice) { return ($choice.ParentPath.TrimEnd('\') + '\' + $choice.Name) }
+}
+
+function Read-MigrationCall {
+    <#
+      Asks for everything a run needs and returns the parameters for it, nothing on cancel.
+      Mail flow is never switched from here: for that and for the undo it returns a preview,
+      and the caller shows the command that does it.
+    #>
+    param([System.Collections.IDictionary]$Bound)
+    $call = [ordered]@{}; $given = @{}
+    foreach ($k in $Bound.Keys) { $call[$k] = $Bound[$k]; $given[$k] = $Bound[$k] }
+
+    $task = 0
+    if (-not $given.Contains('WhatIf')) {
+        $task = Read-ToolChoice -Prompt 'What do you want to do?' -Options @(
+            'Preview: show what a copy run would do, nothing is changed'
+            'Copy: create the mailbox if needed, copy folders, items and permissions (repeat it for new items)'
+            'Switch mail flow to the mailbox: preview, then the command for it'
+            'Undo a switch of the mail flow: preview, then the command for it')
+    }
+    if ($task -ne 1) { $call['WhatIf'] = $true }
+
+    if ($task -eq 3) {
+        $newest = Get-ChildItem -LiteralPath $PSScriptRoot -Filter 'PFMig_*_addresses.csv' | Sort-Object Name -Descending | Select-Object -First 1
+        $file = Read-ToolValue -Prompt 'Address file of the switch' -Default "$($newest.FullName)" -Check { param($v) if (-not (Test-Path -LiteralPath $v -PathType Leaf)) { 'This file does not exist.' } }
+        $call['RollbackCutover'] = (Resolve-Path -LiteralPath $file).ProviderPath
+        if (@(Import-Csv -LiteralPath $file | Where-Object { -not $_.Mailbox }).Count) {
+            $call['TargetMailboxName'] = Read-ToolValue -Prompt 'The file does not name the mailbox. Mailbox that has the addresses now'
+        }
+        return $call
+    }
+
+    Set-ADServerSettings -ViewEntireForest:$true
+    $path = Select-SourceFolder
+    if (-not $path) { return }
+    $call['PublicFolderPath'] = $path
+
+    if (-not $given.Contains('TargetMailboxName')) {
+        $call['TargetMailboxName'] = Read-ToolValue -Prompt 'Name of the target mailbox' -Default (Get-TargetMailboxName $path) `
+            -Check { param($v) if ($v.Length -gt 64) { 'At most 64 characters.' } }
+    }
+    $mailbox = Get-Mailbox -Identity $call['TargetMailboxName'] -ErrorAction SilentlyContinue
+    if ($task -eq 2 -and -not $mailbox) { Write-Host 'This mailbox does not exist yet. Run a copy first.' -ForegroundColor Yellow; return }
+    if ($task -eq 1 -and -not $mailbox -and -not $given.Contains('OUforMBX')) {
+        $call['OUforMBX'] = Get-TargetOU -ConfigPath (Join-Path $PSScriptRoot 'PFMig.OU.config')
+        if (-not $call['OUforMBX']) { return }
+    }
+
+    # Find an EWS address that works, before anything is created
+    $admin = Get-AdminMailboxSmtp -Identity "$env:USERDOMAIN\$env:USERNAME"
+    Load-EWSManagedAPI
+    $address = "$($given['Url'])"; $skip = [bool]$given['SkipCertificateCheck']
+    while ($true) {
+        try { $call['Url'] = Find-EwsUrl -MailboxSmtp $admin -Url $address -SkipCertificateCheck:$skip; break }
+        catch {
+            Write-Host ("  {0}" -f $_.Exception.Message) -ForegroundColor Yellow
+            if (-not $skip -and (Test-CertificateFailure $_)) {
+                if (-not (Read-ToolYesNo -Prompt 'The certificate of the Exchange server is not trusted or has another name. Accept it for this server in this run?')) { return }
+                $skip = $true; $call['SkipCertificateCheck'] = $true
+                continue
+            }
+            $address = Read-ToolValue -Prompt 'EWS address, e.g. https://ex01.contoso.com/EWS/Exchange.asmx (Ctrl+C = cancel)' `
+                -Check { param($v) if ($v -notmatch '^https://[^/]+/') { 'The address starts with https:// and contains the server name.' } }
+        }
+    }
+    if ($task -eq 2) { $call['CutoverMailflow'] = $true }
+
+    # Plan
+    $folders = @(Get-PublicFolder $path -Recurse -ResultSize Unlimited -ErrorAction Stop | Where-Object { $_.ParentPath })
+    $items = 'not counted'
+    if ($folders.Count -le 200) {
+        try {
+            $items = 0
+            foreach ($f in $folders) {
+                $items += [long](Get-PublicFolderStatistics -Identity ($f.ParentPath.TrimEnd('\') + '\' + $f.Name) -ErrorAction Stop | Measure-Object ItemCount -Sum).Sum
+            }
+        } catch { $items = 'could not be counted' }
+    }
+    Write-Host "`nPlan" -ForegroundColor Cyan
+    Write-Host ("  Source      : {0} ({1} folders, items: {2}, mail-enabled folders: {3})" -f $path, $folders.Count, $items, @($folders | Where-Object { $_.MailEnabled }).Count)
+    if ($mailbox) { Write-Host ("  Target      : {0} already exists, the folders are added to it" -f $call['TargetMailboxName']) -ForegroundColor Yellow }
+    else { Write-Host ("  Target      : {0}, new shared mailbox {1}" -f $call['TargetMailboxName'], $(if ($call['OUforMBX']) { "in $($call['OUforMBX'])" })) }
+    Write-Host ("  Items over  : {0:0.#} MB are skipped and listed (-MaxItemSize)" -f ($MaxItemSize / 1MB))
+    Write-Host ("  Permissions : {0}" -f $(if ($CopyOnly) { 'not transferred' } else { "transferred ($PermissionMode)" }))
+    Write-Host  "  Mail flow   : not changed, mail-enabled folders keep receiving"
+    if ($task -eq 1 -and -not (Read-ToolYesNo -Prompt 'Start copying?')) { return }
+    return $call
+}
+
+# Without a source folder everything is asked for. The run itself is a normal call with parameters.
+if (-not $PublicFolderPath -and -not $RollbackCutover -and -not $CutoverMailflow -and (Test-ToolInteractive)) {
+    $runError = ''
+    try {
+        try { $call = Read-MigrationCall -Bound $PSBoundParameters } finally { Restore-CertificateValidation }
+        if (-not $call) {
+            Write-Host 'Cancelled, nothing was changed.'
+            if ($PassThru) { [pscustomobject]@{ Status = 'Cancelled' } }
+            return
+        }
+        $command = Format-ToolCommand -Script (Split-Path $PSCommandPath -Leaf) -Arguments $call
+        Write-Host "`nNext time directly:`n  $command`n" -ForegroundColor Cyan
+        $toolPrompted = $true
+        & $PSCommandPath @call
+        if ($call['WhatIf']) { Write-Host "`nThis was a preview. To really do it:`n  $($command -replace ' -WhatIf(?= |$)', '')" -ForegroundColor Cyan }
+    } catch { $runError = $_.Exception.Message; throw }
+    finally { $toolPrompted = $false; Wait-RunEnd $runError }
+    return
+}
 
 # Relative to the caller's folder, before the location changes
 if ($RollbackCutover) { $RollbackCutover = (Resolve-Path -LiteralPath $RollbackCutover -ErrorAction Stop).ProviderPath }
@@ -49,21 +432,9 @@ Start-Transcript -Path $log -Append | Out-Null
 # PS 6+/7 needs 'utf8BOM' for same result
 $csvEncoding = if ($PSVersionTable.PSVersion.Major -ge 6) { 'utf8BOM' } else { 'UTF8' }
 
+$runError = ''
 try {
     Write-Host ("`nPublic Folder Migration  -  {0:yyyy-MM-dd HH:mm}" -f $start) -ForegroundColor Green
-
-    # Prepare Exchange cmdlets (snapin if needed)
-    $snapin = Get-PSSnapin -Registered Microsoft.Exchange.Management.PowerShell.E* -ErrorAction SilentlyContinue
-    if ($snapin -eq $null) { Write-Warning "Snapin not available" }
-    else {
-        $cmd = Get-Command "Get-Mailbox" -ErrorAction SilentlyContinue
-        if ($cmd -eq $null) {
-            Write-Verbose "Loading Exchange Commands"
-            Add-PSSnapin $snapin -ErrorAction SilentlyContinue
-        } else {
-            Write-Verbose "Exchange Snapin is already loaded"
-        }
-    }
 
     Set-ADServerSettings -ViewEntireForest:$true
 
@@ -79,54 +450,47 @@ try {
     $adminUPN  = $adminUser.UserPrincipalName
     Write-Verbose "Running as [$adminSam]"
 
-# Get PF path (OGV retained, robust)
-if (-not $PublicFolderPath) {
-    # Materialize list completely (prevents timing/lazy loading issues)
-    $pfList = @(
-        Get-PublicFolder -Recurse -ResultSize Unlimited -ErrorAction Stop |
-        Where-Object { $_.ParentPath } |
-        Select-Object Name, ParentPath
-    )
-
-    # Capture selection explicitly
-    $selection = $pfList | Out-GridView -PassThru -Title "Select the source PF structure"
-
-    if (-not $selection) { Write-Host "Cancelled."; if ($PassThru) { [pscustomobject]@{ Status = 'Cancelled' } }; return }
-
-    # If multiple were selected → use first one
-    if ($selection -is [System.Array]) {
-        $selection = $selection | Select-Object -First 1
+    if (-not $PublicFolderPath) {
+        $PublicFolderPath = Select-SourceFolder
+        if (-not $PublicFolderPath) { Write-Host "Cancelled."; if ($PassThru) { [pscustomobject]@{ Status = 'Cancelled' } }; return }
+        Write-Verbose ("Source PF path: {0}" -f $PublicFolderPath)
     }
 
-    # Determine path
-    if ($selection.Name -eq "IPM_SUBTREE") {
-        $PublicFolderPath = "\"
-    } else {
-        if ($selection.ParentPath -ne "\") {
-            $PublicFolderPath = ($selection.ParentPath + "\" + $selection.Name)
+    # Everything a run needs is checked before the mailbox is created: source, account, EWS and certificate
+    $folders = @(Get-PublicFolder $PublicFolderPath -Recurse -ResultSize Unlimited -ErrorAction Stop | Where-Object { $_.ParentPath })
+    Write-Verbose (($folders | Format-Table | Out-String))
+    $adminMbxSmtp = Get-AdminMailboxSmtp -Identity $adminSam
+    Load-EWSManagedAPI
+    # Explicit local endpoint by default: in hybrid setups Autodiscover may lead to the cloud,
+    # which breaks on-prem ApplicationImpersonation
+    $Url = Find-EwsUrl -MailboxSmtp $adminMbxSmtp -Url $Url -SkipCertificateCheck:$SkipCertificateCheck
+
+    # Check ApplicationImpersonation role (warn, don't fail – effective user resolution can be unreliable)
+    try {
+        $impAssign = Get-ManagementRoleAssignment -Role ApplicationImpersonation -GetEffectiveUsers -ErrorAction Stop |
+                     Where-Object { $_.EffectiveUserName -eq $adminUser.Name -or $_.EffectiveUserName -eq $adminSam }
+        if (-not $impAssign) {
+            Write-Warning (("Could not confirm ApplicationImpersonation role for [{0}]. " -f $adminSam) +
+                "If target access fails: New-ManagementRoleAssignment -Role ApplicationImpersonation -User '$adminSam' (RBAC cache ~15 min).")
         } else {
-            $PublicFolderPath = "\" + $selection.Name
+            Write-Verbose ("ApplicationImpersonation role confirmed for [{0}]." -f $adminSam)
         }
+    } catch {
+        Write-Verbose ("RBAC preflight skipped: {0}" -f $_.Exception.Message)
     }
-
-    Write-Verbose ("Source PF path: {0}" -f $PublicFolderPath)
-}
 
     # Derive/create target mailbox
-    if (-not $TargetMailboxName) {
-        $last = ($PublicFolderPath.Split("\") | Select-Object -Last 1)
-        if ([string]::IsNullOrWhiteSpace($last)) { $last = "ROOT" }
-        $TargetMailboxName = ("PF_{0}" -f $last) `
-            -ireplace 'ä','ae' -ireplace 'ö','oe' -ireplace 'ü','ue' -ireplace 'ß','ss' `
-            -ireplace ' ', '' -ireplace '\\','_'
-    }
+    if (-not $TargetMailboxName) { $TargetMailboxName = Get-TargetMailboxName $PublicFolderPath }
 
     Write-Verbose "Checking/creating target mailbox..."
     $mailboxJustCreated = $false
     $mbx = Get-Mailbox -Identity $TargetMailboxName -ErrorAction SilentlyContinue
     if (-not $mbx) {
         $mailboxJustCreated = $true
-        if (-not $OUforMBX) {
+        if (-not $OUforMBX -and $WhatIfPreference) {
+            $ouDn = 'selected when it is created'
+        }
+        elseif (-not $OUforMBX) {
             # No OU-DN per parameter → offer saved path or OGV selection
             # (see Get-TargetOU). Selection is persisted to this config file.
             $ouConfig = Join-Path $PSScriptRoot 'PFMig.OU.config'
@@ -156,19 +520,6 @@ if (-not $PublicFolderPath) {
         Write-Verbose "Using existing mailbox [$TargetMailboxName]"
     }
 
-    # Robustly determine SMTP: WindowsEmailAddress may be empty on newly created mailboxes → fallback to PrimarySmtpAddress
-    function Resolve-MailboxSmtp {
-        param($Mailbox)
-        $smtp = $null
-        if ($Mailbox.WindowsEmailAddress -and $Mailbox.WindowsEmailAddress.Address) {
-            $smtp = $Mailbox.WindowsEmailAddress.Address
-        }
-        if ([string]::IsNullOrWhiteSpace($smtp) -and $Mailbox.PrimarySmtpAddress) {
-            $smtp = $Mailbox.PrimarySmtpAddress.ToString()
-        }
-        return $smtp
-    }
-
     $targetAlias = $mbx.Alias
 
     # Wait for valid target SMTP (address policy can take a few seconds to apply)
@@ -184,27 +535,9 @@ if (-not $PublicFolderPath) {
         throw ("Could not determine SMTP address for target mailbox '{0}'." -f $TargetMailboxName)
     }
 
-    $adminMbx = Get-Mailbox -Identity $adminSam -ErrorAction SilentlyContinue
-    if (-not $adminMbx) { throw ("Admin mailbox '{0}' not found (EWS connection requires a mailbox)." -f $adminSam) }
-    $adminMbxSmtp = Resolve-MailboxSmtp -Mailbox $adminMbx
-    if ([string]::IsNullOrWhiteSpace($adminMbxSmtp)) {
-        throw ("Could not determine SMTP address for admin mailbox '{0}'." -f $adminSam)
-    }
-
-    # PF folders to process
-    $folders = @(Get-PublicFolder $PublicFolderPath -Recurse -ResultSize Unlimited -ErrorAction Stop | Where-Object { $_.ParentPath })
-    Write-Verbose (($folders | Format-Table | Out-String))
-
     Write-Host ""
     Write-Host ("Source : {0}" -f $PublicFolderPath)
     Write-Host ("Target : {0}  ({1})" -f $TargetMailboxName, $targetSmtp)
-
-    # For Hybrid setups: use explicit local EWS endpoint by default
-    # (Autodiscover may route to cloud, breaking on-prem ApplicationImpersonation)
-    if ([string]::IsNullOrWhiteSpace($Url)) {
-        $Url = "https://$env:COMPUTERNAME/EWS/Exchange.asmx"
-        Write-Verbose ("Using default local EWS endpoint: {0}" -f $Url)
-    }
 
     # Two separate EWS instances
     # $service      → PF access (with PF routing headers set)
@@ -231,21 +564,7 @@ if (-not $PublicFolderPath) {
         Write-Verbose ("Autodiscover-URL (Parameter): {0}" -f $AutodiscoverUrl)
     }
 
-    # PREFLIGHT 1: Check ApplicationImpersonation role (warn, don't fail – effective user resolution can be unreliable)
-    try {
-        $impAssign = Get-ManagementRoleAssignment -Role ApplicationImpersonation -GetEffectiveUsers -ErrorAction Stop |
-                     Where-Object { $_.EffectiveUserName -eq $adminUser.Name -or $_.EffectiveUserName -eq $adminSam }
-        if (-not $impAssign) {
-            Write-Warning (("Could not confirm ApplicationImpersonation role for [{0}]. " -f $adminSam) +
-                "If target access fails: New-ManagementRoleAssignment -Role ApplicationImpersonation -User '$adminSam' (RBAC cache ~15 min).")
-        } else {
-            Write-Verbose ("ApplicationImpersonation role confirmed for [{0}]." -f $adminSam)
-        }
-    } catch {
-        Write-Verbose ("RBAC preflight skipped: {0}" -f $_.Exception.Message)
-    }
-
-    # PREFLIGHT 2: Actively test EWS access to target (Bind + Retry)
+    # Actively test EWS access to target (Bind + Retry)
     # Waits for Store provisioning of newly created mailbox AND validates impersonation
     # On permanent 401/impersonation error: fail fast with clear message instead of cryptic downstream errors
     Write-Verbose "Testing EWS access to target mailbox (impersonation)..."
@@ -294,6 +613,7 @@ if (-not $PublicFolderPath) {
     # Collect pf addresses during loop
     [System.Collections.ArrayList]$pfAddresses = @()
     $primarySmtp = $null
+    $mailFolders = 0
 
     # Endabrechnung: pro verarbeitetem Ordner ein Ergebnisobjekt + neu erstellte Elternordner
     $migrationResults = New-Object System.Collections.ArrayList
@@ -390,6 +710,7 @@ if (-not $PublicFolderPath) {
             foreach ($p in $sendAs) {
                 $user = $p.User
                 Write-Verbose ("Copying Send-As permission for [{0}] to [{1}]" -f $user, $targetAlias)
+                if ($CopyOnly) { continue }
                 $mbxDn = (Get-Mailbox -Identity $TargetMailboxName).DistinguishedName
                 if ($PSCmdlet.ShouldProcess(("Mailbox '{0}'" -f $TargetMailboxName),("Grant Send-As to '{0}'" -f $user))) {
                     Add-ADPermission -Identity $mbxDn -ExtendedRights 'Send-As' -User $user -WarningAction SilentlyContinue | Out-Null
@@ -400,6 +721,7 @@ if (-not $PublicFolderPath) {
         # Folder permissions
         Write-Verbose "Migrating / Copying folder permissions..."
         foreach ($perm in $folderPerms[$fullPath]) {
+            if ($CopyOnly) { continue }
             $user = $perm.User
             $rights = $perm.AccessRights
 
@@ -415,7 +737,6 @@ if (-not $PublicFolderPath) {
                 }
             } else {
                 # Named entries: whoever got FullAccess needs no folder permission
-                if ($CopyOnly) { continue }
                 $who = Get-PermissionAddress $user
                 if ($who -and $fullAccessUsers -contains $who) { continue }
                 $pathForCmd = ('{0}:{1}' -f $targetAlias, $fullPath)
@@ -426,7 +747,7 @@ if (-not $PublicFolderPath) {
         }
 
         # Additional admin as Owner (optional)
-        if ($AdditionalAdminSam) {
+        if ($AdditionalAdminSam -and -not $CopyOnly) {
             $pathForCmd = ('{0}:{1}' -f $targetAlias, $fullPath)
             if ($PSCmdlet.ShouldProcess(("Folder '{0}'" -f $pathForCmd),("Grant Owner to '{0}'" -f $AdditionalAdminSam))) {
                 try {
@@ -439,6 +760,7 @@ if (-not $PublicFolderPath) {
 
         # Mailflow Cutover: disable the mail-enabled PF and move its addresses in one step
         if ($mailpf) {
+            $mailFolders++
             if ($CutoverMailflow) {
                 Write-Verbose ("Moving mail addresses of PF [{0}]..." -f $fullPath)
                 if ($PSCmdlet.ShouldProcess(("Mail Public Folder '{0}'" -f $fullPath),("Disable and move its addresses to mailbox '{0}'" -f $TargetMailboxName))) {
@@ -451,7 +773,7 @@ if (-not $PublicFolderPath) {
     } # foreach folder
 
     # Parent folders: after all permissions are set, so that nothing overwrites it again
-    foreach ($path in $traversal) { Enable-FolderTraversal -Identity ('{0}:{1}' -f $targetAlias, $path) }
+    if (-not $CopyOnly) { foreach ($path in $traversal) { Enable-FolderTraversal -Identity ('{0}:{1}' -f $targetAlias, $path) } }
 
     # The addresses are already on the mailbox (Move-MailFolderAddress); only the primary one is left
     if ($CutoverMailflow) {
@@ -516,16 +838,18 @@ if (-not $PublicFolderPath) {
 
     if ($sumFailed -gt 0) {
         Write-Host ("  WARNING            : {0} item(s) failed to copy (EWS errors)" -f $sumFailed) -ForegroundColor Red
-        Write-Host "                       Details saved to: PFMig_[timestamp]_failed.csv" -ForegroundColor Red
+        Write-Host ("                       Details saved to: PFMig_{0:yyyyMMdd_HHmmss}_failed.csv. The next run tries them again." -f $start) -ForegroundColor Red
     }
 
     if ($sumOversized -gt 0) {
         Write-Host ("  WARNING            : {0} item(s) exceeding MaxItemSize ({1} MB) were skipped" -f $sumOversized, ($MaxItemSize / 1MB)) -ForegroundColor Yellow
-        Write-Host "                       These items may be corrupted or contain large embedded data."
+        Write-Host ("                       To include them, run again with a higher limit, e.g. -MaxItemSize {0}MB" -f [math]::Max(50, [math]::Ceiling($MaxItemSize / 1MB) * 2))
         Write-Host ("                       Details saved to: PFMig_{0:yyyyMMdd_HHmmss}_oversized.csv" -f $start) -ForegroundColor Yellow
     }
 
-    if ($DoNotCopyItems) {
+    if ($WhatIfPreference) {
+        Write-Host "  Note               : preview only, nothing was changed."
+    } elseif ($DoNotCopyItems) {
         Write-Host "  Note               : -DoNotCopyItems active (folder structure only)."
     } elseif ($sumCopied -eq 0 -and $sumSkipped -eq 0 -and $sumOversized -eq 0) {
         Write-Host "  WARNING            : NOTHING copied (0 items). Check source access/permissions, or source folder empty." -ForegroundColor Red
@@ -535,7 +859,7 @@ if (-not $PublicFolderPath) {
 
     $failedFolders = @($migrationResults | Where-Object { $_.Status -notin @('OK','FolderOnly','PartiallyFailed') })
     if ($failedFolders.Count -gt 0) {
-        Write-Host ("  Ordner mit Fehlern : {0}" -f $failedFolders.Count) -ForegroundColor Red
+        Write-Host ("  Folders with errors: {0}" -f $failedFolders.Count) -ForegroundColor Red
         foreach ($ff in $failedFolders) {
             Write-Host ("      ! {0}  [{1}] {2}" -f $ff.SourcePath, $ff.Status, $ff.Error) -ForegroundColor Red
         }
@@ -547,9 +871,9 @@ if (-not $PublicFolderPath) {
     # neu erstellte Elternordner als eigene Zeilen aufnehmen (sonst nicht in den Ergebnissen)
     foreach ($p in $createdParents) {
         [void]$reportRows.Add([pscustomobject]@{
-            SourcePath = '(Elternordner)'; TargetPath = $p; FolderCreated = $true
+            SourcePath = '(parent folder)'; TargetPath = $p; FolderCreated = $true
             ItemsCopied = 0; ItemsSkipped = 0; ItemsFailed = 0
-            Status = 'ElternordnerErstellt'; Error = $null
+            Status = 'ParentCreated'; Error = $null
         })
     }
     foreach ($r in $migrationResults) { [void]$reportRows.Add($r) }
@@ -594,8 +918,19 @@ if (-not $PublicFolderPath) {
 
     $end = Get-Date
     $dur = $end - $start
-    Write-Host ("  Dauer              : {0:00}:{1:00}:{2:00}" -f $dur.Hours,$dur.Minutes,$dur.Seconds)
-    Write-Host "Fertig." -ForegroundColor Green
+    Write-Host ("  Duration           : {0:00}:{1:00}:{2:00}" -f $dur.Hours,$dur.Minutes,$dur.Seconds)
+    Write-Host "Done." -ForegroundColor Green
+    if ($mailFolders -and -not $WhatIfPreference) {
+        Write-Host "`nNext step" -ForegroundColor Cyan
+        if ($CutoverMailflow) {
+            Write-Host "  New mail now arrives in the mailbox. To undo that:"
+            Write-Host ("  .\Migrate-PublicFolders.ps1 -RollbackCutover '{0}'" -f $addressBackup)
+        } else {
+            Write-Host ("  {0} folder(s) are still mail-enabled, new mail still arrives there." -f $mailFolders)
+            Write-Host "  Repeat this run to pick up new items. When you are ready to switch, run it with -CutoverMailflow:"
+            Write-Host ("  .\Migrate-PublicFolders.ps1 -PublicFolderPath '{0}' -TargetMailboxName '{1}' -CutoverMailflow" -f ($PublicFolderPath -replace "'", "''"), ($TargetMailboxName -replace "'", "''"))
+        }
+    }
     if ($PassThru) {
         [pscustomobject]@{
             Status         = $(if ($sumFailed -or $sumOversized -or $failedFolders.Count) { 'Incomplete' } else { 'OK' })
@@ -610,13 +945,16 @@ catch {
     # The first EWS call - wherever it happens - surfaces a certificate problem.
     if (-not $SkipCertificateCheck -and (Test-CertificateFailure $_)) {
         $hint = "The server certificate of the Exchange server is not trusted ({0}). " +
-                "For a self-signed Exchange certificate run again with -SkipCertificateCheck " +
+                "For a self-signed certificate, or if the certificate does not contain the server name, run again with -SkipCertificateCheck " +
                 "(accepted for the Exchange host only)."
-        throw ($hint -f $_.Exception.Message)
+        $runError = $hint -f $_.Exception.Message
+        throw $runError
     }
+    $runError = $_.Exception.Message
     throw
 }
 finally {
     Restore-CertificateValidation
     Stop-Transcript | Out-Null
+    Wait-RunEnd $runError
 }

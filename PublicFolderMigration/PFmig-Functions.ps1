@@ -1,13 +1,52 @@
 ﻿<#
-    Functions for Public Folder migration (on-prem, WIA)
-    Authors (original/adapted): Glen Scales, Alexander Zarenko
-    Refactor: 2026-01
-    Notes:
-      - PowerShell 5.1 compatible
-      - Uses EWS Managed API (WIA/Default Credentials)
-      - TLS certificates are validated; Connect-Exchange -SkipCertificateCheck accepts an
-        invalid certificate for the Exchange host only
+.SYNOPSIS
+    Functions for the public folder migration scripts.
+
+.DESCRIPTION
+    Loaded by Migrate-PublicFolders.ps1 and Migrate-PublicFolders-BatchLevel1.ps1, not started on its own.
+    Contains EWS access with the EWS Managed API, folder and item copying, address moves and the certificate check.
+    Certificates are validated; Connect-Exchange -SkipCertificateCheck accepts an invalid one for the Exchange host only.
+
+.NOTES
+    Based on EWS scripts by Glen Scales, adapted by Alexander Zarenko.
 #>
+
+
+function Install-EwsManagedApi {
+    # Lädt Microsoft.Exchange.WebServices.dll nach Rückfrage aus dem offiziellen NuGet-Paket in $Folder.
+    # Dorthin kommt sie nur mit gültiger Signatur von Microsoft. Gibt den Pfad zurück, nichts bei "Nein".
+    param([Parameter(Mandatory)][string]$Folder)
+    if (-not (Test-ToolInteractive)) { return }
+    if (-not (Read-ToolYesNo -DefaultYes -Prompt (Get-ToolText `
+        "Die EWS Managed API (Microsoft.Exchange.WebServices.dll) fehlt. Jetzt das offizielle Paket von nuget.org laden und in '$Folder' ablegen?" `
+        "The EWS Managed API (Microsoft.Exchange.WebServices.dll) is missing. Download the official package from nuget.org to '$Folder' now?"))) { return }
+    $temp = Join-Path ([IO.Path]::GetTempPath()) ('ews-' + [guid]::NewGuid().ToString('N'))
+    try {
+        $null = New-Item -ItemType Directory -Path $temp -ErrorAction Stop
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $package = Join-Path $temp 'ews.zip'
+        Invoke-WebRequest -UseBasicParsing -OutFile $package -ErrorAction Stop `
+            -Uri 'https://api.nuget.org/v3-flatcontainer/microsoft.exchange.webservices/2.2.0/microsoft.exchange.webservices.2.2.0.nupkg'
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $file = Join-Path $temp 'Microsoft.Exchange.WebServices.dll'
+        $zip = [IO.Compression.ZipFile]::OpenRead($package)
+        try {
+            $entry = $zip.Entries | Where-Object { $_.Name -eq 'Microsoft.Exchange.WebServices.dll' } | Select-Object -First 1
+            if (-not $entry) { throw (Get-ToolText 'Das Paket enthält die DLL nicht.' 'The package does not contain the DLL.') }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $file)
+        } finally { $zip.Dispose() }
+        $signature = Get-AuthenticodeSignature -LiteralPath $file
+        if ("$($signature.Status)" -ne 'Valid' -or "$($signature.SignerCertificate.Subject)" -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') {
+            throw (Get-ToolText "Die DLL trägt keine gültige Signatur von Microsoft ($($signature.Status)) und wird nicht benutzt." `
+                                "The DLL has no valid Microsoft signature ($($signature.Status)) and is not used.")
+        }
+        $null = New-Item -ItemType Directory -Path $Folder -Force -ErrorAction Stop
+        Copy-Item -LiteralPath $file -Destination $Folder -Force -ErrorAction Stop
+        return (Join-Path $Folder 'Microsoft.Exchange.WebServices.dll')
+    } catch {
+        throw (Get-ToolText "Die EWS Managed API ließ sich nicht laden: $($_.Exception.Message)" "The EWS Managed API could not be downloaded: $($_.Exception.Message)")
+    } finally { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }
+}
 
 function Load-EWSManagedAPI {
     [CmdletBinding()]
@@ -44,6 +83,9 @@ function Load-EWSManagedAPI {
         }
     }
 
+    # Every Exchange server has a copy in its Bin folder
+    if ($env:ExchangeInstallPath) { $candidates.Add((Join-Path $env:ExchangeInstallPath 'Bin\Microsoft.Exchange.WebServices.dll')) }
+
     foreach ($dll in $candidates) {
         if ($dll -and (Test-Path $dll)) {
             # Add-Type -Path loads the assembly into the AppDomain (correct for a
@@ -54,11 +96,16 @@ function Load-EWSManagedAPI {
         }
     }
 
-    Write-Error ("EWS Managed API (Microsoft.Exchange.WebServices.dll) not found. " +
-        "Install it via NuGet (Install-Package Microsoft.Exchange.WebServices) and place the DLL " +
-        "next to the scripts or in a 'lib' subfolder, or set `$env:EWS_MANAGED_API_DLL to its full path. " +
+    # The question needs the start block of the main scripts; loaded on its own, this file only reports.
+    $dll = if (Get-Command Test-ToolInteractive -ErrorAction SilentlyContinue) { Install-EwsManagedApi -Folder (Join-Path $PSScriptRoot 'lib') }
+    if ($dll) {
+        Add-Type -Path $dll -ErrorAction Stop
+        return
+    }
+    throw ("EWS Managed API (Microsoft.Exchange.WebServices.dll) not found. " +
+        "It is in the Bin folder of every Exchange server. Copy it from there or from the NuGet package " +
+        "Microsoft.Exchange.WebServices to a 'lib' folder next to the scripts, or set `$env:EWS_MANAGED_API_DLL to its full path. " +
         "See README for details.")
-    throw
 }
 
 function Enable-HostCertificateBypass {
@@ -178,6 +225,102 @@ function Connect-Exchange {
     # Autodiscover may have returned a host that was not known beforehand.
     if ($SkipCertificateCheck) { Enable-HostCertificateBypass -HostName $service.Url.Host }
     return $service
+}
+
+function Resolve-MailboxSmtp {
+    # WindowsEmailAddress may be empty on newly created mailboxes, then PrimarySmtpAddress counts.
+    param($Mailbox)
+    $smtp = $null
+    if ($Mailbox.WindowsEmailAddress -and $Mailbox.WindowsEmailAddress.Address) { $smtp = $Mailbox.WindowsEmailAddress.Address }
+    if ([string]::IsNullOrWhiteSpace($smtp) -and $Mailbox.PrimarySmtpAddress) { $smtp = $Mailbox.PrimarySmtpAddress.ToString() }
+    return $smtp
+}
+
+function Get-AdminMailboxSmtp {
+    # Address of the mailbox of the running account; EWS needs one.
+    param([Parameter(Mandatory)][string]$Identity)
+    $mailbox = Get-Mailbox -Identity $Identity -ErrorAction SilentlyContinue
+    if (-not $mailbox) { throw ("Admin mailbox '{0}' not found (EWS connection requires a mailbox)." -f $Identity) }
+    $smtp = Resolve-MailboxSmtp -Mailbox $mailbox
+    if ([string]::IsNullOrWhiteSpace($smtp)) { throw ("Could not determine SMTP address for admin mailbox '{0}'." -f $Identity) }
+    return $smtp
+}
+
+function Get-EwsCandidate {
+    # EWS addresses to try: this server first (short name, FQDN), then the internal addresses set in Exchange.
+    # An address behind a load balancer is often refused on the server itself (loopback check), so it comes last.
+    $urls = @("https://$env:COMPUTERNAME/EWS/Exchange.asmx")
+    try { $urls += "https://{0}/EWS/Exchange.asmx" -f [System.Net.Dns]::GetHostEntry($env:COMPUTERNAME).HostName } catch { Write-Verbose $_.Exception.Message }
+    try {
+        $urls += Get-WebServicesVirtualDirectory -ADPropertiesOnly -ErrorAction Stop |
+            Sort-Object { "$($_.Server)" -ne $env:COMPUTERNAME } | ForEach-Object { "$($_.InternalUrl)" } | Where-Object { $_ }
+    } catch { Write-Verbose ("EWS addresses not readable from Exchange: {0}" -f $_.Exception.Message) }
+    $urls | Select-Object -Unique
+}
+
+function Test-EwsUrl {
+    # Nothing when the server answers EWS requests of this account, otherwise the error.
+    param([string]$MailboxSmtp, [string]$Url, [switch]$SkipCertificateCheck)
+    try {
+        $service = if ($SkipCertificateCheck) { Connect-Exchange -MailboxName $MailboxSmtp -Url $Url -SkipCertificateCheck }
+                   else { Connect-Exchange -MailboxName $MailboxSmtp -Url $Url }
+        $id = New-Object Microsoft.Exchange.WebServices.Data.FolderId([Microsoft.Exchange.WebServices.Data.WellKnownFolderName]::MsgFolderRoot, $MailboxSmtp)
+        [void][Microsoft.Exchange.WebServices.Data.Folder]::Bind($service, $id)
+    } catch {
+        # A response with an EWS error comes from a working endpoint
+        for ($e = $_.Exception; $e; $e = $e.InnerException) { if ($e.GetType().Name -eq 'ServiceResponseException') { return } }
+        return $_
+    }
+}
+
+function Find-EwsUrl {
+    # First EWS address that answers; with -Url only this one is tried. A certificate problem is thrown
+    # unchanged, so that the caller can recognise it with Test-CertificateFailure.
+    param([Parameter(Mandatory)][string]$MailboxSmtp, [string]$Url, [switch]$SkipCertificateCheck)
+    $certificate = $null; $last = $null
+    foreach ($candidate in @(if ($Url) { $Url } else { Get-EwsCandidate })) {
+        $problem = if ($SkipCertificateCheck) { Test-EwsUrl -MailboxSmtp $MailboxSmtp -Url $candidate -SkipCertificateCheck }
+                   else { Test-EwsUrl -MailboxSmtp $MailboxSmtp -Url $candidate }
+        if (-not $problem) { Write-Verbose ("EWS endpoint: {0}" -f $candidate); return $candidate }
+        Write-Verbose ("EWS endpoint {0} not usable: {1}" -f $candidate, $problem.Exception.Message)
+        if (-not $certificate -and (Test-CertificateFailure $problem)) { $certificate = $problem }
+        $last = "{0}: {1}" -f $candidate, $problem.Exception.Message
+    }
+    if ($certificate) { throw $certificate }
+    throw ("No EWS address answers. Pass the right one with -Url, e.g. https://ex01.contoso.com/EWS/Exchange.asmx. Last attempt: {0}" -f $last)
+}
+
+function Get-TargetMailboxName {
+    # Name of the target mailbox derived from the last part of the folder path.
+    param([string]$PublicFolderPath)
+    $last = ($PublicFolderPath.Split("\") | Select-Object -Last 1)
+    if ([string]::IsNullOrWhiteSpace($last)) { $last = "ROOT" }
+    return ("PF_{0}" -f $last) `
+        -ireplace 'ä','ae' -ireplace 'ö','oe' -ireplace 'ü','ue' -ireplace 'ß','ss' `
+        -ireplace ' ', '' -ireplace '\\','_'
+}
+
+function Format-ToolCommand {
+    # The command line for a set of parameters, ready to copy.
+    param([string]$Script, [System.Collections.IDictionary]$Arguments)
+    $quote = { "'" + ("$args" -replace "'", "''") + "'" }
+    $parts = foreach ($name in $Arguments.Keys) {
+        $value = $Arguments[$name]
+        if ($value -is [switch] -or $value -is [bool]) { if ($value) { "-$name" } }
+        elseif ($value -is [array]) { "-$name " + (@($value | ForEach-Object { & $quote $_ }) -join ',') }
+        elseif ($value -is [ValueType]) { "-$name $value" }
+        else { "-$name " + (& $quote $value) }
+    }
+    return (@(".\$Script") + @($parts)) -join ' '
+}
+
+function Wait-RunEnd {
+    # Keeps the window open after "Run with PowerShell". PowerShell itself would show an error only after the
+    # wait, when the window closes, so it is shown before. Calls from another script of this folder never wait.
+    param([string]$ErrorText)
+    if ($toolPrompted) { return }
+    if ($ErrorText -and [Environment]::CommandLine -match '\.ps1' -and [Environment]::CommandLine -notmatch '-noe') { Write-Host "`n$ErrorText" -ForegroundColor Red }
+    Wait-ToolWindow
 }
 
 function Move-MailFolderAddress {
@@ -353,8 +496,9 @@ function Get-TargetOU {
     <#
       Determines target OU (complete DN) for mailbox creation.
       Logic:
-        - If config file exists with saved DN, ask whether to use it for this run (Y/N)
+        - If config file exists with saved DN, ask whether to use it for this run
         - If "No" or config missing, use Out-GridView selection
+        - Without an operator it stops and names -OUforMBX
         - Selected OU is saved to config file
       Returns: DN string or $null on cancel
     #>
@@ -363,6 +507,8 @@ function Get-TargetOU {
         [Parameter()][string]$ConfigPath,
         [Parameter()][string]$Title = "Mailbox creation: Select OU for disabled user account"
     )
+
+    if (-not (Test-ToolInteractive)) { throw 'A value is missing: OU for the new mailbox. Without a prompt, pass it as parameter -OUforMBX.' }
 
     # 1) Read saved DN (if config exists)
     $savedDn = $null
@@ -378,18 +524,13 @@ function Get-TargetOU {
     # 2) Offer saved DN
     if ($savedDn) {
         Write-Host ("Saved target OU found:`n    {0}" -f $savedDn) -ForegroundColor Cyan
-        $answer = Read-Host "Use this OU for current run? [Y/N]"
-        if ($answer -match '^(?i)\s*(j|ja|y|yes)\s*$') {
-            return $savedDn
-        }
-        Write-Host "OK - selecting new OU via Out-GridView..." -ForegroundColor Yellow
+        if (Read-ToolYesNo -Prompt 'Use this OU for the new mailbox?' -DefaultYes) { return $savedDn }
     }
 
     # 3) OGV-Auswahl
-    $ou = Get-ADOrganizationalUnit -Filter * | Select-Object DistinguishedName, Name |
-          Out-GridView -PassThru -Title $Title
+    $ou = Get-OrganizationalUnit -ResultSize Unlimited -ErrorAction Stop | Select-Object DistinguishedName, Name |
+          Out-GridView -OutputMode Single -Title $Title
     if (-not $ou) { return $null }
-    if ($ou -is [System.Array]) { $ou = $ou | Select-Object -First 1 }
     $ouDn = $ou.DistinguishedName
     if ([string]::IsNullOrWhiteSpace($ouDn)) { return $null }
 
@@ -434,6 +575,8 @@ function Test-EwsMailboxAccess {
             Write-Verbose ("EWS access to {0} [{1}] confirmed (attempt {2})." -f $Context, $MailboxSmtp, $attempt)
             return $true
         } catch {
+            # Waiting does not help; unchanged, so that the caller recognises the certificate problem
+            if (Test-CertificateFailure $_) { throw }
             $msg = $_.Exception.Message
             $lastMsg = $msg
             # Detect permanent auth/impersonation errors -> don't retry indefinitely

@@ -13,7 +13,11 @@
       - Vorschau: ändert nichts und endet; ein Postfach, das nie erscheint, führt zu einem Fehler,
       - Stapel: ein Lauf mit gescheiterten Elementen zählt nicht als erfolgreich,
       - Rückweg eines Cutovers über das Hauptskript,
-      - Ordnerabfragen ohne Mengengrenze.
+      - Ordnerabfragen ohne Mengengrenze,
+      - Voraussetzungen werden geprüft, bevor das Postfach angelegt wird,
+      - Start ohne Parameter: Abfrage mit Plan, ohne Ja geschieht nichts, umgeschaltet wird nie;
+        ohne Bediener bricht der Lauf ab und nennt den Parameter,
+      - Hinweis auf Ordner, die nach dem Kopieren weiter Mail bekommen.
 
 .PARAMETER Quelle
     Anderer Ordner mit den drei Skripten, für die Gegenprobe mit zurückgebautem Schutz.
@@ -58,11 +62,15 @@ $ziel = Join-Path ([IO.Path]::GetTempPath()) ("pfmig-lauf-{0}" -f [guid]::NewGui
 $null = New-Item -ItemType Directory $ziel
 foreach ($n in 'Migrate-PublicFolders.ps1', 'Migrate-PublicFolders-BatchLevel1.ps1', 'PFmig-Functions.ps1') {
     $text = [IO.File]::ReadAllText((Join-Path $Quelle $n)).Replace('Microsoft.Exchange.WebServices.Data.', 'Ews')
+    # Ob ein Bediener da ist, bestimmt der Test
+    $text = $text.Replace('function Test-ToolInteractive {', 'function Test-ToolInteractive { return [bool]$global:PfBediener')
     [IO.File]::WriteAllText((Join-Path $ziel $n), $text, (New-Object Text.UTF8Encoding $true))
 }
 # Nach den echten Funktionen geladen: ersetzt nur, was EWS oder das Netz braucht.
 Add-Content (Join-Path $ziel 'PFmig-Functions.ps1') -Encoding UTF8 -Value @'
 
+function Load-EWSManagedAPI { }
+function Find-EwsUrl { param($MailboxSmtp, $Url) if ($global:Pf.EwsKaputt) { throw $global:Pf.EwsKaputt }; if ($Url) { $Url } else { 'https://ex01.example.test/EWS/Exchange.asmx' } }
 function Connect-Exchange { New-Object EwsExchangeService }
 function Resolve-AutodiscoverUrl { 'https://ex01.example.test/autodiscover' }
 function Test-EwsMailboxAccess { }
@@ -81,14 +89,18 @@ function Create-Folder {
 
 # Exchange-Cmdlets: eine Welt in $global:Pf. Nichts Echtes darf erreichbar sein.
 $attrappen = @{
-    'Get-PSSnapin' = { }; 'Add-PSSnapin' = { throw 'echtes Snap-in' }; 'Start-Transcript' = { }; 'Stop-Transcript' = { }
-    'Set-ADServerSettings' = { }; 'Get-ManagementRoleAssignment' = { }; 'Get-ADPermission' = { }; 'Get-MailPublicFolder' = { throw 'nicht mailaktiviert' }
+    'Get-PSSnapin' = { 'geladen' }; 'Add-PSSnapin' = { throw 'echtes Snap-in' }; 'Start-Transcript' = { }; 'Stop-Transcript' = { }
+    'Set-ADServerSettings' = { }; 'Get-ManagementRoleAssignment' = { }; 'Get-ADPermission' = { [pscustomobject]@{ ExtendedRights = 'Send-As'; User = 'CONTOSO\eva' } }; 'Add-ADPermission' = { $global:Pf.Schreibend += 'Send-As' }; 'Get-MailPublicFolder' = { throw 'nicht mailaktiviert' }
     'Start-Sleep' = { $global:Pf.Pausen++; if ($global:Pf.Pausen -gt 200) { throw 'ENDLOS' } }
     'Get-User' = { [pscustomobject]@{ Name = 'admin'; UserPrincipalName = 'admin@example.test' } }
     'New-Mailbox' = { $global:Pf.Schreibend += 'New-Mailbox'; if ($global:Pf.NeuErscheint) { $global:Pf.Postfach = $true } }
     'Add-MailboxPermission' = { param($Identity, $AccessRights, $User) $global:Pf.Schreibend += 'Vollzugriff'; $global:Pf.Voll += "$User" }
     'Get-PublicFolderClientPermission' = { param($Identity) $global:Pf.Rechte[$Identity] }
 }
+# Antworten auf Rückfragen und Auswahl in der Liste kommen der Reihe nach aus der Welt
+$attrappen['Read-Host'] = { param($Prompt) $global:Pf.Fragen += "$Prompt"; if ($global:Pf.Fragen.Count -gt 30) { throw 'ENDLOS' }; if ($global:Pf.Antworten.Count) { $a, $global:Pf.Antworten = $global:Pf.Antworten; $a } }
+$attrappen['Out-GridView'] = { param([Parameter(ValueFromPipeline)]$InputObject, $OutputMode, $Title) process { $k = if ($InputObject.Path) { $InputObject.Path } else { $InputObject.ParentPath.TrimEnd('\') + '\' + $InputObject.Name }; if ($global:Pf.Auswahl -contains $k) { $InputObject } } }
+$attrappen['Get-PublicFolderStatistics'] = { [pscustomobject]@{ ItemCount = 5 } }
 foreach ($k in $attrappen.Keys) { Set-Item "function:global:$k" $attrappen[$k] }
 function global:Get-Mailbox {
     [CmdletBinding()] param($Identity)
@@ -123,8 +135,8 @@ function Eintrag($Name, $Rechte) {
 }
 function Reset-Welt {
     Get-ChildItem $ziel -Filter *.csv | Remove-Item
-    $global:PfOrdner = @()
-    $global:Pf = @{ Postfach = $true; NeuErscheint = $true; Guid = [guid]'11111111-2222-3333-4444-555555555555'; Adresse = 'pf@example.test'; Pausen = 0; Schreibend = @(); Voll = @(); Ziel = @{}; Mail = @()
+    $global:PfOrdner = @(); $global:PfBediener = $false
+    $global:Pf = @{ EwsKaputt = ''; Fragen = @(); Antworten = @(); Auswahl = @(); Postfach = $true; NeuErscheint = $true; Guid = [guid]'11111111-2222-3333-4444-555555555555'; Adresse = 'pf@example.test'; Pausen = 0; Schreibend = @(); Voll = @(); Ziel = @{}; Mail = @()
         Ordner = @('\V', '\V\A', '\V\A\B')
         Rechte = @{
             '\V'     = @((Eintrag 'Default' 'None'), (Eintrag 'eva' 'Owner'), (Eintrag 'leo' 'Reviewer'), (Eintrag 'uwe' 'Editor'))
@@ -177,6 +189,40 @@ try {
     Reset-Welt; $global:Pf.Postfach = $false; $global:Pf.NeuErscheint = $false; $null = Umzug
     Check 'Postfach erscheint nie: Fehler statt Endlosschleife' ($script:fehler -match 'PF_V.*not available')
 
+    Reset-Welt; $global:Pf.Postfach = $false; $global:Pf.EwsKaputt = 'kein EWS'; $null = Umzug
+    Check 'EWS nicht erreichbar: Abbruch, bevor ein Postfach entsteht' ($script:fehler -eq 'kein EWS' -and $global:Pf.Schreibend.Count -eq 0)
+
+    # Nächster Schritt und CopyOnly mit einem mailaktivierten Ordner
+    function Ausgabe([hashtable]$P) { $script:fehler = ''; try { @(& (Join-Path $ziel 'Migrate-PublicFolders.ps1') @P 3>$null 6>&1) -join "`n" } catch { $script:fehler = $_.Exception.Message } }
+    $satz = @{ PublicFolderPath = '\V'; TargetMailboxName = 'PF_V'; OUforMBX = 'OU=x' }
+    Reset-Welt; $aus = Ausgabe $satz
+    Check 'ohne mailaktivierten Ordner kein Hinweis' ($aus -match 'Done\.' -and $aus -notmatch 'still mail-enabled')
+    function global:Get-MailPublicFolder { param($Identity) if ($Identity -eq '\V') { [pscustomobject]@{ EmailAddresses = @([pscustomobject]@{ AddressString = 'v@example.test' }) } } else { throw 'nicht mailaktiviert' } }
+    Reset-Welt; $aus = Ausgabe $satz
+    Check "nach dem Kopieren: Hinweis auf 1 Ordner und Befehl zum Umschalten ($script:fehler)" ($aus -match '1 folder\(s\) are still mail-enabled' -and $aus -match "-PublicFolderPath '\\V' -TargetMailboxName 'PF_V' -CutoverMailflow")
+    Check 'Send-As wird übertragen' ($global:Pf.Schreibend -contains 'Send-As')
+    Reset-Welt; $null = Umzug @{ CopyOnly = $true; AdditionalAdminSam = 'CONTOSO\leo' }
+    Check "CopyOnly: überhaupt keine Rechte ($($global:Pf.Schreibend -join ' '))" ($script:fehler -eq '' -and $global:Pf.Schreibend.Count -eq 0 -and (& $kopiert) -eq 'eins zwei')
+    function global:Get-MailPublicFolder { throw 'nicht mailaktiviert' }
+
+    # Start ohne Parameter
+    Reset-Welt; $null = Ausgabe @{}
+    Check "ohne Bediener: Abbruch nennt den Parameter ($script:fehler)" ($script:fehler -match '-PublicFolderPath' -and $global:Pf.Fragen.Count -eq 0 -and $global:Pf.Schreibend.Count -eq 0)
+    Reset-Welt; $global:PfBediener = $true; $global:Pf.Auswahl = '\V'; $global:Pf.Antworten = '2', '', ''; $aus = Ausgabe @{}
+    Check "Abfrage, Enter bei der Bestätigung: nichts geschieht ($script:fehler)" ($aus -match 'Cancelled' -and $global:Pf.Schreibend.Count -eq 0 -and (& $kopiert) -eq '')
+    Check 'Plan nennt Ordner, Elemente und vorhandenes Postfach' ($aus -match '3 folders, items: 15' -and $aus -match 'PF_V already exists')
+    $global:Pf.Antworten = '2', '', 'y'; $aus = Ausgabe @{}
+    Check "Abfrage mit Ja: kopiert und zeigt den Befehl ($script:fehler)" ((& $kopiert) -eq 'eins zwei' -and $aus -match "Next time directly:\s+\.\\Migrate-PublicFolders\.ps1 -PublicFolderPath '\\V' -TargetMailboxName 'PF_V' -Url 'https://ex01")
+    Reset-Welt; $global:PfBediener = $true; $global:Pf.Auswahl = '\V'; $global:Pf.Antworten = '', ''; $aus = Ausgabe @{}
+    Check 'Abfrage, nur Enter: Vorschau, nichts geschieht' ($script:fehler -eq '' -and $aus -match 'This was a preview' -and $global:Pf.Schreibend.Count -eq 0 -and $global:PfOrdner.Count -eq 0 -and (& $kopiert) -eq '')
+    $global:Pf.Umgeschaltet = 0
+    function global:Get-MailPublicFolder { param($Identity) [pscustomobject]@{ EmailAddresses = @([pscustomobject]@{ AddressString = 'v@example.test' }); WindowsEmailAddress = [pscustomobject]@{ Address = 'v@example.test' } } }
+    function global:Disable-MailPublicFolder { $global:Pf.Umgeschaltet++ }
+    function global:Set-Mailbox { $global:Pf.Umgeschaltet++ }
+    $global:Pf.Antworten = '3', '', 'y'; $aus = Ausgabe @{}
+    Check "Umschalten aus der Abfrage: nur Vorschau und Befehl ($script:fehler)" ($global:Pf.Umgeschaltet -eq 0 -and (& $kopiert) -eq '' -and $aus -match 'To really do it:\s+.*-CutoverMailflow *(\n|$)')
+    function global:Get-MailPublicFolder { throw 'nicht mailaktiviert' }
+
     # Rückweg über das Hauptskript: Pfad relativ zum Ordner des Aufrufers, sonst läuft nichts
     Reset-Welt; $csv = Join-Path $ziel 'rueckweg.csv'
     [pscustomobject]@{ FolderPath = '\V'; Address = 'SMTP:v@example.test'; Mailbox = 'PF_V'; MailboxPrimary = ''; OnMailboxBefore = $false; LegacyExchangeDN = '' } | Export-Csv $csv -NoTypeInformation
@@ -189,19 +235,38 @@ try {
     Check "Rückweg als Vorschau ändert nichts ($script:fehler)" ($script:fehler -eq '' -and $r.Status -eq 'Preview' -and $global:Pf.Zurueck.Count -eq 0)
     $r = Umzug @{ RollbackCutover = '.\rueckweg.csv'; PassThru = $true }
     Check "Rückweg stellt nur Adressen her ($script:fehler)" ($script:fehler -eq '' -and $r.Status -eq 'OK' -and ($global:Pf.Zurueck -join ',') -eq '\V SMTP:v@example.test' -and (& $kopiert) -eq '' -and $global:PfOrdner.Count -eq 0 -and $global:Pf.Schreibend.Count -eq 0)
+    $global:Pf.Zurueck = @(); $global:PfBediener = $true; $global:Pf.Antworten = '4', $csv; $aus = Ausgabe @{}
+    Check "Rückgängig aus der Abfrage: nur Vorschau und Befehl ($script:fehler)" ($script:fehler -eq '' -and $global:Pf.Zurueck.Count -eq 0 -and $aus -match "To really do it:\s+.*-RollbackCutover")
     function global:Get-MailPublicFolder { throw 'nicht mailaktiviert' }
 
     # Stapel, in eigener Sitzung nicht möglich (Attrappen): exit wird durch return ersetzt
     $stapel = Join-Path $ziel 'Migrate-PublicFolders-BatchLevel1.ps1'
     $text = [IO.File]::ReadAllText($stapel) -replace '(?m)^(\s*)exit (\d)', '$1$global:PfEnde = $2; return'
     [IO.File]::WriteAllText($stapel, $text, (New-Object Text.UTF8Encoding $true))
-    function Stapel { $global:PfEnde = 0; @(& $stapel -OUforMBX 'OU=x' 3>$null 6>&1) -join "`n" }
+    function Stapel([hashtable]$P = @{ OUforMBX = 'OU=x' }) { $global:PfEnde = 0; $script:fehler = ''; try { @(& $stapel @P 3>$null 6>&1) -join "`n" } catch { $script:fehler = $_.Exception.Message } }
     Reset-Welt; $global:Pf.Ordner = '\V', '\W'; $global:Pf.Rechte = @{ '\V' = @(); '\W' = @() }; $aus = Stapel
     Check 'Stapel: zu Großes zählt nicht als erfolgreich' ($aus -match 'Successful\s+: 1' -and $aus -match 'Incomplete\s+: 1' -and $global:PfEnde -eq 1)
     $global:EwsInhalt = @{}; $aus = Stapel
     Check 'Stapel: alles in Ordnung' ($aus -match 'Successful\s+: 2' -and $global:PfEnde -eq 0)
     $global:Pf.Ordner = '\V', '\V\A', '\V\A\B', '\V\A\C'; $global:Pf.Rechte = @{}; $global:Pf.Mail = @('\V', '\V\A\B'); $aus = Stapel
     Check 'Stapel: nur mailaktivierte Ordner sind markiert' ($aus -match 'V\\A\\B +\[✓\]' -and $aus -match 'V\\A\\C +\[ \]')
+    $global:Pf.Mail = @('\V\A'); $aus = Stapel
+    Check 'Stapel: mailaktivierter Ordner der zweiten Ebene steht in Liste und Zählung' ($aus -match 'V\\A +\[✓\]' -and $aus -match 'folders detected: 1')
+    Reset-Welt; $global:Pf.Ordner = '\V', '\W'; $global:Pf.Rechte = @{}; $aus = Stapel @{ OUforMBX = 'OU=x'; PublicFolderPath = '\V' }
+    Check 'Stapel: nur die genannten Ordner' ($aus -match 'Total +: 1' -and $aus -notmatch 'Batch: \\W')
+    $null = Stapel @{ PublicFolderPath = '\X' }
+    Check 'Stapel: unbekannter Ordner wird gemeldet' ($script:fehler -match 'Not a Level-1.*\\X')
+    Reset-Welt; $global:Pf.Postfach = $false; $null = Stapel @{ Url = 'https://ex01.example.test/EWS/Exchange.asmx' }
+    Check 'Stapel ohne Bediener und OU: Abbruch nennt den Parameter' ($script:fehler -match '-OUforMBX' -and $global:Pf.Schreibend.Count -eq 0)
+    Reset-Welt; $global:Pf.Postfach = $false; $aus = Stapel @{ WhatIf = $true }
+    Check "Stapel als Vorschau ändert nichts und fragt nichts ($script:fehler)" ($script:fehler -eq '' -and $global:Pf.Schreibend.Count -eq 0 -and $global:Pf.Fragen.Count -eq 0 -and $aus -match 'Successful +: 1')
+    Reset-Welt; $global:PfBediener = $true; $global:Pf.Auswahl = '\V'; $aus = Stapel @{}
+    Check "Stapel, Abfrage, Enter bei der Bestätigung: nichts geschieht ($script:fehler)" ($aus -match 'Cancelled' -and $global:Pf.Schreibend.Count -eq 0 -and (& $kopiert) -eq '')
+    # Rückfrage von -Confirm lässt sich nicht beantworten: Nein wird am Skripttext eingesetzt
+    $nein = [IO.File]::ReadAllText($stapel); $neinText = $nein.Replace('$PSCmdlet.ShouldProcess($sourcePath, "Migrate to mailbox ''$targetMailbox''")', '$false')
+    [IO.File]::WriteAllText($stapel, $neinText, (New-Object Text.UTF8Encoding $true))
+    Reset-Welt; $aus = Stapel
+    Check 'Stapel mit -Confirm und Nein: Ordner wird übersprungen' ($neinText -ne $nein -and $aus -match 'Skipped +: 1' -and $global:Pf.Schreibend.Count -eq 0 -and (& $kopiert) -eq '')
 } finally { Set-Location $ort; Remove-Item $ziel -Recurse -Force }
 
 Write-Output ("  {0} bestanden, {1} fehlgeschlagen" -f $script:pass, $script:fail)
