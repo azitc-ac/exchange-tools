@@ -9,6 +9,7 @@ die Daten verlassen den Rechner nicht. Abgerufen wird nur die öffentliche Liste
 Exchange-Online-Adressbereiche von Microsoft (abschaltbar mit `-NoMicrosoftRanges`).
 
 ```powershell
+.\Invoke-DmarcReportAnalyzer.ps1                                               # fragt Quelle und Zeitraum ab
 .\Invoke-DmarcReportAnalyzer.ps1 -Path C:\Reports                              # Ordner mit .xml/.gz/.zip
 .\Invoke-DmarcReportAnalyzer.ps1 -GroupMailbox dmarc@contoso.onmicrosoft.com   # Microsoft-365-Gruppe
 .\Invoke-DmarcReportAnalyzer.ps1 -Mailbox dmarc-reports@contoso.com -Days 14   # (freigegebenes) Postfach
@@ -17,17 +18,17 @@ Exchange-Online-Adressbereiche von Microsoft (abschaltbar mit `-NoMicrosoftRange
 
 | Parameter | Bedeutung |
 |---|---|
-| `-Path` | Ordner, Unterordner eingeschlossen |
+| `-Path` | Ordner, Unterordner eingeschlossen, oder eine einzelne Datei |
 | `-GroupMailbox` | Gruppenpostfach einer Microsoft-365-Gruppe; delegiert `Group.Read.All` (einmalig Administratorzustimmung, siehe unten) |
 | `-Mailbox` | persönliches oder freigegebenes Postfach mit Vollzugriff; delegiert `Mail.Read.Shared` |
 | `-Days` | Zeitraum, Standard 30 |
-| `-OutputPath` | HTML-Datei; die CSV entsteht daneben. Fehlende Ordner werden angelegt |
+| `-OutputPath` | HTML-Datei; die CSV entsteht daneben. Fehlende Ordner werden angelegt. Standard: `DMARC-Bericht-<Datum>.html` im aktuellen Ordner, mit Uhrzeit, wenn es den Bericht schon gibt |
 | `-UseDeviceCode` | Anmeldung per Gerätecode statt im Browser |
 | `-AccessToken`, `-Tenant` | vorhandenes Graph-Token bzw. Tenant für die Anmeldung |
 | `-NoReverseDns` | keine PTR-Abfragen – schneller, aber ohne Zuordnung zu Diensten |
 | `-NoRuaCheck` | rua-Ziele nicht prüfen. Standard: DMARC-Eintrag per DNS lesen und bei Zielen auf fremden Domains die Freigabe `<domain>._report._dmarc.<ziel>` prüfen (RFC 9990); fehlt sie, kommen keine Berichte an |
 | `-NoMicrosoftRanges` | die Adressbereiche von Exchange Online nicht laden; Microsoft 365 wird dann nur am Rückwärtsnamen erkannt |
-| `-MessageTrace` | zu jeder auffälligen Quelle die passenden Mails aus dem Message Trace suchen, siehe unten; braucht `ExchangeOnlineManagement` |
+| `-MessageTrace` | zu jeder auffälligen Quelle die passenden Mails aus dem Message Trace suchen, siehe unten; braucht `ExchangeOnlineManagement`, das Skript installiert es bei Bedarf für den angemeldeten Benutzer |
 
 **Anmeldung.** Bei `-GroupMailbox` und `-Mailbox` öffnet das Skript den Browser zur Anmeldung,
 und zwar mit der App *Microsoft Graph Command Line Tools*. Die Antwort nimmt es auf
@@ -54,7 +55,9 @@ Danach genügt jedem berechtigten Benutzer die eigene Anmeldung. `Mail.Read.Shar
 Beide Anmeldewege laufen bewusst über REST statt über das Graph-Modul, weil `Connect-MgGraph` in
 Hosts ohne Konsole mit „An error occurred when writing to a listener“ scheitert.
 
-**Exitcodes.** `0` = Bericht geschrieben, `2` = keine DMARC-Daten im Zeitraum.
+**Exitcodes.** `0` = Bericht geschrieben, `1` = Abbruch, `2` = keine DMARC-Daten im Zeitraum. Bei `2` sagt die
+Meldung, wie viele Reports gelesen wurden und welcher Zeitraum den neuesten einschließt. Ohne Quelle fragt
+das Skript nach; in einer geplanten Aufgabe bricht es dann ab.
 
 ## Den Bericht lesen
 

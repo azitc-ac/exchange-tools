@@ -15,7 +15,8 @@
     Report-Inhalte sind Fremddaten: Alles, was in den Bericht geht, wird HTML-kodiert.
 
 .PARAMETER Path
-    Ordner mit Reports (.xml, .gz, .zip), Unterordner eingeschlossen.
+    Ordner mit Reports (.xml, .gz, .zip), Unterordner eingeschlossen, oder eine einzelne Datei.
+    Ohne -Path, -GroupMailbox und -Mailbox fragt das Skript nach der Quelle.
 
 .PARAMETER GroupMailbox
     Adresse einer Microsoft-365-Gruppe, in deren Postfach die Reports eingehen.
@@ -32,7 +33,7 @@
 
 .PARAMETER OutputPath
     Pfad der HTML-Datei. Die CSV entsteht daneben mit gleichem Namen. Standard:
-    .\DMARC-Bericht-<Datum>.html im aktuellen Ordner.
+    .\DMARC-Bericht-<Datum>.html im aktuellen Ordner, mit Uhrzeit, wenn es die Datei schon gibt.
 
 .PARAMETER AccessToken
     Vorhandenes Graph-Token statt einer Anmeldung.
@@ -65,6 +66,9 @@
     bestehende Verbindung wird genutzt. Findet nur Mails, die durch den eigenen Tenant liefen.
 
 .EXAMPLE
+    .\Invoke-DmarcReportAnalyzer.ps1
+    Fragt Quelle und Zeitraum ab.
+.EXAMPLE
     .\Invoke-DmarcReportAnalyzer.ps1 -Path C:\Reports
 .EXAMPLE
     .\Invoke-DmarcReportAnalyzer.ps1 -GroupMailbox dmarc@contoso.onmicrosoft.com -Days 14
@@ -77,7 +81,7 @@
 #>
 [CmdletBinding(DefaultParameterSetName = 'Folder')]
 param(
-    [Parameter(Mandatory, ParameterSetName = 'Folder')][string]$Path,
+    [Parameter(ParameterSetName = 'Folder')][string]$Path,
     [Parameter(Mandatory, ParameterSetName = 'Group')][string]$GroupMailbox,
     [Parameter(Mandatory, ParameterSetName = 'Mailbox')][string]$Mailbox,
     [ValidateRange(1, 400)][int]$Days = 30,
@@ -93,6 +97,144 @@ param(
 
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
 $script:Version = '1.3.0'
+
+# Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
+$script:ToolLanguage = 'de'
+$script:ToolIsGui    = $false
+# <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
+#                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
+# Erwartet davor gesetzt:
+#   $script:ToolLanguage = 'de'|'en'      (Sprache der Rückfragen, Vorgabe de)
+#   $script:ToolIsGui    = $true|$false   (bei $true keine Konsolenausgabe)
+
+function Get-ToolText([string]$De, [string]$En) { if ($script:ToolLanguage -eq 'en') { $En } else { $De } }
+
+# Kann hier jemand antworten? Geplante Aufgaben, Dienste, -NonInteractive und umgeleitete Eingaben nicht.
+function Test-ToolInteractive {
+    if (-not [Environment]::UserInteractive) { return $false }
+    if (@([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^[-/]noni' }).Count) { return $false }
+    try { return -not [Console]::IsInputRedirected } catch { return $true }
+}
+
+# Fragt einen Wert ab, bis er passt. -Check gibt bei einem Fehler den Hinweistext zurück, sonst nichts.
+function Read-ToolValue {
+    param(
+        [Parameter(Mandatory)][string]$Prompt,
+        [string]$Default,
+        [scriptblock]$Check,
+        [switch]$Optional,
+        [string]$ParameterName
+    )
+    if (-not (Test-ToolInteractive)) {
+        if ($Optional -or $Default) { return $Default }
+        throw (Get-ToolText "Ohne Rückfrage muss die Angabe als Parameter -$ParameterName kommen. Es fehlt: $Prompt" `
+                            "Without a prompt, the value must be passed as parameter -$ParameterName. Missing: $Prompt")
+    }
+    $hint = if ($Default) { " [$Default]" } elseif ($Optional) { Get-ToolText ' (leer = überspringen)' ' (empty = skip)' } else { '' }
+    while ($true) {
+        # Anführungszeichen entfernen: "Als Pfad kopieren" im Explorer setzt sie um den Pfad.
+        $value = "$(Read-Host "$Prompt$hint")".Trim().Trim('"')
+        if (-not $value) { $value = $Default }
+        if (-not $value) {
+            if ($Optional) { return '' }
+            Write-Host (Get-ToolText '  Hier wird eine Angabe gebraucht.' '  A value is needed here.') -ForegroundColor Yellow
+            continue
+        }
+        $problem = if ($Check) { & $Check $value }
+        if (-not $problem) { return $value }
+        Write-Host "  $problem" -ForegroundColor Yellow
+    }
+}
+
+# Auswahl aus einer nummerierten Liste, gibt den Index ab 0 zurück.
+function Read-ToolChoice {
+    param(
+        [Parameter(Mandatory)][string]$Prompt,
+        [Parameter(Mandatory)][string[]]$Options,
+        [int]$Default = 0,
+        [string]$ParameterName
+    )
+    if (-not (Test-ToolInteractive)) {
+        throw (Get-ToolText "Ohne Rückfrage muss die Auswahl als Parameter kommen: $ParameterName. Es fehlt: $Prompt" `
+                            "Without a prompt, the choice must be passed as a parameter: $ParameterName. Missing: $Prompt")
+    }
+    Write-Host "`n$Prompt" -ForegroundColor Cyan
+    for ($i = 0; $i -lt $Options.Count; $i++) { Write-Host ('  {0}  {1}' -f ($i + 1), $Options[$i]) }
+    while ($true) {
+        $value = "$(Read-Host "$(Get-ToolText 'Nummer' 'Number') [$($Default + 1)]")".Trim()
+        if (-not $value) { return $Default }
+        $number = 0
+        if ([int]::TryParse($value, [ref]$number) -and $number -ge 1 -and $number -le $Options.Count) { return $number - 1 }
+        Write-Host (Get-ToolText "  Bitte eine Zahl von 1 bis $($Options.Count)." "  Please enter a number from 1 to $($Options.Count).") -ForegroundColor Yellow
+    }
+}
+
+# Ja/Nein-Frage. Ohne Bediener gilt die Vorgabe, deshalb bei Änderungen -DefaultYes weglassen.
+function Read-ToolYesNo {
+    param([Parameter(Mandatory)][string]$Prompt, [switch]$DefaultYes)
+    if (-not (Test-ToolInteractive)) { return [bool]$DefaultYes }
+    $hint = if ($DefaultYes) { Get-ToolText '[J/n]' '[Y/n]' } else { Get-ToolText '[j/N]' '[y/N]' }
+    while ($true) {
+        $value = "$(Read-Host "$Prompt $hint")".Trim()
+        if (-not $value) { return [bool]$DefaultYes }
+        if ($value -match '^(j|ja|y|yes)$') { return $true }
+        if ($value -match '^(n|nein|no)$') { return $false }
+    }
+}
+
+# Bietet am Ende an, einen Bericht oder Ordner zu öffnen. Ohne Bediener geschieht nichts.
+function Open-ToolResult([string]$Path) {
+    if (-not (Test-ToolInteractive) -or -not (Test-Path -LiteralPath $Path)) { return }
+    if (Read-ToolYesNo -Prompt (Get-ToolText 'Ergebnis jetzt öffnen?' 'Open the result now?') -DefaultYes) { Invoke-Item -LiteralPath $Path }
+}
+
+# Sorgt dafür, dass ein Modul aus der PowerShell Gallery in ausreichender Fassung da ist.
+# Fehlt es, wird es für den angemeldeten Benutzer installiert. Gibt das Modul zurück, sonst Abbruch mit Grund.
+function Install-ToolModule {
+    param([Parameter(Mandatory)][string]$Name, [string]$MinimumVersion = '0.0')
+    $find = { Get-Module -ListAvailable $Name | Where-Object { $_.Version -ge [Version]$MinimumVersion } |
+              Sort-Object Version -Descending | Select-Object -First 1 }
+    $module = & $find
+    if ($module) { return $module }
+
+    $text = Get-ToolText "Das Modul $Name fehlt oder ist zu alt und wird jetzt für deinen Benutzer installiert. Das dauert etwa eine Minute." `
+                         "The module $Name is missing or too old and is now being installed for your user. This takes about a minute."
+    if (-not $script:ToolIsGui) { Write-Host $text -ForegroundColor Cyan }
+    Write-Progress -Activity $Name -Status $text
+    try {
+        if ($PSVersionTable.PSEdition -ne 'Core') {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            # Ohne diesen Anbieter fragt Install-Module nach, in einem Fenster ohne Konsole bliebe es dabei stehen.
+            if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [Version]'2.8.5.201' })) {
+                $null = Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force -ErrorAction Stop
+            }
+        }
+        Install-Module -Name $Name -MinimumVersion $MinimumVersion -Scope CurrentUser -Repository PSGallery -Force -AllowClobber -ErrorAction Stop
+    } catch {
+        throw (Get-ToolText "Das Modul $Name ließ sich nicht installieren: $($_.Exception.Message)`n`nOhne Internetzugang auf einem anderen Rechner laden (Save-Module $Name) und in einen Ordner aus `$env:PSModulePath kopieren." `
+                            "The module $Name could not be installed: $($_.Exception.Message)`n`nWithout internet access, download it on another computer (Save-Module $Name) and copy it to a folder in `$env:PSModulePath.")
+    } finally { Write-Progress -Activity $Name -Completed }
+
+    $module = & $find
+    if (-not $module) {
+        throw (Get-ToolText "Das Modul $Name wurde installiert, ist aber nicht auffindbar. Bitte ein neues PowerShell-Fenster öffnen und erneut starten." `
+                            "The module $Name was installed but cannot be found. Please open a new PowerShell window and start again.")
+    }
+    $module
+}
+
+# Nach "Mit PowerShell ausführen" schließt sich das Fenster sofort. Dann auf Enter warten, sonst nicht.
+function Wait-ToolWindow {
+    if (-not (Test-ToolInteractive)) { return }
+    try {
+        $me = Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction Stop
+        $parent = Get-Process -Id $me.ParentProcessId -ErrorAction Stop
+        if ($parent.ProcessName -ne 'explorer' -or $me.CommandLine -notmatch '\.ps1' -or $me.CommandLine -match '-noe') { return }
+    } catch { return }
+    $null = Read-Host (Get-ToolText "`nFertig. Enter schließt das Fenster" "`nDone. Press Enter to close the window")
+}
+# </prolog:start>
+
 
 #region ------------------------------------------------------------ Fortschritt
 
@@ -767,18 +909,18 @@ function Connect-MessageTrace {
     if (Get-Command Get-MessageTraceV2 -ErrorAction SilentlyContinue) {
         try { if (Get-ConnectionInformation -ErrorAction Stop | Where-Object State -eq 'Connected') { return $true } } catch { }
     }
-    if (-not (Get-Module -ListAvailable ExchangeOnlineManagement)) {
-        Write-Warning 'Für -MessageTrace fehlt das Modul ExchangeOnlineManagement (Install-Module ExchangeOnlineManagement).'
-        return $false
-    }
     try {
-        Import-Module ExchangeOnlineManagement -ErrorAction Stop
+        $null = Install-ToolModule -Name ExchangeOnlineManagement -MinimumVersion 3.6.0
+        Import-Module ExchangeOnlineManagement -MinimumVersion 3.6.0 -ErrorAction Stop
         Connect-ExchangeOnline -ShowBanner:$false -ErrorAction Stop
-        return [bool](Get-Command Get-MessageTraceV2 -ErrorAction SilentlyContinue)
     } catch {
-        Write-Warning "Anmeldung an Exchange Online gescheitert: $($_.Exception.Message)"
+        Write-Warning "Der Bericht entsteht ohne Message Trace. Exchange Online ist nicht erreichbar: $($_.Exception.Message)"
         return $false
     }
+    if (Get-Command Get-MessageTraceV2 -ErrorAction SilentlyContinue) { return $true }
+    Write-Warning ('Der Bericht entsteht ohne Message Trace. Angemeldet, aber Get-MessageTraceV2 fehlt: ' +
+                   'Dem Konto fehlt das Leserecht auf den Message Trace, oder das Modul ist zu alt (Update-Module ExchangeOnlineManagement).')
+    return $false
 }
 
 #endregion
@@ -1064,7 +1206,7 @@ function Get-GraphTokenBrowser {
         $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
         while (-not $code) {
             if ((Get-Date) -ge $deadline) {
-                throw "Keine Anmeldung im Browser innerhalb von $([math]::Ceiling($TimeoutSeconds / 60)) Minuten. Skript neu starten - oder mit -UseDeviceCode per Gerätecode anmelden."
+                throw "Keine Anmeldung im Browser innerhalb von $([math]::Ceiling($TimeoutSeconds / 60)) Minuten. Skript neu starten - oder mit -UseDeviceCode per Gerätecode anmelden. Zeigte der Browser 'Administratorgenehmigung erforderlich'? Dann muss ein Administrator einmal zustimmen, siehe README, Abschnitt 'Einmalige Administratorzustimmung'."
             }
             $l = $listeners | Where-Object { $_.Pending() } | Select-Object -First 1
             if (-not $l) { Start-Sleep -Milliseconds 200; continue }
@@ -1197,8 +1339,9 @@ function Get-GroupReportAttachments {
 function Get-MailboxReportAttachments {
     <# Persönliches oder freigegebenes Postfach: Nachrichten mit Anhang seit $Since. #>
     param([string]$Mailbox, [string]$Token, [datetime]$Since)
-    $since = $Since.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-    $uri = "https://graph.microsoft.com/v1.0/users/$([uri]::EscapeDataString($Mailbox))/messages?`$filter=receivedDateTime ge $since and hasAttachments eq true&`$select=id,receivedDateTime&`$top=50"
+    # Eigener Name: $since wäre derselbe Bezeichner wie der [datetime]-Parameter und würde zurückgewandelt.
+    $sinceIso = $Since.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+    $uri = "https://graph.microsoft.com/v1.0/users/$([uri]::EscapeDataString($Mailbox))/messages?`$filter=receivedDateTime ge $sinceIso and hasAttachments eq true&`$select=id,receivedDateTime&`$top=50"
     Write-Host 'Lese Nachrichten mit Anhang ... (bei vielen Reports einige Minuten)' -ForegroundColor Gray
     $akt = 'Postfach lesen'
     Show-Progress -Activity $akt -Status 'Nachrichten auflisten' -Force
@@ -1218,8 +1361,84 @@ function Get-MailboxReportAttachments {
 
 #region ------------------------------------------------------------ Ablauf
 
+function Get-NoDataText {
+    <# Sagt, warum es nichts auszuwerten gibt und was hilft. $Reports: alle gelesenen, auch außerhalb des Zeitraums. #>
+    param([int]$FileCount, [object[]]$Reports, [int]$Days, [string]$Origin)
+    if ($FileCount -eq 0) {
+        if ($Origin -match '^(Ordner|Datei) ') { return "Keine .xml, .gz oder .zip gefunden: $Origin" }
+        return "Keine Anhänge in den letzten $Days Tagen: $Origin. Längerer Zeitraum mit -Days."
+    }
+    $neuester = @($Reports | Where-Object { $_ -and $_.End } | Sort-Object End -Descending)
+    if (-not $neuester.Count) { return "$FileCount Dateien gelesen, darunter kein DMARC-Report: $Origin" }
+    $tage = [math]::Ceiling(((Get-Date).ToUniversalTime() - $neuester[0].End).TotalDays) + 1
+    $rat = if ($tage -gt $Days -and $tage -le 400) { " Zeitraum erweitern mit -Days $tage." } else { '' }
+    "Keine DMARC-Daten in den letzten $Days Tagen. $($neuester.Count) Reports gelesen, der neueste endet am $($neuester[0].End.ToString('dd.MM.yyyy')).$rat"
+}
+
+function Get-DefaultReportPath {
+    <# DMARC-Bericht-<Datum>.html; gibt es den Bericht oder seine CSV schon, mit Uhrzeit. #>
+    param([string]$Folder, [datetime]$Now = (Get-Date))
+    $p = Join-Path $Folder ('DMARC-Bericht-{0}.html' -f $Now.ToString('yyyy-MM-dd'))
+    if ((Test-Path -LiteralPath $p) -or (Test-Path -LiteralPath ([IO.Path]::ChangeExtension($p, '.csv')))) {
+        $p = Join-Path $Folder ('DMARC-Bericht-{0}.html' -f $Now.ToString('yyyy-MM-dd-HHmmss'))
+    }
+    $p
+}
+
+function Assert-ReportPath {
+    <# Legt den Ordner an und schreibt zur Probe, bevor minutenlang gelesen wird. #>
+    param([string]$File)
+    $dir = Split-Path $File -Parent
+    try {
+        $null = [IO.Directory]::CreateDirectory($dir)
+        $probe = Join-Path $dir ('probe-' + [guid]::NewGuid().ToString('N') + '.tmp')
+        [IO.File]::WriteAllText($probe, 'x'); [IO.File]::Delete($probe)
+    } catch { throw "In diesen Ordner lässt sich nicht schreiben: $dir ($($_.Exception.GetBaseException().Message)). Anderen Ort mit -OutputPath angeben." }
+}
+
+function Read-ReportSource {
+    <# Fragt ab, wo die Reports liegen. Liefert Quelle (Folder, Group, Mailbox) und Wert. #>
+    param([string]$Here)
+    $art = Read-ToolChoice -Prompt 'Wo liegen die DMARC-Reports?' -ParameterName '-Path, -GroupMailbox oder -Mailbox' -Options @(
+        'in einem Ordner auf diesem Rechner (.xml, .gz, .zip)'
+        'im Postfach einer Microsoft-365-Gruppe'
+        'in einem persönlichen oder freigegebenen Postfach')
+    if ($art -eq 0) {
+        # Der aktuelle Ordner ist nur ein Vorschlag, wenn dort auch Reports liegen könnten.
+        $da = @(Get-ChildItem -LiteralPath $Here -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '^\.(xml|gz|zip)$' })
+        $ask = @{ Prompt = 'Ordner oder Datei'; ParameterName = 'Path' }
+        if ($da.Count) { $ask.Default = $Here }
+        $wert = Read-ToolValue @ask -Check { param($v)
+            if (-not (Test-Path -LiteralPath $v)) { return "Nicht gefunden: $v" }
+            if (-not (Get-ChildItem -LiteralPath $v -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '^\.(xml|gz|zip)$' } | Select-Object -First 1)) { 'Dort liegt keine .xml, .gz oder .zip.' } }
+        return [pscustomobject]@{ Quelle = 'Folder'; Parameter = 'Path'; Wert = $wert }
+    }
+    $wert = Read-ToolValue -Prompt 'E-Mail-Adresse' -ParameterName $(if ($art -eq 1) { 'GroupMailbox' } else { 'Mailbox' }) `
+        -Check { param($v) if ($v -notmatch '^[^@\s]+@[^@\s]+\.[^@\s]+$') { 'Das ist keine vollständige E-Mail-Adresse, Beispiel: dmarc@contoso.com' } }
+    if ($art -eq 1) { return [pscustomobject]@{ Quelle = 'Group'; Parameter = 'GroupMailbox'; Wert = $wert } }
+    [pscustomobject]@{ Quelle = 'Mailbox'; Parameter = 'Mailbox'; Wert = $wert }
+}
+
 $ErrorActionPreference = 'Stop'
+trap { Write-Host "Abbruch: $($_.Exception.Message)" -ForegroundColor Red; Wait-ToolWindow; break }
 Add-Type -AssemblyName System.IO.Compression -ErrorAction SilentlyContinue
+
+$quelle = $PSCmdlet.ParameterSetName
+$abgefragt = $null
+if ($quelle -eq 'Folder' -and -not $Path) {
+    $abgefragt = Read-ReportSource -Here (Get-Location).ProviderPath
+    $quelle = $abgefragt.Quelle
+    Set-Variable -Name $abgefragt.Parameter -Value $abgefragt.Wert
+    if (-not $PSBoundParameters.ContainsKey('Days')) {
+        $Days = [int](Read-ToolValue -Prompt 'Zeitraum in Tagen' -Default 30 -ParameterName 'Days' `
+            -Check { param($v) $n = 0; if (-not [int]::TryParse($v, [ref]$n) -or $n -lt 1 -or $n -gt 400) { 'Bitte eine Zahl von 1 bis 400.' } })
+    }
+}
+
+if (-not $OutputPath) { $OutputPath = Get-DefaultReportPath -Folder (Get-Location).ProviderPath }
+# Relativ zum PowerShell-Ort auflösen, nicht zum Prozess-Arbeitsverzeichnis von .NET.
+$OutputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
+Assert-ReportPath -File $OutputPath
 
 $since = (Get-Date).ToUniversalTime().AddDays(-$Days)
 # Reports kommen mit 1-3 Tagen Verzug - im Postfach etwas weiter zurück lesen.
@@ -1230,10 +1449,10 @@ $phase = [Diagnostics.Stopwatch]::StartNew()
 function Get-PhaseTime { $s = '({0:N0} s)' -f $phase.Elapsed.TotalSeconds; $phase.Restart(); $s }
 
 $files = @()
-switch ($PSCmdlet.ParameterSetName) {
+switch ($quelle) {
     'Folder' {
-        if (-not (Test-Path -LiteralPath $Path -PathType Container)) { throw "Ordner nicht gefunden: $Path" }
-        $origin = "Ordner $Path"
+        if (-not (Test-Path -LiteralPath $Path)) { throw "Ordner oder Datei nicht gefunden: $Path" }
+        $origin = if (Test-Path -LiteralPath $Path -PathType Container) { "Ordner $Path" } else { "Datei $Path" }
         $files = @(Get-ChildItem -LiteralPath $Path -Recurse -File | Where-Object { $_.Extension -match '^\.(xml|gz|zip)$' } |
                    ForEach-Object { [pscustomobject]@{ Name = $_.Name; Bytes = [IO.File]::ReadAllBytes($_.FullName) } })
     }
@@ -1258,10 +1477,11 @@ foreach ($f in $files) {
     catch { $broken++; Write-Warning "Nicht lesbar: $($f.Name) - $($_.Exception.Message)" }
 }
 Show-Progress -Activity 'Reports entpacken und lesen' -Completed
+$alleReports = $reports
 $reports = @($reports | Where-Object { $_.End -and $_.End -ge $since })
 $rows = @(Get-DmarcRows -Reports $reports)
 Write-Host ("Reports im Zeitraum: {0}, Datensätze: {1}, nicht lesbar: {2} {3}" -f $reports.Count, $rows.Count, $broken, (Get-PhaseTime)) -ForegroundColor Gray
-if ($rows.Count -eq 0) { Write-Warning "Keine DMARC-Daten in den letzten $Days Tagen gefunden."; exit 2 }
+if ($rows.Count -eq 0) { Write-Warning (Get-NoDataText -FileCount $files.Count -Reports $alleReports -Days $Days -Origin $origin); Wait-ToolWindow; exit 2 }
 
 if (-not $NoReverseDns) {
     $ips = @($rows.SourceIp | Sort-Object -Unique)
@@ -1296,11 +1516,6 @@ if ($MessageTrace) {
     }
 }
 
-if (-not $OutputPath) { $OutputPath = Join-Path (Get-Location) ("DMARC-Bericht-{0}.html" -f (Get-Date -Format 'yyyy-MM-dd')) }
-# Relativ zum PowerShell-Ort auflösen, nicht zum Prozess-Arbeitsverzeichnis von .NET.
-$OutputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
-$outDir = Split-Path $OutputPath -Parent
-if (-not (Test-Path -LiteralPath $outDir)) { New-Item -ItemType Directory -Path $outDir -Force | Out-Null }
 $html = New-DmarcHtmlReport -Domains $domains -Sources $sources -Recommendations $recs -Rows $rows -Title "DMARC-Bericht, letzte $Days Tage" -Origin $origin -Trace $trace
 [IO.File]::WriteAllText($OutputPath, $html, (New-Object Text.UTF8Encoding($true)))
 $csv = [IO.Path]::ChangeExtension($OutputPath, '.csv')
@@ -1319,6 +1534,12 @@ if ($trace.Count) {
 Write-Host "Bericht: $OutputPath" -ForegroundColor Green
 Write-Host "CSV:     $csv" -ForegroundColor Green
 foreach ($r in ($recs | Where-Object Stufe -eq 'Hoch')) { Write-Warning "$($r.Domain): $($r.Text)" }
+if ($abgefragt) {
+    $befehl = ".\Invoke-DmarcReportAnalyzer.ps1 -$($abgefragt.Parameter) '$($abgefragt.Wert.Replace("'", "''"))' -Days $Days"
+    Write-Host "`nBeim nächsten Mal direkt: $befehl" -ForegroundColor Cyan
+    Open-ToolResult $OutputPath
+}
+Wait-ToolWindow
 exit 0
 
 #endregion
