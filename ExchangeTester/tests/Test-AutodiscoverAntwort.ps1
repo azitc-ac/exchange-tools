@@ -22,7 +22,7 @@ function Hole-Block([string]$Name) {
     $a = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq $Name }, $true) | Select-Object -First 1
     if ($a) { $a.Right.Extent.Text } else { '{ }' }
 }
-foreach ($n in 'Test-ExoTokenUrl', 'Test-HostInDomain', 'Get-AutodiscoverAnswer', 'Get-EwsTimeZoneXml', 'New-FreeBusySoap') {
+foreach ($n in 'Test-ExoTokenUrl', 'Test-HostInDomain', 'Get-AutodiscoverAnswer', 'Get-EwsTimeZoneXml', 'ConvertTo-XmlText', 'New-FreeBusySoap') {
     $d = $ast.Find({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $n }, $true)
     if ($d) { Invoke-Expression $d.Extent.Text }
 }

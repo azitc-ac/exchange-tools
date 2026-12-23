@@ -616,7 +616,63 @@ function Get-AutodiscoverAnswer {
     if ($xd.SelectSingleNode("//*[local-name()='Protocol']")) { return @{ Kind = 'settings'; Text = '' } }
     @{ Kind = 'invalid'; Text = 'the response holds no settings' }
 }
-$script:SharedFunctions = @('Test-ExoTokenUrl', 'Test-HostInDomain', 'Get-AutodiscoverAnswer')
+
+# Text for an XML element. An unescaped & in an address makes the whole request invalid.
+function ConvertTo-XmlText { param([string]$Text) [System.Security.SecurityElement]::Escape($Text) }
+
+# Validity of a certificate at a point in time: Result (OK, WARN, FAIL) and Text.
+function Get-CertificateValidity {
+    param([datetime]$NotBefore, [datetime]$NotAfter, [datetime]$Now = (Get-Date))
+    $from = $NotBefore.ToString('yyyy-MM-dd'); $to = $NotAfter.ToString('yyyy-MM-dd')
+    if ($Now -lt $NotBefore -or $Now -ge $NotAfter) { return @{ Result = 'FAIL'; Text = "Not valid: $from - $to" } }
+    $days = [int][math]::Floor(($NotAfter - $Now).TotalDays)
+    if ($days -lt 30) { return @{ Result = 'WARN'; Text = "Expires in $days day(s): $to" } }
+    @{ Result = 'OK'; Text = "Valid until $to ($days days left)" }
+}
+
+# True if Windows knows the root certificate as a public CA. The chain check alone accepts an
+# internal CA as well, because it is in the root store of this computer. AuthRoot holds only the
+# public root CAs that Microsoft distributes.
+function Test-PublicRoot {
+    param($Certificate)
+    $store = New-Object System.Security.Cryptography.X509Certificates.X509Store('AuthRoot', 'LocalMachine')
+    try {
+        $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+        [bool]($store.Certificates | Where-Object { $_.Thumbprint -eq $Certificate.Thumbprint })
+    } catch { $false } finally { $store.Close() }
+}
+
+# HTTP 200 or 400 proves a sign-in only if the same address refuses requests without one.
+function Test-SignInProven {
+    param([int]$AnonymousCode, [int]$Code)
+    $AnonymousCode -eq 401 -and $Code -in 200, 400
+}
+
+# What a SOAP answer of the MRS proxy says. Only a real SOAP envelope proves a live service:
+# a web page may contain words like "default" or the path of the request.
+function Get-MrsSoapKind {
+    param([string]$Body)
+    if ($Body -notmatch '<(?:\w+:)?Envelope[\s>]') { return 'other' }
+    if ($Body -match '(?i)\bdisabled\b|not enabled') { return 'disabled' }
+    if ($Body -match '(?i)MRSProxy|MailboxReplication|Mailbox Replication|ServiceVersion|WrongServerVersion') { return 'mrs' }
+    if ($Body -match '<(?:\w+:)?Fault[\s>]') { return 'fault' }
+    'other'
+}
+
+# A background run that ends with an exception never sets Done, and its window would wait
+# forever. Called from the poll timers: marks such a run as done and keeps the reason.
+function Complete-AbortedRun {
+    param($Shell, $Sync)
+    if (-not $Shell -or -not $Sync) { return }
+    $info = $Shell.InvocationStateInfo        # read before Done, the script sets Done first
+    if ("$($info.State)" -notin 'Completed', 'Failed', 'Stopped' -or $Sync.Done) { return }
+    $reason = if ($info.Reason) { $info.Reason.Message } elseif ($Shell.Streams.Error.Count) { "$($Shell.Streams.Error[0])" } else { 'unknown reason' }
+    $Sync.RunError = $reason
+    $Sync.Done = $true
+}
+
+$script:SharedFunctions = @('Test-ExoTokenUrl', 'Test-HostInDomain', 'Get-AutodiscoverAnswer', 'ConvertTo-XmlText',
+    'Get-CertificateValidity', 'Test-PublicRoot', 'Test-SignInProven', 'Get-MrsSoapKind')
 
 function Show-EndpointTestDialog {
     param($Title, $Entries, $AuthHeader, $UseWinAuth, $NetCred, $IgnoreCert, $Owner, $CsvName = 'endpoint-tests.csv')
@@ -864,10 +920,11 @@ function Show-EndpointTestDialog {
             }
         }
         $lblProg.Text = "Tested $($uSync.Tested) of $($uSync.Total)…"
+        Complete-AbortedRun $uPs $uSync
         if ($uSync.Done) {
             $uTimer.Stop()
-            $lblProg.Text      = "Done  —  $($uSync.Total) URL(s) tested."
-            $lblProg.ForeColor = [System.Drawing.Color]::Black
+            $lblProg.Text      = if ($uSync.RunError) { "Aborted after $($uSync.Tested) of $($uSync.Total): $($uSync.RunError)" } else { "Done  —  $($uSync.Total) URL(s) tested." }
+            $lblProg.ForeColor = if ($uSync.RunError) { [System.Drawing.Color]::DarkRed } else { [System.Drawing.Color]::Black }
             try { $uPs.Dispose() } catch {}
             try { $uRs.Close(); $uRs.Dispose() } catch {}
         }
@@ -973,7 +1030,7 @@ $script:TestScript = {
     # AutoDiscover POST body
     $bodyXml = "<?xml version=""1.0"" encoding=""utf-8""?>" +
         "<Autodiscover xmlns=""http://schemas.microsoft.com/exchange/autodiscover/outlook/requestschema/2006"">" +
-        "<Request><EMailAddress>$email</EMailAddress>" +
+        "<Request><EMailAddress>$(ConvertTo-XmlText $email)</EMailAddress>" +
         "<AcceptableResponseSchema>http://schemas.microsoft.com/exchange/autodiscover/outlook/responseschema/2006a</AcceptableResponseSchema>" +
         "</Request></Autodiscover>"
     $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($bodyXml)
@@ -1335,8 +1392,8 @@ $script:TestScript = {
             [void]$tPs.AddScript({
                 $hl = [System.Net.HttpListener]::new()
                 $hl.Prefixes.Add("http://localhost:$freePort/")
-                $hl.Start()
                 try {
+                    $hl.Start()
                     $ar       = $hl.BeginGetContext($null, $null)
                     $deadline = (Get-Date).AddMinutes(5)
                     while (-not $ar.IsCompleted -and (Get-Date) -lt $deadline) {
@@ -1719,6 +1776,10 @@ function Complete-Test {
     if ($script:CurrentSync.Cancel) {
         $form.Text = "Test E-Mail AutoConfiguration"
         $rtbLog.AppendText("`r`nTest cancelled.`r`n")
+    } elseif ($script:CurrentSync.RunError) {
+        $form.Text = "Test E-Mail AutoConfiguration  —  Aborted"
+        $rtbLog.AppendText("`r`nThe test stopped with an error: $($script:CurrentSync.RunError)`r`n")
+        $tabCtrl.SelectedTab = $tabLog
     } elseif ($script:CurrentSync.Xml) {
         $xml = $script:CurrentSync.Xml
         $script:LastXml      = $xml
@@ -1827,6 +1888,8 @@ function Resolve-TenantId {
     $email = $txtEmail.Text.Trim()
     if ($email -notmatch '@([^@\s]+)$') { return }
     $domain = $Matches[1]
+    # An ID typed by hand stays. Only an empty field or an ID found here is replaced.
+    if ($txtTenantId.Text.Trim() -and $txtTenantId.Text.Trim() -ne $script:DetectedTenantId) { return }
     $txtTenantId.Text    = "Detecting…"
     $txtTenantId.Enabled = $false
     $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
@@ -1844,6 +1907,7 @@ function Resolve-TenantId {
             $tid = $Matches[1]
         }
     } catch {}
+    $script:DetectedTenantId = $tid
     $txtTenantId.Text    = if ($tid) { $tid } else { '' }
     $txtTenantId.Enabled = $true
     $form.Cursor         = [System.Windows.Forms.Cursors]::Default
@@ -1900,11 +1964,9 @@ $btnCreateApp.Add_Click({
     $tcpT.Start(); $freePort = $tcpT.LocalEndpoint.Port; $tcpT.Stop()
 
     $redirectUri = "http://localhost:$freePort/"
+    # Create the app and its service principal, then grant the delegated permissions. No more.
     $graphScope  = 'https://graph.microsoft.com/Application.ReadWrite.All ' +
-                   'https://graph.microsoft.com/AppRoleAssignment.ReadWrite.All ' +
-                   'https://graph.microsoft.com/Directory.ReadWrite.All ' +
-                   'https://graph.microsoft.com/Directory.AccessAsUser.All ' +
-                   'offline_access'
+                   'https://graph.microsoft.com/DelegatedPermissionGrant.ReadWrite.All'
     $stateVal    = [Guid]::NewGuid().ToString('N')
     $authUrl     = "https://login.microsoftonline.com/$([Uri]::EscapeDataString($tenantId))/oauth2/v2.0/authorize" +
         "?client_id=$([Uri]::EscapeDataString($graphApp))" +
@@ -1933,8 +1995,8 @@ $btnCreateApp.Add_Click({
     [void]$lPs.AddScript({
         $hl = [System.Net.HttpListener]::new()
         $hl.Prefixes.Add("http://localhost:$freePort/")
-        $hl.Start()
         try {
+            $hl.Start()
             $ar       = $hl.BeginGetContext($null, $null)
             $deadline = (Get-Date).AddMinutes(5)
             while (-not $ar.IsCompleted -and (Get-Date) -lt $deadline) {
@@ -2260,6 +2322,8 @@ $btnTest.Add_Click({
     $btnCancel.Enabled   = $true
     $btnAddTests.Enabled = $false
     $tabCtrl.SelectedTab = $tabLog
+    # Additional Tests must never use the addresses or the token of an earlier mailbox.
+    $script:LastXml = $null; $script:LastToken = $null; $script:LastTokenExpiry = $null
 
     # Build the sync hash that bridges UI thread and test runspace
     $sync = [hashtable]::Synchronized(@{
@@ -2309,6 +2373,7 @@ $btnTest.Add_Click({
             $v = $script:CurrentSync.Pct
             if ($v -ge 0 -and $v -le 100) { $prgBar.Value = $v }
         }
+        Complete-AbortedRun $script:CurrentPS $script:CurrentSync
         if ($script:CurrentSync -and $script:CurrentSync.Done) {
             Complete-Test
         }
@@ -2484,8 +2549,9 @@ $btnAddTests.Add_Click({
                 $a3Rs.SessionStateProxy.SetVariable('state3',  $state3)
                 $a3Ps = [System.Management.Automation.PowerShell]::Create(); $a3Ps.Runspace = $a3Rs
                 [void]$a3Ps.AddScript({
-                    $hl3 = [System.Net.HttpListener]::new(); $hl3.Prefixes.Add("http://localhost:$port3/"); $hl3.Start()
+                    $hl3 = [System.Net.HttpListener]::new(); $hl3.Prefixes.Add("http://localhost:$port3/")
                     try {
+                        $hl3.Start()
                         $ar3 = $hl3.BeginGetContext($null,$null); $dl3 = (Get-Date).AddMinutes(5)
                         while (-not $ar3.IsCompleted -and (Get-Date) -lt $dl3) {
                             if ($a3Sync.Cancel) { $hl3.Stop(); return }
@@ -2579,6 +2645,10 @@ $form.Add_FormClosing({
     if ($script:PollTimer)   { $script:PollTimer.Stop() }
     try { $script:CurrentPS.Dispose() }   catch {}
     try { $script:CurrentRS.Close();  $script:CurrentRS.Dispose() } catch {}
+    # The window is shown again from the start menu, so it must be usable again.
+    $script:CurrentPS = $null; $script:CurrentRS = $null; $script:CurrentSync = $null
+    $btnTest.Enabled   = $true
+    $btnCancel.Enabled = $false
 })
 
 #region ======================================================================
@@ -2810,8 +2880,10 @@ $script:HybridTestScript = {
     $logLine = { param([string]$msg) $sync.Queue.Enqueue($msg) }
     $setPct  = { param([int]$pct)    $sync.Pct = $pct }
     $addRow  = {
-        param([string]$step, [string]$result, [string]$details)
+        # $expected: an INFO row that is normal and leaves nothing open
+        param([string]$step, [string]$result, [string]$details, [bool]$expected = $false)
         if ($result -eq 'FAIL') { $sync.Failed = $true }
+        elseif ($result -ne 'OK' -and -not $expected) { $sync.Open = $true }
         $sync.RowQueue.Enqueue(@{ Step = $step; Result = $result; Details = $details })
     }
 
@@ -2950,7 +3022,7 @@ $script:HybridTestScript = {
 
         $adXml   = "<?xml version=""1.0"" encoding=""utf-8""?>" +
             "<Autodiscover xmlns=""http://schemas.microsoft.com/exchange/autodiscover/outlook/requestschema/2006"">" +
-            "<Request><EMailAddress>$email</EMailAddress>" +
+            "<Request><EMailAddress>$(ConvertTo-XmlText $email)</EMailAddress>" +
             "<AcceptableResponseSchema>http://schemas.microsoft.com/exchange/autodiscover/outlook/responseschema/2006a</AcceptableResponseSchema>" +
             "</Request></Autodiscover>"
         $adBytes = [System.Text.Encoding]::UTF8.GetBytes($adXml)
@@ -3129,8 +3201,12 @@ $script:HybridTestScript = {
             $chainOk  = $chain.Build($cert2)
             $chainErr = @($chain.ChainStatus | ForEach-Object { $_.Status.ToString() }) -join ', '
             & $logLine "Certificate chain: $(if ($chainOk) { 'valid' } else { $chainErr })"
-            if ($chainOk) {
-                & $addRow "Certificate trust" "OK" "Chain valid (issuer: $($cert2.Issuer))"
+            $root = if ($chain.ChainElements.Count) { $chain.ChainElements[$chain.ChainElements.Count - 1].Certificate }
+            if ($chainOk -and (Test-PublicRoot $root)) {
+                & $addRow "Certificate trust" "OK" "Chain valid, public root CA: $($root.Subject)"
+            } elseif ($chainOk) {
+                & $logLine "Root certificate is not in the list of public CAs (AuthRoot): $($root.Subject)"
+                & $addRow "Certificate trust" "WARN" "This computer trusts the chain, but its root is not in the Windows list of public CAs: $($root.Subject). Exchange Online rejects a certificate from an internal CA."
             } else {
                 & $addRow "Certificate trust" "FAIL" "$chainErr — Exchange Online requires a publicly trusted certificate on the MRS endpoint"
             }
@@ -3166,14 +3242,8 @@ $script:HybridTestScript = {
             }
 
             # Validity period
-            $daysLeft = [int]($cert2.NotAfter - (Get-Date)).TotalDays
-            if ((Get-Date) -lt $cert2.NotBefore -or $daysLeft -lt 0) {
-                & $addRow "Certificate validity" "FAIL" "Not valid: $($cert2.NotBefore.ToString('yyyy-MM-dd')) - $($cert2.NotAfter.ToString('yyyy-MM-dd'))"
-            } elseif ($daysLeft -lt 30) {
-                & $addRow "Certificate validity" "WARN" "Expires in $daysLeft day(s): $($cert2.NotAfter.ToString('yyyy-MM-dd'))"
-            } else {
-                & $addRow "Certificate validity" "OK" "Valid until $($cert2.NotAfter.ToString('yyyy-MM-dd')) ($daysLeft days left)"
-            }
+            $valid = Get-CertificateValidity $cert2.NotBefore $cert2.NotAfter
+            & $addRow "Certificate validity" $valid.Result $valid.Text
         }
     }
 
@@ -3244,7 +3314,10 @@ $script:HybridTestScript = {
             if ($r2.Code -lt 0) { $r2 = & $mrsGet $mrsUrl 'default' }
         }
         if ($r2.Code -ge 0) { & $logLine "GetLastError=0; httpStatus=$($r2.Code)." }
-        if ($r2.Code -eq 200 -or $r2.Code -eq 400) {
+        $signedIn = Test-SignInProven $r.Code $r2.Code
+        if (($r2.Code -eq 200 -or $r2.Code -eq 400) -and -not $signedIn) {
+            & $addRow "MRS Proxy authentication" "WARN" "HTTP $($r2.Code) as $who, but without sign-in the endpoint answered HTTP $($r.Code) instead of 401. So this does not show whether the credentials were accepted."
+        } elseif ($signedIn) {
             & $addRow "MRS Proxy authentication" "OK" "HTTP $($r2.Code) as $who — authenticated successfully. The MRS proxy accepted the credentials; a GET returns $($r2.Code) because the endpoint expects a SOAP POST, which is normal and confirms the endpoint is a working MRS proxy."
         } elseif ($r2.Code -eq 401) {
             $detail = if ($r2.Error) { " ($($r2.Error))" } else { "" }
@@ -3273,19 +3346,19 @@ $script:HybridTestScript = {
             if ($snip.Length -gt 400) { $snip = $snip.Substring(0, 400) + '…' }
             & $logLine "  SOAP response: $snip"
         }
-        $b = "$($rs.Body)"
+        $kind = Get-MrsSoapKind $rs.Body
         if ($rs.Code -lt 0) {
             & $addRow "MRS Proxy SOAP" "FAIL" $rs.Error
         } elseif ($rs.Code -eq 401) {
             & $addRow "MRS Proxy SOAP" "INFO" "HTTP 401 — SOAP request was not authenticated (see the authentication row above)."
-        } elseif ($b -match '(?i)MRSProxy|MailboxReplication|Mailbox Replication|ServiceVersion|WrongServerVersion') {
+        } elseif ($kind -eq 'mrs') {
             & $addRow "MRS Proxy SOAP" "OK" "The Mailbox Replication proxy answered the SOAP request (HTTP $($rs.Code)) — the MRS proxy is live and enabled. See the Log tab for the server's response."
-        } elseif ($b -match '(?i)disabled|not enabled') {
+        } elseif ($kind -eq 'disabled') {
             & $addRow "MRS Proxy SOAP" "WARN" "HTTP $($rs.Code) — the server indicates the MRS proxy may be disabled (Set-WebServicesVirtualDirectory -MRSProxyEnabled `$true). See the Log tab."
-        } elseif ($b -match '(?i)Fault|ContractFilter|cannot be processed|Action|a:Sender|a:Receiver') {
+        } elseif ($kind -eq 'fault') {
             & $addRow "MRS Proxy SOAP" "OK" "The WCF endpoint processed the SOAP request and returned a fault to the minimal envelope (HTTP $($rs.Code)) — expected, and it confirms a live SOAP service. See the Log tab for the fault text."
         } elseif ($rs.Code -eq 503 -or $rs.Code -eq 415) {
-            & $addRow "MRS Proxy SOAP" "INFO" "HTTP $($rs.Code) — the endpoint did not service this SOAP request. The MRSProxy WCF binding is internal/undocumented, so a hand-crafted local SOAP call is inconclusive. This is not a fault of the endpoint — the authenticated 400 above already proves it is a live MRS proxy that accepts your credentials; 'Verify from Exchange Online' is the end-to-end proof."
+            & $addRow "MRS Proxy SOAP" "INFO" "HTTP $($rs.Code) — the endpoint did not service this SOAP request. The MRSProxy WCF binding is internal/undocumented, so a hand-crafted local SOAP call is inconclusive. This is not a fault of the endpoint: whether it accepts your credentials is in the authentication row above; 'Verify from Exchange Online' is the end-to-end proof." $signedIn
         } else {
             & $addRow "MRS Proxy SOAP" "INFO" "HTTP $($rs.Code) — see the Log tab for the raw response."
         }
@@ -3567,14 +3640,20 @@ function Complete-HybridTest {
     if ($script:HybSync.Cancel) {
         $hybForm.Text = "Hybrid Deployment  —  Migration Endpoint (MRS Proxy)"
         $hybRtbLog.AppendText("`r`nTest cancelled.`r`n")
+    } elseif ($script:HybSync.RunError) {
+        $hybForm.Text = "Hybrid Deployment  —  Migration Endpoint (MRS Proxy)  —  Aborted"
+        $hybRtbLog.AppendText("`r`nThe test stopped with an error: $($script:HybSync.RunError)`r`n")
     } elseif ($script:HybSync.Failed) {
         $hybForm.Text = "Hybrid Deployment  —  Migration Endpoint (MRS Proxy)  —  Issues found"
         $hybRtbLog.AppendText("`r`nMigration endpoint test finished with issues.`r`n")
+    } elseif ($script:HybSync.Open) {
+        $hybForm.Text = "Hybrid Deployment  —  Migration Endpoint (MRS Proxy)  —  Not fully confirmed"
+        $hybRtbLog.AppendText("`r`nNo step failed, but not everything could be confirmed: see the rows WARN, INFO and SKIP.`r`n")
     } else {
         $hybForm.Text = "Hybrid Deployment  —  Migration Endpoint (MRS Proxy)  —  OK"
         $hybRtbLog.AppendText("`r`nMigration endpoint test completed successfully.`r`n")
     }
-    if ($hybLvwResults.Items.Count -gt 0) { $hybTabCtrl.SelectedTab = $hybTabResults }
+    if ($hybLvwResults.Items.Count -gt 0 -and -not $script:HybSync.RunError) { $hybTabCtrl.SelectedTab = $hybTabResults }
 
     try { $script:HybPS.Dispose() }   catch {}
     try { $script:HybRS.Close(); $script:HybRS.Dispose() } catch {}
@@ -3627,6 +3706,7 @@ $hybBtnTest.Add_Click({
         Done         = $false
         Pct          = 0
         Failed       = $false
+        Open         = $false
         Queue        = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
         RowQueue     = [System.Collections.Concurrent.ConcurrentQueue[hashtable]]::new()
         DeviceToken  = $null
@@ -3663,6 +3743,7 @@ $hybBtnTest.Add_Click({
             $v = $script:HybSync.Pct
             if ($v -ge 0 -and $v -le 100) { $hybPrgBar.Value = $v }
         }
+        Complete-AbortedRun $script:HybPS $script:HybSync
         if ($script:HybSync -and $script:HybSync.Done) {
             Complete-HybridTest
         }
@@ -3682,6 +3763,9 @@ $hybForm.Add_FormClosing({
     if ($script:HybPollTimer) { $script:HybPollTimer.Stop() }
     try { $script:HybPS.Dispose() } catch {}
     try { $script:HybRS.Close(); $script:HybRS.Dispose() } catch {}
+    $script:HybPS = $null; $script:HybRS = $null; $script:HybSync = $null
+    $hybBtnTest.Enabled   = $true
+    $hybBtnCancel.Enabled = $false
 })
 
 #endregion ===================================================================
@@ -3997,6 +4081,11 @@ function Add-FbWhereToLook {
         Add-FbLog "  No HTTP response at all — name resolution, firewall or TLS handshake. Candidates:" 'fail'
         Add-FbLog "    - resolve the host and test port 443 from this machine" 'dim'
         Add-FbLog "    - for on-prem: is the EWS endpoint reachable under the name AutoDiscover returned?" 'dim'
+    } elseif ($R.ResponseCode -ne 'NoError') {
+        Add-FbLog "  HTTP $($R.Http), but no free/busy answer in it. Candidates:" 'fail'
+        Add-FbLog "    - 403: the account or this path is blocked, e.g. by EWS access rules or a reverse proxy" 'dim'
+        Add-FbLog "    - 503: the EWS application pool is stopped or the backend is down" 'dim'
+        Add-FbLog "    - 200: something else answered, e.g. the sign-in page of a reverse proxy" 'dim'
     }
 }
 
@@ -4036,7 +4125,7 @@ function New-FreeBusySoap {
         '<soap:Header><t:RequestServerVersion Version="Exchange2013"/></soap:Header>' +
         '<soap:Body><m:GetUserAvailabilityRequest>' +
         (Get-EwsTimeZoneXml) +
-        '<m:MailboxDataArray><t:MailboxData><t:Email><t:Address>' + $Target + '</t:Address></t:Email>' +
+        '<m:MailboxDataArray><t:MailboxData><t:Email><t:Address>' + (ConvertTo-XmlText $Target) + '</t:Address></t:Email>' +
         '<t:AttendeeType>Required</t:AttendeeType><t:ExcludeConflicts>false</t:ExcludeConflicts></t:MailboxData></m:MailboxDataArray>' +
         '<t:FreeBusyViewOptions><t:TimeWindow><t:StartTime>' + $s + '</t:StartTime><t:EndTime>' + $e + '</t:EndTime></t:TimeWindow>' +
         '<t:MergedFreeBusyIntervalInMinutes>60</t:MergedFreeBusyIntervalInMinutes><t:RequestedView>DetailedMerged</t:RequestedView></t:FreeBusyViewOptions>' +
@@ -4138,7 +4227,7 @@ function Get-OnPremEwsUrl {
     $domain = $Matches[1]
     $body = '<?xml version="1.0" encoding="utf-8"?>' +
         '<Autodiscover xmlns="http://schemas.microsoft.com/exchange/autodiscover/outlook/requestschema/2006">' +
-        '<Request><EMailAddress>' + $Mailbox + '</EMailAddress>' +
+        '<Request><EMailAddress>' + (ConvertTo-XmlText $Mailbox) + '</EMailAddress>' +
         '<AcceptableResponseSchema>http://schemas.microsoft.com/exchange/autodiscover/outlook/responseschema/2006a</AcceptableResponseSchema>' +
         '</Request></Autodiscover>'
     Add-FbLog "AutoDiscover for $Mailbox (domain $domain), as logged-in Windows user" 'step'
@@ -4398,7 +4487,7 @@ function Add-FbRow {
     } elseif ($R.Fault) {
         $res = 'FAIL'; $det = "$($R.Fault). $Ctx"
     } else {
-        $res = 'INFO'; $det = "HTTP $($R.Http) — see detail (double-click). $Ctx"
+        $res = 'FAIL'; $det = "HTTP $($R.Http) without a free/busy answer — see the raw response (double-click). $Ctx"
     }
     $it = New-Object System.Windows.Forms.ListViewItem($Dir)
     [void]$it.SubItems.Add($res)

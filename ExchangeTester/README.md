@@ -87,7 +87,7 @@ servers with Hybrid Modern Authentication therefore answer 401 here; use **Windo
 
 The **Register App** button (shown when "Own Exchange Tester app" is selected) does everything via Microsoft Graph:
 
-1. Enter your e-mail; the **Tenant ID** is detected automatically.
+1. Enter your e-mail; the **Tenant ID** is detected automatically. An ID you typed yourself is kept.
 2. Click **Register App** and sign in as an **Application Administrator** or **Global Admin**.
 3. The app is created with redirect URI `http://localhost`, API permissions `EWS.AccessAsUser.All`, `User.Read`, `offline_access`, and **tenant-wide admin consent** granted automatically.
 4. The new **Client ID** is filled in and saved to `ExchangeTester.config`.
@@ -134,7 +134,7 @@ Diagnoses the on-premises **migration endpoint** (`/EWS/mrsproxy.svc`) that Exch
 
 **Endpoint discovery → DNS resolution → TCP 443 → TLS handshake → Certificate trust / name match / validity → MRS Proxy endpoint → MRS Proxy authentication → MRS Proxy SOAP.**
 
-Each step reports **OK / WARN / FAIL / INFO** with details. The window is resizable; **hover** a row for a tooltip and **double-click** it to read the full text (also copied to the clipboard). A Log tab shows the raw sequence.
+Each step reports **OK / WARN / FAIL / INFO** with details. The title says **OK** only if every step is confirmed, otherwise **Issues found** (a step failed) or **Not fully confirmed** (e.g. the sign-in returned 401 or the Exchange Online check was skipped). The window is resizable; **hover** a row for a tooltip and **double-click** it to read the full text (also copied to the clipboard). A Log tab shows the raw sequence.
 
 **How the auth check reads results:**
 
@@ -190,7 +190,7 @@ Each row interprets the EWS response:
 |---|---|
 | **OK** | `ResponseCode NoError` + a real `FreeBusyViewType` → cross-premises free/busy works |
 | **WARN** | `NoError` but `FreeBusyViewType None` → call succeeded but no data (missing cross-org access or calendar permission) |
-| **FAIL** | an EWS error code / SOAP fault (shown), or HTTP 401 (auth failed) |
+| **FAIL** | an EWS error code / SOAP fault (shown), HTTP 401 (auth failed), or any other answer without free/busy data (e.g. 403, 503, a sign-in page) |
 
 ### Tabs
 
