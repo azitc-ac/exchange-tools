@@ -116,12 +116,12 @@ $vor = 'function Out-Both($T, $F) { Write-Host $T }; function Section($T) { }; f
 $t = Hole-Abschnitt '$ev = Remote' "`n#------"
 Check 'Beweissicherung, Ereignisse: kein Treffer' ((Lauf 'leer' $t $vor) -match 'keine passenden Ereignisse')
 $aus = Lauf 'kaputt' $t $vor
-Check 'Beweissicherung, Ereignisse: Abfrage scheitert' ($aus -match 'pruefbar: Zugriff verweigert' -and $aus -notmatch 'keine passenden')
+Check 'Beweissicherung, Ereignisse: Abfrage scheitert' ($aus -match 'nicht vollständig prüfbar: Zugriff verweigert' -and $aus -notmatch 'keine passenden')
 $t = Hole-Abschnitt '$tcp = Remote' "`n`$ports"
 $aus = Lauf 'kaputt' $t $vor
-Check 'Beweissicherung, TCP: Abfrage scheitert, keine Null-Zählung' ($aus -match 'nicht pruefbar: Zugriff' -and $aus -notmatch 'gesamt: 0')
+Check 'Beweissicherung, TCP: Abfrage scheitert, keine Null-Zählung' ($aus -match 'nicht prüfbar: Zugriff' -and $aus -notmatch 'gesamt: 0')
 $t = Hole-Abschnitt '$conn = Remote' "`n#------"
-Check 'Beweissicherung, Port 475: Abfrage scheitert' ((Lauf 'kaputt' $t $vor) -match 'nicht pruefbar: Zugriff')
+Check 'Beweissicherung, Port 475: Abfrage scheitert' ((Lauf 'kaputt' $t $vor) -match 'nicht prüfbar: Zugriff')
 Check 'Beweissicherung, Port 475: Treffer' ((Lauf '' $t $vor) -match 'Listen')
 
 Write-Output ("  {0} bestanden, {1} fehlgeschlagen" -f $script:pass, $script:fail)

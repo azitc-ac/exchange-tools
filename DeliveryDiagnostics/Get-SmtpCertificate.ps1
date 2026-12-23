@@ -256,7 +256,7 @@ function Get-StartTlsCertificate {
                 if ($line -match 'STARTTLS') { $sawStartTls = $true }
                 if ($line -match '^\d{3} ') { break }     # letzte Zeile der EHLO-Antwort
             }
-            if (-not $sawStartTls) { return 'NO-STARTTLS' }
+            if (-not $sawStartTls) { return 'STARTTLS wird nicht angeboten' }
             $writer.WriteLine('STARTTLS')
             $resp = $reader.ReadLine()
             if ($resp -notmatch '^220') { return "STARTTLS abgelehnt: $resp" }
@@ -309,9 +309,9 @@ function Show-Cert {
     param($Cert, [string]$Prefix = '  ')
     if ($Cert -is [string] -or -not $Cert) { Write-Host "$Prefix$Cert" -ForegroundColor Yellow; return }
     Write-Host ("$Prefix{0}" -f $Cert.Thumbprint) -ForegroundColor Green
-    Write-Host ("$Prefix  Subject : {0}" -f $Cert.Subject)
-    Write-Host ("$Prefix  Issuer  : {0}" -f $Cert.Issuer)
-    Write-Host ("$Prefix  Gültig  : {0} bis {1}" -f $Cert.NotBefore.ToString('yyyy-MM-dd'), $Cert.NotAfter.ToString('yyyy-MM-dd'))
+    Write-Host ("$Prefix  Antragsteller : {0}" -f $Cert.Subject)
+    Write-Host ("$Prefix  Aussteller    : {0}" -f $Cert.Issuer)
+    Write-Host ("$Prefix  Gültig        : {0} bis {1}" -f $Cert.NotBefore.ToString('yyyy-MM-dd'), $Cert.NotAfter.ToString('yyyy-MM-dd'))
 }
 
 Write-Host ''

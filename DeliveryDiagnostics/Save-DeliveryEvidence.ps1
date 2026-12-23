@@ -317,16 +317,16 @@ $proc = Remote {
             @{n='WorkingMB';e={[math]::Round($_.WorkingSet64/1MB)}},
             @{n='CPUsek';e={[math]::Round($_.CPU)}},
             StartTime,
-            @{n='LaeuftSeitStd';e={[math]::Round(((Get-Date) - $_.StartTime).TotalHours,1)}}
+            @{n='LäuftSeitStd';e={[math]::Round(((Get-Date) - $_.StartTime).TotalHours,1)}}
 }
 Dump $proc
-Out-Both '  Richtwerte: Handles pro Prozess dauerhaft > 20000 oder PrivateMB > 4000 sind verdaechtig;'
-Out-Both '  eine sehr kurze Laufzeit verraet einen unbemerkten Dienstneustart (Absturz).'
+Out-Both '  Richtwerte: Handles pro Prozess dauerhaft > 20000 oder PrivateMB > 4000 sind verdächtig;'
+Out-Both '  eine sehr kurze Laufzeit verrät einen unbemerkten Dienstneustart (Absturz).'
 
 #--------------------------------------------------------------- 3. TCP-Zustand
 Section '3. TCP-Zustand und Portbereiche'
 $tcp = Remote {
-    try { $all = @(Get-NetTCPConnection -ErrorAction Stop) } catch { return "Verbindungen nicht pruefbar: $($_.Exception.Message)" }
+    try { $all = @(Get-NetTCPConnection -ErrorAction Stop) } catch { return "Verbindungen nicht prüfbar: $($_.Exception.Message)" }
     [pscustomobject]@{
         ByState  = ($all | Group-Object State | Select-Object Name, Count | Sort-Object Count -Descending)
         Total    = $all.Count
@@ -358,14 +358,14 @@ else {
     foreach ($l in ($ports.Dynamic6 -split "`r?`n")) { Out-Both "  $l" }
     Out-Both '  --- AUSGESCHLOSSENE Portbereiche (IPv6) ---'
     foreach ($l in ($ports.Excluded6 -split "`r?`n")) { Out-Both "  $l" }
-    Out-Both '  Hinweis: Ueberschneiden sich ausgeschlossene Bereiche mit dem dynamischen Bereich,'
+    Out-Both '  Hinweis: Überschneiden sich ausgeschlossene Bereiche mit dem dynamischen Bereich,'
     Out-Both '  fehlen dem Transportdienst Quellports - typischerweise nach einem Hyper-V/WinNAT-Start.'
 }
 
 #--------------------------------------------------------------- 4. Port 475
 Section '4. Verbindungen der Zustellung (Port 475)'
 $conn = Remote {
-    try { $all = @(Get-NetTCPConnection -ErrorAction Stop) } catch { return "Verbindungen nicht pruefbar: $($_.Exception.Message)" }
+    try { $all = @(Get-NetTCPConnection -ErrorAction Stop) } catch { return "Verbindungen nicht prüfbar: $($_.Exception.Message)" }
     $l = @($all | Where-Object LocalPort -eq 475 |
            Group-Object State | Select-Object Name, Count)
     $procIds = @(Get-Process MSExchangeTransport, MSExchangeDelivery -ErrorAction SilentlyContinue | Select-Object -Expand Id)
@@ -417,7 +417,7 @@ $ev = Remote {
     try { $alle = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application', 'System'; StartTime = (Get-Date).AddHours(-$h); Level = 1, 2, 3 } -ErrorAction SilentlyContinue -ErrorVariable err) }
     catch { $alle = @(); $err = @($_) }
     $echt = @($err | Where-Object { $_.CategoryInfo.Category -ne 'ObjectNotFound' })
-    if ($echt) { "Ereignisse nicht vollstaendig pruefbar: $($echt[0].Exception.Message)" }
+    if ($echt) { "Ereignisse nicht vollständig prüfbar: $($echt[0].Exception.Message)" }
     $alle |
         Where-Object { $_.ProviderName -match 'MSExchange|Schannel|Kerberos|LsaSrv|Tcpip|NETLOGON' } |
         Select-Object TimeCreated, ProviderName, Id, LevelDisplayName, @{n='Msg';e={ ($_.Message -split "`n")[0].Trim() }}
@@ -454,7 +454,7 @@ Section 'Nächste Schritte'
 Out-Both '  1. NICHT sofort neu starten - erst diese Datei sichern.'
 Out-Both '  2. Dann NUR die Dienste neu starten:'
 Out-Both '       Restart-Service MSExchangeTransport, MSExchangeDelivery'
-Out-Both '     Hilft das -> Ursache im Dienst (Leck, haengende Worker).'
+Out-Both '     Hilft das -> Ursache im Dienst (Leck, hängende Worker).'
 Out-Both '     Hilft nur ein Reboot -> Ursache im Netzwerkstack/Systemzustand (Portbereiche, Treiber).'
 Out-Both '  3. Diese Datei mit der Aufnahme eines fehlerfreien Zeitpunkts vergleichen -'
 Out-Both '     die Differenz zeigt, was sich aufgebaut hat.'

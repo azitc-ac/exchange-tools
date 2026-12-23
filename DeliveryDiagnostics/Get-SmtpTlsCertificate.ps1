@@ -1,13 +1,13 @@
 ﻿<#
 .SYNOPSIS
-    Zeigt das TLS-Zertifikat, das ein SMTP-Server praesentiert, mit allen
-    ueblichen Details (Seriennummer, Thumbprint, Aussteller, Antragsteller,
-    Gueltigkeit, SANs, ...) und exportiert es optional als .cer-Datei.
+    Zeigt das TLS-Zertifikat, das ein SMTP-Server präsentiert, mit allen
+    üblichen Details (Seriennummer, Thumbprint, Aussteller, Antragsteller,
+    Gültigkeit, SANs, ...) und exportiert es optional als .cer-Datei.
 
 .DESCRIPTION
-    Unterstuetzt sowohl STARTTLS (Ports 587 / 25) als auch implizites TLS
+    Unterstützt sowohl STARTTLS (Ports 587 / 25) als auch implizites TLS
     (Port 465). Das Server-Zertifikat wird auch dann ausgelesen, wenn es
-    ungueltig/abgelaufen/selbstsigniert ist (Validierung wird nur zur
+    ungültig/abgelaufen/selbstsigniert ist (Validierung wird nur zur
     Anzeige nicht erzwungen).
 
 .PARAMETER Server
@@ -25,10 +25,10 @@
 .PARAMETER ExportPath
     Optionaler Pfad. Ist es ein Ordner, wird "<Server>_<Port>.cer" darin
     abgelegt; ist es ein Dateiname, wird genau dieser verwendet. Export
-    erfolgt als DER-kodierte .cer (Base64/PEM zusaetzlich als .pem).
+    erfolgt als DER-kodierte .cer (Base64/PEM zusätzlich als .pem).
 
 .PARAMETER ExportChain
-    Exportiert zusaetzlich die Zertifikatskette als PKCS#7 (.p7b), wie dieser
+    Exportiert zusätzlich die Zertifikatskette als PKCS#7 (.p7b), wie dieser
     Rechner sie gebildet hat. Wirkt nur zusammen mit -ExportPath.
 
 .PARAMETER TimeoutSeconds
@@ -263,7 +263,7 @@ try {
 
         # Server-Begruessung (220 ...)
         $banner = Read-SmtpLine $reader
-        if ($banner -notmatch '^220') { throw "Unerwartete Begruessung: $banner" }
+        if ($banner -notmatch '^220') { throw "Unerwartete Begrüßung: $banner" }
 
         # EHLO
         $writer.WriteLine("EHLO $([System.Net.Dns]::GetHostName())")
@@ -314,7 +314,7 @@ try {
     [PSCustomObject]@{
         'TLS-Protokoll'   = $ssl.SslProtocol
         'Cipher'          = $ssl.CipherAlgorithm
-        'Cipher-Staerke'  = "$($ssl.CipherStrength) bit"
+        'Cipher-Stärke'   = "$($ssl.CipherStrength) bit"
         'Hash'            = $ssl.HashAlgorithm
         'Key-Exchange'    = $ssl.KeyExchangeAlgorithm
         'Policy-Fehler'   = $script:capturedErrors
@@ -332,13 +332,13 @@ try {
         'Aussteller (Issuer)'     = $cert.Issuer
         'Seriennummer'            = $cert.SerialNumber
         'Thumbprint (SHA1)'       = $cert.Thumbprint
-        'Gueltig ab'              = $cert.NotBefore
-        'Gueltig bis'             = $cert.NotAfter
+        'Gültig ab'               = $cert.NotBefore
+        'Gültig bis'              = $cert.NotAfter
         'Verbleibende Tage'       = $daysLeft
-        'Aktuell gueltig'         = ($cert.NotBefore -le (Get-Date)) -and ($cert.NotAfter -ge (Get-Date))
+        'Aktuell gültig'          = ($cert.NotBefore -le (Get-Date)) -and ($cert.NotAfter -ge (Get-Date))
         'Signatur-Algorithmus'    = $cert.SignatureAlgorithm.FriendlyName
         'Public-Key-Algorithmus'  = $cert.PublicKey.Oid.FriendlyName
-        'Schluessellaenge'        = "$($cert.PublicKey.Key.KeySize) bit"
+        'Schlüssellänge'          = "$($cert.PublicKey.Key.KeySize) bit"
         'Subject Alt. Names'      = $san
         'Version'                 = "v$($cert.Version)"
     } | Format-List
@@ -356,7 +356,7 @@ try {
         foreach ($c in $script:capturedChainCerts) {
             Write-Host ("[{0}] {1}" -f $i, $c.Subject)
             Write-Host ("     Aussteller: {0}" -f $c.Issuer)
-            Write-Host ("     Gueltig bis: {0}  Thumbprint: {1}" -f $c.NotAfter, $c.Thumbprint)
+            Write-Host ("     Gültig bis: {0}  Thumbprint: {1}" -f $c.NotAfter, $c.Thumbprint)
             $i++
         }
         if ($script:capturedChainStatus.Count -gt 0) {

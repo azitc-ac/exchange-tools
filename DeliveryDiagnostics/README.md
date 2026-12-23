@@ -26,6 +26,39 @@ Blockt Windows die Dateien als „aus dem Internet“: `Get-ChildItem *.ps1 | Un
 | `Get-SmtpCertificate.ps1` | Überblick über alle Server: zugewiesen, intern, tatsächlich vorgezeigt |
 | `Get-SmtpTlsCertificate.ps1` | Einzelprüfung im Detail, mit Kettenexport |
 
+## Was sich ändert
+
+Nur lesend: An Exchange, am Active Directory und an den Diensten ändert keines der Skripte etwas. Für
+die Prüfung öffnen sie SMTP-Verbindungen zu den Servern, eine Mail verschicken sie nicht. Geschrieben
+werden nur diese Dateien:
+
+| Skript | Datei |
+|---|---|
+| `Save-DeliveryEvidence.ps1` | `DeliveryEvidence_<Server>_<Datum_Zeit>.txt` unter `%TEMP%\DeliveryEvidence` (`-OutFolder`) |
+| `Test-MailboxDelivery.ps1` | `MailboxDelivery_<BadServer>_<Datum_Zeit>.txt` unter `%TEMP%\MailboxDelivery` (`-OutFolder`) |
+| `Get-SmtpTlsCertificate.ps1` | nur mit `-ExportPath`: das Zertifikat als `.cer` und `.pem`, mit `-ExportChain` die Kette als `.p7b` |
+| `Get-SmtpCertificate.ps1`, `Start-DeliveryDiagnostics.ps1` | keine |
+
+## Ergebnis
+
+**`Test-MailboxDelivery.ps1`:** Jeder Punkt wird als OK, WARN oder BAD ausgegeben; am Ende stehen die Auffälligkeiten
+gesammelt, dazu der nächste Schritt, wenn Port 475 nicht erreichbar ist oder der TLS-Handshake
+scheitert. Mit `-SkipRemote` übersprungene Prüfungen zählen nicht als Befund, das Ergebnis wird aber
+als unvollständig bezeichnet. Eine gescheiterte Abfrage steht als „nicht prüfbar“ mit dem Grund unter WARN.
+
+**`Save-DeliveryEvidence.ps1`** bewertet nichts. Es legt die Textdatei an und nennt am Ende ihren Pfad und
+die nächsten Schritte.
+
+**`Get-SmtpCertificate.ps1`** und **`Get-SmtpTlsCertificate.ps1`** zeigen die Zertifikate in der Konsole. Wie
+das Ergebnis zu lesen ist, steht unten bei den beiden Skripten.
+
+## Voraussetzungen
+
+Ein Exchange-Server oder ein Rechner mit den Exchange-Verwaltungswerkzeugen für `Test-MailboxDelivery`,
+`Save-DeliveryEvidence` und `Get-SmtpCertificate`; das Snap-in laden sie selbst. Für Protokolle über die
+administrative Freigabe und für entfernte Server mit Administratorrechten starten. `Get-SmtpTlsCertificate` braucht nur
+Windows PowerShell 5.1.
+
 ## Der Zustellweg, um den es geht
 
 Seit Exchange 2013 nimmt der Transportdienst eine Nachricht nicht selbst ins Postfach auf. Er
@@ -49,7 +82,7 @@ Zuerst dieses Skript, dann alles andere. Es hält fest, was nach einem Neustart 
 Warteschlangen, Transportprozesse und -dienste, Verbindungen und Portbereiche, Ereignisse und die
 letzten Zeilen der Zustellprotokolle – alles in eine
 Textdatei unter `%TEMP%\DeliveryEvidence`. Die Datei wächst mit jedem Abschnitt, ein Abbruch kostet
-also nur den Rest. Ohne Exchange-Verwaltungsshell entfallen Warteschlangen und Zustellprotokolle,
+also nur den Rest. Wie viele Protokollzeilen je Datei hineinkommen, legt `-LogTailLines` fest (Standard 60). Ohne Exchange-Verwaltungsshell entfallen Warteschlangen und Zustellprotokolle,
 alles andere wird trotzdem gesichert; die Lücke steht in der Datei. Ein Neustart behebt solche Fälle oft und vernichtet
 dabei jeden Beleg.
 
@@ -70,14 +103,8 @@ dabei jeden Beleg.
 | `-OutFolder` | Ordner für den Bericht (Standard `%TEMP%\MailboxDelivery`) |
 | `-SkipRemote` | nur lokal Prüfbares, wenn kein WinRM zum Zielserver besteht |
 
-Alles steht zusätzlich in `MailboxDelivery_<BadServer>_<Datum_Zeit>.txt` in diesem Ordner, der Pfad
-am Ende der Ausgabe. Lässt sich die Datei nicht schreiben, läuft die Prüfung trotzdem durch und
+Alles steht zusätzlich in der Datei, ihr Pfad am Ende der Ausgabe. Lässt sich die Datei nicht schreiben, läuft die Prüfung trotzdem durch und
 meldet es.
-
-Jeder Punkt wird als OK, WARN oder BAD ausgegeben; am Ende stehen die Auffälligkeiten
-gesammelt, dazu der nächste Schritt, wenn Port 475 nicht erreichbar ist oder der TLS-Handshake
-scheitert. Mit `-SkipRemote` übersprungene Prüfungen zählen nicht als Befund, das Ergebnis wird aber
-als unvollständig bezeichnet. Eine gescheiterte Abfrage steht als „nicht prüfbar“ mit dem Grund unter WARN.
 
 ## Die beiden Zertifikatsskripte
 
@@ -91,9 +118,9 @@ Sie beantworten verschiedene Fragen und ergänzen sich:
 .\Get-SmtpCertificate.ps1 -ExternalHost mail.example.com -Ports 25,587
 ```
 
-Stellt drei Dinge nebeneinander: welches Zertifikat die SMTP-Kennung trägt, was im AD-Attribut
-für den internen Transport steht, und was bei einem echten STARTTLS-Handshake auf Port 25 und
-587 tatsächlich geliefert wird. Das interne Transportzertifikat darf ein anderes sein als das
+Stellt vier Dinge nebeneinander: was bei einem echten STARTTLS-Handshake auf Port 25 und 587
+tatsächlich geliefert wird, was im AD-Attribut für den internen Transport steht, welche Zertifikate die
+SMTP-Kennung tragen, und welche Connectoren per `TlsCertificateName` ein bestimmtes erzwingen. Das interne Transportzertifikat darf ein anderes sein als das
 vorgezeigte, es ist meist selbstsigniert. Ein Befund ist es, wenn Port 25 oder 587 nicht das
 Zertifikat zeigt, das du für SMTP vorgesehen hast, oder eines der beiden abgelaufen ist.
 
@@ -107,17 +134,10 @@ Zertifikat zeigt, das du für SMTP vorgesehen hast, oder eines der beiden abgela
 ```
 
 Ein Ziel, dafür genau: `-Mode` unterscheidet STARTTLS von implizitem TLS (`Auto` entscheidet
-anhand des Ports), `-ExportPath` schreibt das Zertifikat weg, `-ExportChain` dazu die Kette, wie
+anhand des Ports), `-ExportPath` schreibt das Zertifikat als `.cer` und `.pem`, `-ExportChain` dazu die Kette, wie
 dieser Rechner sie gebildet hat (nur zusammen mit `-ExportPath`).
 Läuft von jedem Rechner aus, auch gegen fremde Server – das ist die Antwort, die zählt, wenn
 eine Gegenstelle sich über das Zertifikat beschwert.
-
-## Voraussetzungen
-
-Ein Exchange-Server oder ein Rechner mit den Exchange-Verwaltungswerkzeugen für `Test-MailboxDelivery`,
-`Save-DeliveryEvidence` und `Get-SmtpCertificate`; das Snap-in laden sie selbst. Für Protokolle über die
-administrative Freigabe und für entfernte Server mit Administratorrechten starten. `Get-SmtpTlsCertificate` braucht nur
-Windows PowerShell 5.1.
 
 ## Verwandt
 
