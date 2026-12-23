@@ -462,7 +462,14 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
 $table = New-Object System.Data.DataTable
 $columns + 'Guid' | ForEach-Object { [void]$table.Columns.Add($_) }
 
-foreach ($contact in Get-MailContact -ResultSize Unlimited) {
+# Importierte Cmdlets richten sich nicht nach der Fehlervorgabe des Skripts, daher -ErrorAction Stop.
+# Eine leere oder halbe Liste sähe sonst aus, als gäbe es nicht mehr Kontakte.
+try { $kontakte = @(Get-MailContact -ResultSize Unlimited -ErrorAction Stop) }
+catch {
+    [System.Windows.Forms.MessageBox]::Show("Die Kontakte ließen sich nicht vollständig lesen:`n`n$($_.Exception.Message)", 'Fehler', 'OK', 'Error') | Out-Null
+    exit 1
+}
+foreach ($contact in $kontakte) {
     $row = $table.NewRow()
     $row['Guid'] = "$($contact.Guid)"
     Set-ContactRow $row $contact

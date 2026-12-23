@@ -39,6 +39,7 @@ $pruefungen = @(
     @{ Name = 'README';        Skript = 'build\Test-Readme.ps1';       Build = $false }
     @{ Name = 'Zertifikat';    Skript = 'build\Test-CertBypass.ps1';   Build = $false }
     @{ Name = 'EDR-Muster';    Skript = 'build\Test-EdrMuster.ps1';    Build = $false }
+    @{ Name = 'Abfragefehler'; Skript = 'build\Test-ErrorAction.ps1';  Build = $false }
     @{ Name = 'SecureString';  Skript = 'build\Test-SecureString.ps1'; Build = $false }
     @{ Name = 'EXE-Bau';       Skript = 'build\Test-BuildToolExe.ps1'; Build = $false }
     @{ Name = 'Release-Logik'; Skript = 'build\Test-ReleaseLogic.ps1'; Build = $true  }

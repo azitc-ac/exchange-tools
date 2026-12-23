@@ -367,11 +367,13 @@ if (-not (Get-Command Get-ADUser -ErrorAction SilentlyContinue)) {
 
 $catalog = Get-FindingCatalog -BeforeWriteback:$BeforeWriteback
 
-$exo = @(Get-Mailbox -ResultSize Unlimited -Filter "IsDirSynced -eq `$true" |
+# -ErrorAction Stop: Exchange Online cmdlets ignore $ErrorActionPreference of this script. A query that
+# breaks off would otherwise leave a shorter list, and the verdict would cover only that part.
+$exo = @(Get-Mailbox -ResultSize Unlimited -Filter "IsDirSynced -eq `$true" -ErrorAction Stop |
     Select-Object UserPrincipalName, ExchangeGuid, ExternalDirectoryObjectId, RecipientTypeDetails, IsExchangeCloudManaged, PrimarySmtpAddress)
 Write-Host "Exchange Online: $($exo.Count) directory-synced mailboxes read"
 
-if (-not $AdServer) { $AdServer = @((Get-ADForest).Domains) }
+if (-not $AdServer) { $AdServer = @((Get-ADForest -ErrorAction Stop).Domains) }
 $props = 'msExchMailboxGuid', 'msExchRecipientTypeDetails', 'mail', 'proxyAddresses', 'msDS-ExternalDirectoryObjectId', 'userPrincipalName'
 $adUsers = New-Object System.Collections.Generic.List[object]
 $searched = @()
@@ -380,7 +382,7 @@ foreach ($srv in @($AdServer) + @($ExtraServer)) {
     $p = @{ Server = $srv; Filter = 'msExchRecipientTypeDetails -like "*"'; Properties = $props }
     if ($ExtraServer -contains $srv -and $Credential) { $p.Credential = $Credential }
     try {
-        $found = @(Get-ADUser @p)
+        $found = @(Get-ADUser @p -ErrorAction Stop)
         $nGuid = @($found | Where-Object { $_.msExchMailboxGuid }).Count
         $nExt  = @($found | Where-Object { $_.'msDS-ExternalDirectoryObjectId' }).Count
         Write-Host "AD $srv : $($found.Count) users with an Exchange recipient type ($nGuid with Exchange GUID, $nExt with Entra object ID)"

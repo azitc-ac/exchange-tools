@@ -418,9 +418,12 @@ function Connect-ExchangeManagement {
 
 function Get-LocalServerName { $env:COMPUTERNAME.ToUpper() }
 
+# Exchange cmdlets always run with -ErrorAction Stop: after RemoteExchange.ps1 they are imported
+# functions that ignore $ErrorActionPreference of this script, and a failed query would look like
+# an empty answer.
 function Resolve-ExchangeServer {
     param([string]$Name)
-    $srv = Get-ExchangeServer -Identity $Name
+    $srv = Get-ExchangeServer -Identity $Name -ErrorAction Stop
     [pscustomobject]@{
         Name    = $srv.Name.ToUpper()
         Fqdn    = $srv.Fqdn
@@ -654,12 +657,13 @@ function Install-CertificateOnServer {
     Write-Log "[$($Server.Name)] Installing certificate $Thumbprint" STEP
 
     # 1. Import (skip if already present)
-    $existing = Get-ExchangeCertificate -Server $Server.Name -Thumbprint $Thumbprint -ErrorAction SilentlyContinue
+    # (whole list: with -Thumbprint an unknown certificate is an error, just like a failed query)
+    $existing = @(Get-ExchangeCertificate -Server $Server.Name -ErrorAction Stop) | Where-Object { $_.Thumbprint -eq $Thumbprint }
     if ($existing) {
         Write-Log "[$($Server.Name)] Certificate already present in store; skipping import." INFO
     } else {
         Import-ExchangeCertificate -Server $Server.Name -FileData $PfxBytes -Password $PfxPassword `
-            -PrivateKeyExportable:([bool]$ex.PrivateKeyExportable) | Out-Null
+            -PrivateKeyExportable:([bool]$ex.PrivateKeyExportable) -ErrorAction Stop | Out-Null
         Write-Log "[$($Server.Name)] Import-ExchangeCertificate done." OK
     }
     $provider = Get-KeyProviderInfo -Server $Server -Thumbprint $Thumbprint
@@ -697,7 +701,7 @@ function Enable-CertificateServices {
     #>
     param([pscustomobject]$Server, [string]$Thumbprint)
     $ex = $script:Config.Exchange
-    Enable-ExchangeCertificate -Server $Server.Name -Thumbprint $Thumbprint -Services $ex.Services -Force -WarningAction SilentlyContinue
+    Enable-ExchangeCertificate -Server $Server.Name -Thumbprint $Thumbprint -Services $ex.Services -Force -WarningAction SilentlyContinue -ErrorAction Stop
     Write-Log "[$($Server.Name)] Enable-ExchangeCertificate -Services $($ex.Services) done." OK
 }
 
@@ -831,18 +835,18 @@ function Update-ConnectorCertificates {
     $subject = $NewCert.Subject
     $newName = "<I>$($NewCert.Issuer)<S>$subject"
     $changed = @()
-    foreach ($sc in Get-SendConnector) {
+    foreach ($sc in Get-SendConnector -ErrorAction Stop) {
         $cur = if ($sc.TlsCertificateName) { $sc.TlsCertificateName.ToString() } else { '' }
         if ($cur -like "*<S>$subject" -and $cur -ne $newName) {
-            Set-SendConnector -Identity $sc.Identity -TlsCertificateName $newName
+            Set-SendConnector -Identity $sc.Identity -TlsCertificateName $newName -ErrorAction Stop
             $changed += "SendConnector '$($sc.Name)'"
         }
     }
     foreach ($srvName in $script:Config.Exchange.Servers) {
-        foreach ($rc in Get-ReceiveConnector -Server $srvName) {
+        foreach ($rc in Get-ReceiveConnector -Server $srvName -ErrorAction Stop) {
             $cur = if ($rc.TlsCertificateName) { $rc.TlsCertificateName.ToString() } else { '' }
             if ($cur -like "*<S>$subject" -and $cur -ne $newName) {
-                Set-ReceiveConnector -Identity $rc.Identity -TlsCertificateName $newName
+                Set-ReceiveConnector -Identity $rc.Identity -TlsCertificateName $newName -ErrorAction Stop
                 $changed += "ReceiveConnector '$($rc.Identity)'"
             }
         }
@@ -867,23 +871,33 @@ function Remove-SupersededCertificates {
     $subject = $NewCert.Subject
     $newRef  = "<I>$($NewCert.Issuer)<S>$subject"
     $candidates = @()
-    foreach ($s in $Servers) {
-        $old = @(Get-ExchangeCertificate -Server $s.Name | Where-Object {
-            $_.Subject -eq $subject -and $_.Thumbprint -ne $NewCert.Thumbprint -and $_.Issuer -ne $_.Subject
-        })
-        foreach ($o in $old) { $candidates += [pscustomobject]@{ Server = $s; Cert = $o } }
+    try {
+        foreach ($s in $Servers) {
+            $old = @(Get-ExchangeCertificate -Server $s.Name -ErrorAction Stop | Where-Object {
+                $_.Subject -eq $subject -and $_.Thumbprint -ne $NewCert.Thumbprint -and $_.Issuer -ne $_.Subject
+            })
+            foreach ($o in $old) { $candidates += [pscustomobject]@{ Server = $s; Cert = $o } }
+        }
+    } catch {
+        Write-Log "Superseded certificates not removed, the certificates could not be read: $($_.Exception.Message)" WARN
+        return $removed
     }
     if (-not $candidates.Count) { Write-Log 'No superseded certificates to remove.' INFO; return $removed }
 
     # only these exact references (issuer+subject of a certificate being removed) can block removal
     $oldRefs = @($candidates | ForEach-Object { "<I>$($_.Cert.Issuer)<S>$($_.Cert.Subject)" } | Select-Object -Unique)
     $repointed = $false
-    foreach ($sc in Get-SendConnector) {
-        if ($sc.TlsCertificateName -and ($oldRefs -contains $sc.TlsCertificateName.ToString())) {
-            Set-SendConnector -Identity $sc.Identity -TlsCertificateName $newRef
-            Write-Log "Send connector '$($sc.Name)' repointed to the new certificate (it still referenced one being removed)." INFO
-            $repointed = $true
+    try {
+        foreach ($sc in Get-SendConnector -ErrorAction Stop) {
+            if ($sc.TlsCertificateName -and ($oldRefs -contains $sc.TlsCertificateName.ToString())) {
+                Set-SendConnector -Identity $sc.Identity -TlsCertificateName $newRef -ErrorAction Stop
+                Write-Log "Send connector '$($sc.Name)' repointed to the new certificate (it still referenced one being removed)." INFO
+                $repointed = $true
+            }
         }
+    } catch {
+        Write-Log "Superseded certificates not removed, the send connectors could not be checked or repointed: $($_.Exception.Message)" WARN
+        return $removed
     }
 
     foreach ($c in $candidates) {
@@ -951,7 +965,7 @@ function Install-Certificate {
         throw "Certificate installation failed on: $($failed -join ', '). Old certificate left in place where possible."
     }
 
-    $newCert = Get-ExchangeCertificate -Server $servers[0].Name -Thumbprint $tp
+    $newCert = Get-ExchangeCertificate -Server $servers[0].Name -Thumbprint $tp -ErrorAction Stop
     # Update the connectors BEFORE checking SMTP, because what :25 presents follows the connector's
     # TlsCertificateName (issuer+subject), which changes when the CA's intermediate changes.
     $changed = @()
@@ -1289,7 +1303,7 @@ function Get-BoundCertificateStatus {
     $rows = @()
     foreach ($n in $script:Config.Exchange.Servers) {
         $srv = Resolve-ExchangeServer $n
-        $store = @(Get-ExchangeCertificate -Server $srv.Name)
+        $store = @(Get-ExchangeCertificate -Server $srv.Name -ErrorAction Stop)
         $flag = if ($subject) { $store | Where-Object { $_.Subject -eq $subject -and $_.Services -match 'IIS' } | Sort-Object NotAfter -Descending | Select-Object -First 1 } else { $null }
         $httpsTp = Test-TlsEndpoint -HostName $srv.Fqdn -Port 443
         $smtpTp  = Test-StartTls   -HostName $srv.Fqdn -Port 25
@@ -1537,12 +1551,14 @@ function Show-Status {
     if ($md) {
         $subject = Get-CertSubject $md
         Write-Host 'Connectors referencing this subject:'
-        Get-SendConnector | Where-Object { $_.TlsCertificateName -and $_.TlsCertificateName.ToString() -like "*<S>$subject" } |
-            ForEach-Object { Write-Host ("  Send    {0,-45} {1}" -f $_.Name, $_.TlsCertificateName) }
-        foreach ($n in $script:Config.Exchange.Servers) {
-            Get-ReceiveConnector -Server $n | Where-Object { $_.TlsCertificateName -and $_.TlsCertificateName.ToString() -like "*<S>$subject" } |
-                ForEach-Object { Write-Host ("  Receive {0,-45} {1}" -f $_.Identity, $_.TlsCertificateName) }
-        }
+        try {
+            Get-SendConnector -ErrorAction Stop | Where-Object { $_.TlsCertificateName -and $_.TlsCertificateName.ToString() -like "*<S>$subject" } |
+                ForEach-Object { Write-Host ("  Send    {0,-45} {1}" -f $_.Name, $_.TlsCertificateName) }
+            foreach ($n in $script:Config.Exchange.Servers) {
+                Get-ReceiveConnector -Server $n -ErrorAction Stop | Where-Object { $_.TlsCertificateName -and $_.TlsCertificateName.ToString() -like "*<S>$subject" } |
+                    ForEach-Object { Write-Host ("  Receive {0,-45} {1}" -f $_.Identity, $_.TlsCertificateName) }
+            }
+        } catch { Write-Host "  List incomplete, query failed: $($_.Exception.Message)" -ForegroundColor Yellow }
     } else {
         Write-Host 'Connectors: skipped - no certificate imported yet, so there is no subject to match.' -ForegroundColor Yellow
     }
@@ -1815,7 +1831,7 @@ function Step-ExchangeParams {
     param($Cfg)
     Show-Banner 'Step 7/10 - Exchange parameters'
     Connect-ExchangeManagement
-    $all = Get-ExchangeServer | Where-Object { $_.ServerRole -match 'Mailbox' -and $_.AdminDisplayVersion.Major -ge 15 } | ForEach-Object { $_.Name.ToUpper() }
+    $all = Get-ExchangeServer -ErrorAction Stop | Where-Object { $_.ServerRole -match 'Mailbox' -and $_.AdminDisplayVersion.Major -ge 15 } | ForEach-Object { $_.Name.ToUpper() }
     Write-Host "  Mailbox servers in the organization: $($all -join ', ')"
     $def = @($Cfg.Exchange.Servers); if (-not $def.Count) { $def = @((Get-LocalServerName)) }
     $Cfg.Exchange.Servers = Read-List 'Servers to install the certificate on (this server is handled first)' $def

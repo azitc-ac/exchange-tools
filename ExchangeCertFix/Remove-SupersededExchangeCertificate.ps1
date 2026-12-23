@@ -113,7 +113,9 @@ function Get-NormalizedTlsName {
 }
 
 $server = $env:COMPUTERNAME
-$certs  = @(Get-ExchangeCertificate -Server $server)
+# -ErrorAction Stop on every call: imported cmdlets (Exchange Management Shell, remote session) ignore
+# $ErrorActionPreference of this script. A failed query would otherwise look like "no references".
+$certs  = @(Get-ExchangeCertificate -Server $server -ErrorAction Stop)
 
 # --- Select certificates -------------------------------------------------------------
 $sel = @($certs | Select-Object Thumbprint, Issuer, Subject, NotAfter, Services |
@@ -143,16 +145,21 @@ if ($newCert.Services.ToString() -notmatch 'SMTP') {
     throw "The new certificate $($newCert.Thumbprint) is not enabled for SMTP. Enable it first."
 }
 
-$internalThumb = (Get-TransportService -Identity $server).InternalTransportCertificateThumbprint
+try { $internalThumb = (Get-TransportService -Identity $server -ErrorAction Stop).InternalTransportCertificateThumbprint }
+catch { throw "The internal transport certificate of $server could not be determined, nothing was changed: $($_.Exception.Message)" }
+if (-not $internalThumb) { throw "The internal transport certificate of $server could not be determined, nothing was changed." }
 if ($oldSel.Thumbprint -contains $internalThumb) {
     throw "Certificate $internalThumb is the internal transport certificate of $server. Assign a different internal transport certificate first."
 }
 
 # --- Find referencing connectors -----------------------------------------------------
-$sendRefs = @(Get-SendConnector | Where-Object {
-    $_.TlsCertificateName -and (Get-NormalizedTlsName $_.TlsCertificateName.ToString()) -eq $tlsNorm })
-$recvRefs = @(Get-ReceiveConnector -Server $server | Where-Object {
-    $_.TlsCertificateName -and (Get-NormalizedTlsName $_.TlsCertificateName.ToString()) -eq $tlsNorm })
+try {
+    $sendRefs = @(Get-SendConnector -ErrorAction Stop | Where-Object {
+        $_.TlsCertificateName -and (Get-NormalizedTlsName $_.TlsCertificateName.ToString()) -eq $tlsNorm })
+    $recvRefs = @(Get-ReceiveConnector -Server $server -ErrorAction Stop | Where-Object {
+        $_.TlsCertificateName -and (Get-NormalizedTlsName $_.TlsCertificateName.ToString()) -eq $tlsNorm })
+}
+catch { throw "The connectors could not be checked for references, nothing was changed: $($_.Exception.Message)" }
 
 Write-Host ''
 Write-Host "Server:            $server"
@@ -170,24 +177,33 @@ if ((Read-Host 'Proceed? (y/n)') -ne 'y') { Write-Host 'Aborted.'; return }
 
 # --- Clear, remove, restore ----------------------------------------------------------
 try {
-    foreach ($c in $sendRefs) { Set-SendConnector    -Identity $c.Identity -TlsCertificateName $null }
-    foreach ($c in $recvRefs) { Set-ReceiveConnector -Identity $c.Identity -TlsCertificateName $null }
+    foreach ($c in $sendRefs) { Set-SendConnector    -Identity $c.Identity -TlsCertificateName $null -ErrorAction Stop }
+    foreach ($c in $recvRefs) { Set-ReceiveConnector -Identity $c.Identity -TlsCertificateName $null -ErrorAction Stop }
 
     foreach ($o in $oldSel) {
-        Remove-ExchangeCertificate -Server $server -Thumbprint $o.Thumbprint -Confirm:$false
+        Remove-ExchangeCertificate -Server $server -Thumbprint $o.Thumbprint -Confirm:$false -ErrorAction Stop
         Write-Host "Removed $($o.Thumbprint)" -ForegroundColor Green
     }
 }
 finally {
+    # One connector that cannot be restored must not keep the others from being restored.
     foreach ($c in $sendRefs) {
-        Set-SendConnector -Identity $c.Identity -TlsCertificateName $c.TlsCertificateName.ToString()
-        Write-Host "Restored TlsCertificateName on send connector $($c.Identity)"
+        $name = $c.TlsCertificateName.ToString()
+        try {
+            Set-SendConnector -Identity $c.Identity -TlsCertificateName $name -ErrorAction Stop
+            Write-Host "Restored TlsCertificateName on send connector $($c.Identity)"
+        }
+        catch { Write-Warning "NOT restored: send connector $($c.Identity). Set TlsCertificateName to '$name' by hand. $($_.Exception.Message)" }
     }
     foreach ($c in $recvRefs) {
-        Set-ReceiveConnector -Identity $c.Identity -TlsCertificateName $c.TlsCertificateName.ToString()
-        Write-Host "Restored TlsCertificateName on receive connector $($c.Identity)"
+        $name = $c.TlsCertificateName.ToString()
+        try {
+            Set-ReceiveConnector -Identity $c.Identity -TlsCertificateName $name -ErrorAction Stop
+            Write-Host "Restored TlsCertificateName on receive connector $($c.Identity)"
+        }
+        catch { Write-Warning "NOT restored: receive connector $($c.Identity). Set TlsCertificateName to '$name' by hand. $($_.Exception.Message)" }
     }
 }
 
 Write-Host ''
-Get-SendConnector | Where-Object { $_.TlsCertificateName } | Format-Table Name, TlsCertificateName -AutoSize
+Get-SendConnector -ErrorAction Stop | Where-Object { $_.TlsCertificateName } | Format-Table Name, TlsCertificateName -AutoSize

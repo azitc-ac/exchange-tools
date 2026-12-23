@@ -91,6 +91,8 @@ Das Skript wählt neues und alte Zertifikate im Dialog, prüft, entfernt und ste
 - **Prüfungen vorab**: gleicher Name wie das neue Zertifikat, das alte ist nicht mehr für IIS
   aktiv, das neue ist für SMTP aktiv, und das zu löschende ist nicht das interne
   Transportzertifikat des Servers.
+- **Kein Löschen auf Verdacht**: Lässt sich eine dieser Prüfungen oder die Liste der Connectoren nicht
+  abfragen, bricht das Skript vor der Rückfrage ab und ändert nichts.
 - **Danach**: `TlsCertificateName` auf allen verweisenden Send- und Receive-Connectors leeren,
   Zertifikate entfernen, Werte wieder eintragen – die Wiederherstellung steht in einem `finally`,
   läuft also auch nach einem Fehler.

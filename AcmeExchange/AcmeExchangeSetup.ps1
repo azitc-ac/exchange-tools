@@ -620,7 +620,7 @@ $btnDiscover.Add_Click({
         if (-not (Get-Command Get-ExchangeServer -ErrorAction SilentlyContinue)) {
             Add-PSSnapin Microsoft.Exchange.Management.PowerShell.SnapIn -ErrorAction Stop
         }
-        $srv = @(Get-ExchangeServer | Where-Object { $_.ServerRole -match 'Mailbox' } | ForEach-Object { $_.Name.ToUpper() })
+        $srv = @(Get-ExchangeServer -ErrorAction Stop | Where-Object { $_.ServerRole -match 'Mailbox' } | ForEach-Object { $_.Name.ToUpper() })
         $txtServers.Text = ($srv -join ', ')
         Write-GuiLog ((T 'logFound') -f ($srv -join ', '))
     } catch { Write-GuiLog ((T 'err') -f $_.Exception.Message) }

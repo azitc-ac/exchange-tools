@@ -506,6 +506,8 @@ function Get-OverallExitCode {
 # Collection: Exchange calls. Each block is guarded - one failing cmdlet must not hide the rest.
 # ---------------------------------------------------------------------------------------------
 
+# The block must use -ErrorAction Stop: imported cmdlets (Exchange Management Shell, remote session)
+# ignore $ErrorActionPreference of this script, and a failed query would look like an empty answer.
 function Invoke-Guarded {
     param([scriptblock]$Block)
     try { , @(& $Block) } catch { $script:LastGuardError = $_.Exception.Message; $null }
@@ -542,7 +544,7 @@ function Invoke-HybridFreeBusyCheck {
 
     # Step 4 data: all Mailbox servers.
     $servers = @()
-    $exs = Invoke-Guarded { Get-ExchangeServer | Where-Object { "$($_.ServerRole)" -match 'Mailbox' } }
+    $exs = Invoke-Guarded { Get-ExchangeServer -ErrorAction Stop | Where-Object { "$($_.ServerRole)" -match 'Mailbox' } }
     if ($null -eq $exs) { & $add (New-CheckResult 4 'Server builds' 'FAIL' "Get-ExchangeServer failed: $script:LastGuardError") }
     else {
         $localBuild = Get-LocalExSetupBuild
@@ -573,7 +575,7 @@ function Invoke-HybridFreeBusyCheck {
     } else { & $add (Test-RemoteRouting -Recipient $null -Address '') }
 
     # Step 3
-    $ioc = Invoke-Guarded { Get-IntraOrganizationConnector }
+    $ioc = Invoke-Guarded { Get-IntraOrganizationConnector -ErrorAction Stop }
     if ($null -eq $ioc) { & $add (New-CheckResult 3 'IntraOrganizationConnector' 'FAIL' "Get-IntraOrganizationConnector failed: $script:LastGuardError") }
     else { & $add (Test-IntraOrgConnector -Connectors $ioc -RoutingDomain $routing) }
 
@@ -581,12 +583,12 @@ function Invoke-HybridFreeBusyCheck {
     if ($servers) { & $add (Test-ServerBuild -Servers $servers) }
 
     # Step 5 + 8 data
-    $ov = Invoke-Guarded { Get-SettingOverride }
+    $ov = Invoke-Guarded { Get-SettingOverride -ErrorAction Stop }
     if ($null -eq $ov) { & $add (New-CheckResult 5 'Dedicated hybrid app enabled' 'FAIL' "Get-SettingOverride failed: $script:LastGuardError") }
     else { & $add (Test-DedicatedAppOverride -Overrides $ov) }
 
     # Step 6
-    $as = Invoke-Guarded { Get-AuthServer }
+    $as = Invoke-Guarded { Get-AuthServer -ErrorAction Stop }
     $appIds = @()
     if ($null -eq $as) { & $add (New-CheckResult 6 'EvoSts auth server app ID' 'FAIL' "Get-AuthServer failed: $script:LastGuardError") }
     else { & $add (Test-AuthServerAppId -AuthServers $as); $appIds = Get-DedicatedAppId -AuthServers $as }
@@ -603,7 +605,7 @@ function Invoke-HybridFreeBusyCheck {
         }
     } else { & $add (Test-OAuthResult -Mailbox '') }
 
-    $ac = Invoke-Guarded { Get-AuthConfig }
+    $ac = Invoke-Guarded { Get-AuthConfig -ErrorAction Stop }
     if ($null -eq $ac) { & $add (New-CheckResult 7 'Auth certificate' 'FAIL' "Get-AuthConfig failed: $script:LastGuardError") }
     else {
         $certs = @(Get-ChildItem Cert:\LocalMachine\My -ErrorAction SilentlyContinue | Select-Object Thumbprint, NotAfter)
