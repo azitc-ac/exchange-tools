@@ -3,7 +3,7 @@
 Betrachter für Protokolldateien: CMTrace, CSV, W3C (IIS) und einfacher Text. Mit Live-
 Aktualisierung, Suche und Filter. Läuft eigenständig – keine Exchange-Shell, keine Installation.
 
-![Version](https://img.shields.io/badge/Version-3.0.1-informational)
+![Version](https://img.shields.io/badge/Version-3.1.2-informational)
 
 ## Starten
 
@@ -13,15 +13,15 @@ LogViewer.exe -Path "D:\Logs\app.log"
 LogViewer.exe -Path "D:\Logs\iis.log" -Mode W3C -Language de
 ```
 
-Ohne EXE genauso mit `LogViewer.ps1` (benötigt `-STA`):
+Ohne EXE genauso mit `LogViewer.ps1`:
 
 ```powershell
-powershell.exe -STA -ExecutionPolicy Bypass -File .\LogViewer.ps1 -Path "D:\Logs\app.log"
+powershell.exe -ExecutionPolicy Bypass -File .\LogViewer.ps1 -Path "D:\Logs\app.log"
 ```
 
 | Parameter | |
 |---|---|
-| `-Path` | Datei, die geöffnet werden soll |
+| `-Path` | Datei, die geöffnet werden soll. Gibt es sie nicht, erscheint ein Hinweis |
 | `-Mode` | `CSV`, `CMTrace`, `DateTime`, `W3C`, `Text` oder `Auto` (Standard: erkennt das Format) |
 | `-Language` | `de`, `en` oder `auto` (Standard: folgt der Anzeigesprache von Windows, sonst Englisch) |
 | `-Register` / `-Unregister` | Trägt die Dateitypen ein bzw. entfernt sie, ohne das Fenster zu öffnen |

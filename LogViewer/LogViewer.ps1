@@ -1,4 +1,5 @@
 ﻿#Requires -Version 5.1
+
 <#
 .SYNOPSIS
     Log Viewer mit CSV-, CMTrace-, DateTime-, W3C- und Text-Modus, Live-Updates, Suche und Filter.
@@ -13,7 +14,7 @@
     einer Dateiänderung nur das Neue gelesen statt alle 500 ms die komplette Datei.
 
 .PARAMETER Path
-    Pfad zur Datei (optional - ohne Angabe erscheint der Öffnen-Dialog).
+    Pfad zur Datei (optional - ohne Angabe startet der Betrachter leer).
 .PARAMETER Mode
     Startmodus: CSV, CMTrace, DateTime, W3C, Text oder Auto (Standard).
 .PARAMETER Language
@@ -82,6 +83,7 @@ $script:TextTable = @{
         NotFoundTitle  = 'Suchen'
         NotFound       = "'{0}' nicht gefunden."
         ReadError      = "Die Datei konnte nicht gelesen werden:`n{0}"
+        PathNotFound   = "Datei nicht gefunden:`n{0}"
         Rows           = '{0} Zeilen'
         RowsFiltered   = '{0} von {1} Zeilen (gefiltert)'
         StatusMode     = 'Modus: {0}'
@@ -151,6 +153,7 @@ Hinweis: Welches Programm beim Doppelklick startet, entscheidet Windows selbst -
         NotFoundTitle  = 'Find'
         NotFound       = "'{0}' not found."
         ReadError      = "The file could not be read:`n{0}"
+        PathNotFound   = "File not found:`n{0}"
         Rows           = '{0} rows'
         RowsFiltered   = '{0} of {1} rows (filtered)'
         StatusMode     = 'Mode: {0}'
@@ -1063,6 +1066,7 @@ function Invoke-AutoScroll {
 }
 
 function Update-Status {
+    if (-not $s.FilePath) { $statusLabel.Text = $script:T.NoFile; return }
     $name  = [System.IO.Path]::GetFileName($s.FilePath)
     $extra = switch ($s.Mode) {
         'CSV' { '  |  ' + ($script:T.StatusDelim -f $s.Delimiter) }
@@ -1594,7 +1598,7 @@ function Invoke-FirstRunAssocPrompt {
 }
 
 $resolved = $null
-if ($Path -and (Test-Path -LiteralPath $Path)) { $resolved = (Resolve-Path -LiteralPath $Path).Path }
+if ($Path -and (Test-Path -LiteralPath $Path -PathType Leaf)) { $resolved = (Resolve-Path -LiteralPath $Path).Path }
 $form.Add_Shown({
     # Das kleine Symbol erst jetzt nachreichen: WM_SETICON braucht ein Fensterhandle.
     # $form.Icon allein setzt beide Groessen aus derselben Vorlage - die Titelleiste
@@ -1605,6 +1609,8 @@ $form.Add_Shown({
     if ($resolved) {
         if ($Mode -ne 'Auto') { $s.Mode=$Mode; $s.ManualMode=$true; Set-ModeButtons $Mode }
         Open-File $resolved
+    } elseif ($Path) {
+        [void][System.Windows.Forms.MessageBox]::Show($form, ($script:T.PathNotFound -f $Path), $script:T.WindowTitle, 'OK', 'Warning')
     }
     # Erst nach dem Laden fragen - der Betrachter soll zuerst zu sehen sein.
     Invoke-FirstRunAssocPrompt
