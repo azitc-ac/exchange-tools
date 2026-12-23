@@ -28,44 +28,41 @@ function Check([string]$Name, $Ok) {
     if ($Ok) { $script:pass++; Write-Output "  OK   $Name" } else { $script:fail++; Write-Output "  FEHL $Name" }
 }
 
-Add-Type -TypeDefinition @"
-using System; using System.Collections; using System.Collections.Generic;
-namespace Microsoft.Exchange.WebServices.Data {
-  public enum ConnectingIdType { SmtpAddress }
-  public enum BasePropertySet { FirstClassProperties }
-  public class PropertySet { public PropertySet(BasePropertySet b) {} }
-  public class ImpersonatedUserId { public ImpersonatedUserId(ConnectingIdType t, string s) {} }
-  public class ItemId { public string UniqueId; }
-  public class FolderId { public string Id; public FolderId(string s) { Id = s; } }
-  public class ItemView { public int Offset; public PropertySet PropertySet; public ItemView(int n) {} }
-  public class Item {
-    public ItemId Id; public string Subject; public long Size;
-    public static List<string> Kopiert = new List<string>(); public static HashSet<string> Kaputt = new HashSet<string>();
-    public static Dictionary<string, Item> Alle = new Dictionary<string, Item>();
-    public Item(string id, long size) { Id = new ItemId { UniqueId = id }; Subject = id; Size = size; Alle[id] = this; }
-    public Item Copy(object ziel) { if (Kaputt.Contains(Id.UniqueId)) throw new Exception("Kopierfehler"); Kopiert.Add(Id.UniqueId); return this; }
-    public static Item Bind(ExchangeService s, ItemId id, PropertySet p) { return Alle[id.UniqueId]; }
-  }
-  public class Folder {
-    public string DisplayName, FolderClass;
-    public Folder(ExchangeService s) {}
-  }
-  public class Ergebnis { public Item[] Items; public bool MoreAvailable; }
-  public class ExchangeService {
-    public Dictionary<string, string> HttpHeaders = new Dictionary<string, string>(); public ImpersonatedUserId ImpersonatedUserId;
-    public static Dictionary<string, Item[]> Inhalt = new Dictionary<string, Item[]>();
-    public Ergebnis FindItems(FolderId f, ItemView v) { Item[] i; if (v.Offset > 0 || !Inhalt.TryGetValue(f.Id, out i)) i = new Item[0]; return new Ergebnis { Items = i }; }
-  }
+# EWS-Klassen als PowerShell-Klassen. In den Kopien der Skripte wird der Namensraum durch "Ews"
+# ersetzt, aus Microsoft.Exchange.WebServices.Data.Item wird EwsItem.
+enum EwsConnectingIdType { SmtpAddress }
+enum EwsBasePropertySet { FirstClassProperties }
+class EwsPropertySet { EwsPropertySet([object]$b) { } }
+class EwsImpersonatedUserId { EwsImpersonatedUserId([object]$t, [string]$s) { } }
+class EwsItemId { [string]$UniqueId }
+class EwsFolderId { [string]$Id; EwsFolderId([string]$s) { $this.Id = $s } }
+class EwsItemView { [int]$Offset; [object]$PropertySet; EwsItemView([int]$n) { } }
+class EwsItem {
+    [EwsItemId]$Id; [string]$Subject; [long]$Size
+    EwsItem([string]$name, [long]$groesse) { $this.Id = [EwsItemId]@{ UniqueId = $name }; $this.Subject = $name; $this.Size = $groesse }
+    [object] Copy([object]$ziel) {
+        if ($global:EwsKaputt -contains $this.Subject) { throw 'Kopierfehler' }
+        $global:EwsKopiert += $this.Subject; return $this
+    }
+    static [object] Bind([object]$s, [object]$id, [object]$p) { return ($global:EwsInhalt.Values | ForEach-Object { $_ } | Where-Object { $_.Subject -eq $id.UniqueId }) }
 }
-"@
-$ews = 'Microsoft.Exchange.WebServices.Data'
+class EwsExchangeService {
+    [hashtable]$HttpHeaders = @{}; [object]$ImpersonatedUserId
+    [object] FindItems([object]$f, [object]$v) {
+        $i = if ($v.Offset -eq 0) { @($global:EwsInhalt[$f.Id] | Where-Object { $_ }) } else { @() }
+        return [pscustomobject]@{ Items = $i; MoreAvailable = $false }
+    }
+}
 $ziel = Join-Path ([IO.Path]::GetTempPath()) ("pfmig-lauf-{0}" -f [guid]::NewGuid())
 $null = New-Item -ItemType Directory $ziel
-foreach ($n in 'Migrate-PublicFolders.ps1', 'Migrate-PublicFolders-BatchLevel1.ps1', 'PFmig-Functions.ps1') { Copy-Item (Join-Path $Quelle $n) $ziel }
+foreach ($n in 'Migrate-PublicFolders.ps1', 'Migrate-PublicFolders-BatchLevel1.ps1', 'PFmig-Functions.ps1') {
+    $text = [IO.File]::ReadAllText((Join-Path $Quelle $n)).Replace('Microsoft.Exchange.WebServices.Data.', 'Ews')
+    [IO.File]::WriteAllText((Join-Path $ziel $n), $text, (New-Object Text.UTF8Encoding $true))
+}
 # Nach den echten Funktionen geladen: ersetzt nur, was EWS oder das Netz braucht.
 Add-Content (Join-Path $ziel 'PFmig-Functions.ps1') -Encoding UTF8 -Value @'
 
-function Connect-Exchange { New-Object Microsoft.Exchange.WebServices.Data.ExchangeService }
+function Connect-Exchange { New-Object EwsExchangeService }
 function Resolve-AutodiscoverUrl { 'https://ex01.example.test/autodiscover' }
 function Test-EwsMailboxAccess { }
 function Get-PublicFolderRoutingHeader { }
@@ -132,22 +129,21 @@ function Reset-Welt {
             '\V'     = @((Eintrag 'Default' 'None'), (Eintrag 'eva' 'Owner'), (Eintrag 'leo' 'Reviewer'), (Eintrag 'uwe' 'Editor'))
             '\V\A'   = @((Eintrag 'Default' 'Author'), (Eintrag 'eva' 'PublishingEditor'), (Eintrag 'leo' 'Reviewer'), (Eintrag 'uwe' 'Reviewer'))
             '\V\A\B' = @((Eintrag 'Default' 'None'), (Eintrag 'eva' @('ReadItems', 'CreateItems', 'EditAllItems', 'DeleteAllItems')), (Eintrag 'uwe' 'Editor')) } }
-    ("$ews.Item" -as [type])::Kopiert.Clear(); ("$ews.Item" -as [type])::Kaputt.Clear()
-    $inhalt = ("$ews.ExchangeService" -as [type])::Inhalt; $inhalt.Clear()
-    $inhalt['\V'] = [Microsoft.Exchange.WebServices.Data.Item[]]@((New-Object "$ews.Item" 'eins', 10), (New-Object "$ews.Item" 'zwei', 10), (New-Object "$ews.Item" 'gross', 20MB))
+    $global:EwsKopiert = @(); $global:EwsKaputt = @()
+    $global:EwsInhalt = @{ '\V' = @([EwsItem]::new('eins', 10), [EwsItem]::new('zwei', 10), [EwsItem]::new('gross', 20MB)) }
 }
 function Umzug([hashtable]$P = @{}) {
     $script:fehler = ''
     try { @(& (Join-Path $ziel 'Migrate-PublicFolders.ps1') -PublicFolderPath '\V' -TargetMailboxName 'PF_V' -OUforMBX 'OU=x' @P 3>$null 6>$null) } catch { $script:fehler = $_.Exception.Message }
 }
-$kopiert = { @(("$ews.Item" -as [type])::Kopiert) -join ' ' }
+$kopiert = { $global:EwsKopiert -join ' ' }
 $ort = Get-Location
 try {
     # Kopierliste
-    Reset-Welt; [void]("$ews.Item" -as [type])::Kaputt.Add('zwei'); $r = Umzug @{ PassThru = $true }
+    Reset-Welt; $global:EwsKaputt = @('zwei'); $r = Umzug @{ PassThru = $true }
     Check "Lauf mit Fehlern läuft durch ($script:fehler)" ($script:fehler -eq '')
     Check 'Ergebnis: unvollständig, 1 gescheitert, 1 zu groß' ("$($r.Status) $($r.ItemsFailed) $($r.ItemsOversized)" -eq 'Incomplete 1 1')
-    ("$ews.Item" -as [type])::Kaputt.Clear(); $global:Pf.Adresse = 'neu@example.test'; $null = Umzug
+    $global:EwsKaputt = @(); $global:Pf.Adresse = 'neu@example.test'; $null = Umzug
     Check 'zweiter Lauf nach Adresswechsel: Gescheitertes nachgeholt, nichts doppelt' ((& $kopiert) -eq 'eins zwei')
     $null = Umzug @{ MaxItemSize = 30MB }
     Check 'höhere Grenze: zu Großes wird nachgeholt' ((& $kopiert) -eq 'eins zwei gross')
@@ -187,7 +183,7 @@ try {
     function Stapel { $global:PfEnde = 0; @(& $stapel -OUforMBX 'OU=x' 3>$null 6>&1) -join "`n" }
     Reset-Welt; $global:Pf.Ordner = '\V', '\W'; $global:Pf.Rechte = @{ '\V' = @(); '\W' = @() }; $aus = Stapel
     Check 'Stapel: zu Großes zählt nicht als erfolgreich' ($aus -match 'Successful\s+: 1' -and $aus -match 'Incomplete\s+: 1' -and $global:PfEnde -eq 1)
-    ("$ews.ExchangeService" -as [type])::Inhalt.Clear(); $aus = Stapel
+    $global:EwsInhalt = @{}; $aus = Stapel
     Check 'Stapel: alles in Ordnung' ($aus -match 'Successful\s+: 2' -and $global:PfEnde -eq 0)
 } finally { Set-Location $ort; Remove-Item $ziel -Recurse -Force }
 
