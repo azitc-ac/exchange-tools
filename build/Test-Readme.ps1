@@ -15,6 +15,11 @@
     Repository darstellen, wenn sie auch dort liegt. Sie liegt nie dort (.gitignore: *.exe),
     also muss an jeder Stelle, die das Bauen beschreibt, auch stehen, woher sie sonst kommt.
 
+    Die dritte Regel ist der gemeinsame Aufbau: Jedes Werkzeug-README sagt zuerst, wofür das
+    Werkzeug da ist, dann folgen in dieser Reihenfolge Starten, Was sich ändert, Ergebnis und
+    Voraussetzungen (englisch: Getting started, What it changes, Result, Requirements).
+    Weitere Abschnitte dürfen dazwischen und dahinter stehen.
+
 .PARAMETER Rueckbau
     Baut den Fehler zurück (prüft gegen ein README mit einem erfundenen Skriptnamen) und
     erwartet, dass die Prüfung FEHLSCHLÄGT. Ohne diese Gegenprobe wäre der Test wertlos.
@@ -128,6 +133,39 @@ foreach ($r in ($readmes | Where-Object { $_.FullName -notmatch 'readme-rueckbau
 
     if ($txt -match '[Rr]eleases?\b|releases/') { Ok "$kurz verweist auf den Release" }
     else { Bad "$kurz beschreibt das Bauen, nennt aber den Release nicht - die EXE ist nicht im Repository" }
+}
+
+Write-Output "`n######## 3. Gleicher Aufbau in jedem Werkzeug-README ########"
+$aufbau = @(
+    @('Starten', 'Was sich ändert', 'Ergebnis', 'Voraussetzungen'),
+    @('Getting started', 'What it changes', 'Result', 'Requirements')
+)
+function Get-AufbauFehler([string]$Text) {
+    # In Codeblöcken beginnt ein Kommentar ebenfalls mit einer Raute.
+    $ohneCode = [regex]::Replace($Text, '(?ms)^[ \t]*```.*?^[ \t]*```[ \t]*\r?$', '')
+    $titel = @([regex]::Matches($ohneCode, '(?m)^##[ \t]+(.+?)[ \t]*\r?$') | ForEach-Object { $_.Groups[1].Value } |
+               Where-Object { $_ -notin 'Inhalt', 'Contents' })
+    $soll = $null
+    foreach ($a in $aufbau) { if (-not $soll -and $titel -ccontains $a[0]) { $soll = $a } }
+    if (-not $soll) { return "ohne Abschnitt 'Starten' oder 'Getting started'" }
+    $fehlt = @($soll | Where-Object { $titel -cnotcontains $_ })
+    if ($fehlt) { return "ohne Abschnitt '$($fehlt -join "', '")'" }
+    if ($titel[0] -cne $soll[0]) { return "'$($soll[0])' ist nicht der erste Abschnitt" }
+    $ist = @($titel | Where-Object { $soll -ccontains $_ })
+    if (($ist -join '|') -cne ($soll -join '|')) { return "Reihenfolge ist $($ist -join ', ')" }
+    $vorher = $ohneCode.Substring(0, $ohneCode.IndexOf('## ' + $soll[0]))
+    if (-not ($vorher -split '\r?\n' | Where-Object { $_ -match '^[^#\s<!\[|>-]' })) { return 'ohne einleitenden Satz' }
+}
+foreach ($r in ($readmes | Where-Object { Test-Path (Join-Path $_.DirectoryName 'release.psd1') })) {
+    $kurz = $r.FullName.Replace("$Repo\", '')
+    $m = Get-AufbauFehler ([IO.File]::ReadAllText($r.FullName, [Text.Encoding]::UTF8))
+    if ($m) { Bad "${kurz}: $m" } else { Ok $kurz }
+}
+$muster = "# X`n`nEin Satz.`n`n## Starten`n`n## Was sich ändert`n`n## Ergebnis`n`n## Voraussetzungen`n"
+if (Get-AufbauFehler $muster) { Bad 'Gegenprobe: der richtige Aufbau wird beanstandet' } else { Ok 'Gegenprobe: richtiger Aufbau' }
+foreach ($falsch in $muster.Replace("## Ergebnis`n", ''), $muster.Replace('Ein Satz.', ''), $muster.Replace('## Starten', "## Hintergrund`n`n## Starten"),
+                    $muster.Replace("## Ergebnis`n`n## Voraussetzungen", "## Voraussetzungen`n`n## Ergebnis")) {
+    if (Get-AufbauFehler $falsch) { Ok 'Gegenprobe: falscher Aufbau fällt auf' } else { Bad 'Gegenprobe: falscher Aufbau bleibt unbemerkt' }
 }
 
 if ($Rueckbau) { Remove-Item (Split-Path $rbDatei -Parent) -Recurse -Force -ErrorAction SilentlyContinue }
