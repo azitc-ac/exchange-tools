@@ -89,6 +89,9 @@ Lauf $u @{ $u = @{ Code = 302; Location = $x }; $x = @{ Code = 200; Body = $gut 
 Pruefe 'fremder Host, Antwort Ja: mit Anmeldung' ($gefragt -eq 1 -and $anfragen[1].Anonym -eq $false -and $xml -eq $gut)
 Lauf $x @{ $x = @{ Code = 200; Body = $gut } } $false $true
 Pruefe 'Ziel aus HTTP-Umleitung oder DNS: ebenfalls erst fragen' ($gefragt -eq 1 -and $anfragen[0].Anonym -eq $true)
+$exo = 'https://autodiscover-s.outlook.com/autodiscover/autodiscover.xml'
+Lauf $u @{ $u = @{ Code = 302; Location = $exo }; $exo = @{ Code = 200; Body = $gut } }
+Pruefe 'Exchange Online als Ziel: ohne Frage' ($gefragt -eq 0 -and $anfragen[1].Anonym -eq $false -and $xml -eq $gut)
 Lauf $u @{ $u = @{ Code = 302; Location = 'http://mail.contoso.com/a.xml' } }
 Pruefe 'Ziel ohne HTTPS: nicht verfolgt' (-not $xml -and $anfragen.Count -eq 1 -and $log -match 'only HTTPS')
 Lauf $u @{ $u = @{ Code = 302; Location = $m }; $m = @{ Code = 302; Location = $u } }

@@ -58,7 +58,7 @@ When **Use SCP** is checked (default on domain-joined machines), the tool runs i
 
 A step only counts as a success if the answer really holds AutoDiscover settings. A web page or an AutoDiscover error with HTTP 200 is logged as a failure, and the next step runs. If the server redirects the mailbox to another **address** (`redirectAddr`, common for mailboxes moved to Exchange Online), the title shows that address; enter it and test again.
 
-Redirects are followed over HTTPS only, at most five in a row. If the target does not belong to the mail domain, the tool asks before it sends a password or your Windows sign-in there; with **No** the request goes out without sign-in.
+Redirects are followed over HTTPS only, at most five in a row. If the target does not belong to the mail domain, the tool asks before it sends a password or your Windows sign-in there; with **No** the request goes out without sign-in. Exchange Online hosts are exempt from the question.
 
 Each step is logged with HTTP status codes identical to Outlook's protocol log (`GetLastError=0; httpStatus=401.` etc.). The request sends `X-MapiHttpCapability: 1`, so Exchange returns the **MAPI/HTTP** (`mapiHttp`) protocol block with the MailStore and AddressBook URLs, just like Outlook.
 
