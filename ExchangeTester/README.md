@@ -1,6 +1,27 @@
 # Exchange Tester
 
-A standalone Windows tool for diagnosing Exchange connectivity — no Outlook, no installation required. It opens on a **start screen** that asks what does not work and offers four tools:
+A standalone Windows tool for diagnosing Exchange connectivity — no Outlook, no installation required.
+
+---
+
+## Getting started
+
+**Option A — `ExchangeTester.exe`** from the [release](https://github.com/azitc-ac/exchange-tools/releases): double-click it.
+
+**Option B — Double-click launcher:**
+```
+ExchangeTester.bat
+```
+
+**Option C — PowerShell directly:**
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ExchangeTester.ps1
+```
+
+The **E-Mail Address** field is pre-filled with the logged-in user's UPN where it can be detected. **On-Prem Mailbox** stays
+empty, because an admin account often has no on-premises mailbox; the hint next to it names your domain.
+
+The tool opens on a **start screen** that asks what does not work and offers four tools:
 
 1. **Outlook cannot find Exchange** (E-Mail AutoConfiguration) — replicates Outlook's "Test E-Mail AutoConfiguration" (Ctrl + right-click the Outlook tray icon), plus a per-endpoint connectivity tester.
 2. **Mailbox migration to or from Exchange Online fails** (Hybrid Deployment, MRS proxy) — a step-by-step diagnostic of the on-premises mailbox-migration endpoint used by hybrid mailbox moves.
@@ -8,6 +29,37 @@ A standalone Windows tool for diagnosing Exchange connectivity — no Outlook, n
 4. **Not sure? Check all endpoints** (Hybrid Connectivity) — a broad reachability sweep of on-prem + Exchange Online coexistence endpoints (AutoDiscover, OAuth, Free/Busy, vdir health).
 
 Closing any tool returns to the start screen; closing the start screen exits.
+
+---
+
+## What it changes
+
+Read-only for Exchange and your mailboxes: the tests only send requests and read the answers. It writes in these cases only:
+
+| When | What |
+|---|---|
+| **Register App** (under Advanced) | Creates the app registration "Exchange Tester" with service principal and tenant-wide consent in your Entra tenant, and saves its Client ID in `ExchangeTester.config` next to the tool. The tool does not remove it again |
+| **Save CSV…**, **Save XML As…** | The file you choose |
+| **Copy** and double-clicks | The clipboard |
+
+Sign-in data goes to the servers under test, the token only to Exchange Online, see
+[Where the token goes](#where-the-token-goes). With **Verify from Exchange Online** the on-prem migration credentials also
+go to Exchange Online.
+
+---
+
+## Result
+
+Each tool shows its results in the window, with a verdict per step or endpoint and a log to read or copy:
+
+| Tool | What you get |
+|---|---|
+| E-Mail AutoConfiguration | The AutoDiscover settings, the log and the XML answer; **Additional Tests** gives a verdict per URL, also as CSV |
+| Hybrid Deployment | OK / WARN / FAIL / INFO per step and an overall verdict in the title |
+| Free/Busy | One verdict per direction; the log names what to check next |
+| Hybrid Connectivity | A verdict per endpoint, also as CSV |
+
+Nothing is saved unless you save or copy it.
 
 ---
 
@@ -21,23 +73,6 @@ Closing any tool returns to the start screen; closing the start screen exits.
 | DNS SRV lookup | Windows 8.1+ (`Resolve-DnsName`) |
 
 No installation, no admin rights needed for basic AutoDiscover tests.
-
----
-
-## Usage
-
-**Option A — Double-click launcher:**
-```
-ExchangeTester.bat
-```
-
-**Option B — PowerShell directly:**
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File ExchangeTester.ps1
-```
-
-The **E-Mail Address** field is pre-filled with the logged-in user's UPN where it can be detected. **On-Prem Mailbox** stays
-empty, because an admin account often has no on-premises mailbox; the hint next to it names your domain.
 
 ---
 
@@ -311,6 +346,7 @@ Results use the same reachability verdict, colouring and CSV export as Additiona
 ## Files
 
 ```
+ExchangeTester.exe      — The tool as one file (only in the release)
 ExchangeTester.bat      — Double-click launcher
 ExchangeTester.ps1      — Main script (PowerShell 5.1, WinForms)
 ExchangeTester.config   — Saved Client ID (created by Register App)
