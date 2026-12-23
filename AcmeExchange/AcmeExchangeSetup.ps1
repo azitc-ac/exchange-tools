@@ -425,8 +425,11 @@ function Get-WindowHeight([int]$Needed, [int]$Available) { [math]::Max(420, [mat
 
 # The width leaves room for the scroll bar, so no horizontal one appears next to it.
 $bar = [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth
-$form.ClientSize = New-Object System.Drawing.Size(($FormW + $bar), ($menu.Height + $bodyH + $logPanel.Height))
-$fullHeight = $form.Height
+# Windows caps the window at the screen height, so the full height is calculated, not read back.
+$frame = $form.Height - $form.ClientSize.Height
+$needed = $menu.Height + $bodyH + $logPanel.Height
+$form.ClientSize = New-Object System.Drawing.Size(($FormW + $bar), $needed)
+$fullHeight = $needed + $frame
 $form.MinimumSize = New-Object System.Drawing.Size($form.Width, 420)
 $form.MaximumSize = New-Object System.Drawing.Size($form.Width, $fullHeight)
 $form.Height = Get-WindowHeight $fullHeight ([System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Height)
