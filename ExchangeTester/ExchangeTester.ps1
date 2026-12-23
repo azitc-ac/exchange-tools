@@ -568,6 +568,28 @@ function Get-AutodiscoverUrls {
     return ,$results
 }
 
+# The only hosts that may receive the Exchange Online access token. The token opens the
+# whole mailbox, so it never goes to a host named by an AutoDiscover answer, a redirect
+# or an authentication challenge unless that host is listed here.
+function Test-ExoTokenUrl {
+    param([string]$Url)
+    $u = $null
+    if (-not [Uri]::TryCreate($Url, [UriKind]::Absolute, [ref]$u)) { return $false }
+    $u.Scheme -eq 'https' -and $u.Port -eq 443 -and
+        $u.Host -in 'outlook.office365.com', 'outlook.office.com', 'autodiscover-s.outlook.com'
+}
+
+# Runspace for the background tests. A new runspace does not know the functions of this
+# script, so the ones the tests share are handed over here.
+function New-TestRunspace {
+    $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+    foreach ($n in $script:SharedFunctions) {
+        $iss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry($n, (Get-Item "function:$n").Definition)))
+    }
+    [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace($iss)
+}
+$script:SharedFunctions = @('Test-ExoTokenUrl')
+
 function Show-EndpointTestDialog {
     param($Title, $Entries, $AuthHeader, $UseWinAuth, $NetCred, $IgnoreCert, $Owner, $CsvName = 'endpoint-tests.csv')
 
@@ -701,7 +723,7 @@ function Show-EndpointTestDialog {
     })
 
     # Background runspace: probe each URL with the selected auth method
-    $uRs = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
+    $uRs = New-TestRunspace
     $uRs.ApartmentState = [System.Threading.ApartmentState]::STA
     $uRs.ThreadOptions  = [System.Management.Automation.Runspaces.PSThreadOptions]::UseNewThread
     $uRs.Open()
@@ -727,9 +749,10 @@ function Show-EndpointTestDialog {
             $idx    = $entry.Index
             $status = 0
             $info   = ''
+            $sendToken = $authHeader -and (Test-ExoTokenUrl $url)
             try {
                 $req = [System.Net.HttpWebRequest]::Create($url)
-                if ($ignoreCert) { $req.ServerCertificateValidationCallback = $acceptAnyCert }
+                if ($ignoreCert -and -not $sendToken) { $req.ServerCertificateValidationCallback = $acceptAnyCert }
                 $req.Method            = "GET"
                 $req.AllowAutoRedirect = $false
                 $req.Timeout           = 10000
@@ -740,7 +763,7 @@ function Show-EndpointTestDialog {
                 # routes the request into the MAPI handler, which expects a POST.
                 $req.UserAgent         = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
                 $req.Accept            = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-                if ($authHeader) {
+                if ($sendToken) {
                     $req.Headers["Authorization"] = $authHeader
                 } elseif ($useWinAuth) {
                     $req.UseDefaultCredentials = $true
@@ -771,6 +794,9 @@ function Show-EndpointTestDialog {
             } catch {
                 $status = -1
                 $info   = $_.Exception.Message
+            }
+            if ($authHeader -and -not $sendToken) {
+                $info = ("Probed without sign-in: the token is for Exchange Online only. $info").Trim()
             }
             $uSync.Queue.Enqueue(@{ Index = $idx; Status = $status; Info = $info })
             $uSync.Tested++
@@ -932,9 +958,13 @@ $script:TestScript = {
     # Pass $authHeader to override credentials with an explicit Authorization value (e.g. Bearer token)
     $doPost = {
         param([string]$url, [string]$authHeader = '')
+        if ($authHeader -ne '' -and -not (Test-ExoTokenUrl $url)) {
+            return @{ Code = -1; Body = $null; Location = $null; WwwAuth = $null
+                      Error = 'The Exchange Online token is not sent to this host.' }
+        }
         try {
             $req = [System.Net.HttpWebRequest]::Create($url)
-            if ($ignoreCert) { $req.ServerCertificateValidationCallback = $acceptAnyCert }
+            if ($ignoreCert -and $authHeader -eq '') { $req.ServerCertificateValidationCallback = $acceptAnyCert }
             $req.Method            = "POST"
             $req.ContentType       = "text/xml; charset=utf-8"
             $req.ContentLength     = $bodyBytes.Length
@@ -1059,7 +1089,7 @@ $script:TestScript = {
             } else {
                 'https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize'
             }
-            if ($wwwAuthHeader -match 'authorization_uri\s*=\s*"([^"]+)"') {
+            if ($wwwAuthHeader -match 'authorization_uri\s*=\s*"(https://login\.microsoftonline\.com/[^"]+)"') {
                 $authUri = $Matches[1] -replace '/oauth2(?:/v2\.0)?/authorize.*', '/oauth2/v2.0/authorize'
             }
             $deviceCodeUrl = $authUri -replace '/authorize', '/devicecode'
@@ -1465,9 +1495,8 @@ $script:TestScript = {
                 & $logLine "  WWW-Authenticate: (not present)"
             }
             $hasBearerChallenge = $res.WwwAuth -and $res.WwwAuth -match 'Bearer'
-            $isO365Endpoint     = $url -match 'outlook\.office365\.com'
-            if ($tryModernAuth -and ($hasBearerChallenge -or $isO365Endpoint)) {
-                if ($isO365Endpoint -and -not $hasBearerChallenge) {
+            if ($tryModernAuth -and (Test-ExoTokenUrl $url)) {
+                if (-not $hasBearerChallenge) {
                     & $logLine "  O365 endpoint detected — attempting Modern Auth proactively (Bearer not advertised)."
                 }
                 & $logLine "Modern Auth: initiating OAuth2 Authorization Code Flow…"
@@ -1483,6 +1512,8 @@ $script:TestScript = {
                     & $logLine "AutoDiscover via $url failed after Modern Auth (httpStatus=$($res2.Code))."
                     return $null
                 }
+            } elseif ($tryModernAuth -and $hasBearerChallenge) {
+                & $logLine "  Bearer offered, but this is not an Exchange Online host: the Exchange Online token is not sent there."
             } elseif ($tryModernAuth) {
                 & $logLine "  No Bearer challenge — HMA/OAuth2 not offered by this endpoint."
             }
@@ -2196,7 +2227,7 @@ $btnTest.Add_Click({
     $script:CurrentSync = $sync
 
     # Create a dedicated runspace so PS script blocks work without issues
-    $rs = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
+    $rs = New-TestRunspace
     $rs.ApartmentState = [System.Threading.ApartmentState]::STA
     $rs.ThreadOptions  = [System.Management.Automation.Runspaces.PSThreadOptions]::UseNewThread
     $rs.Open()
@@ -3378,6 +3409,7 @@ $script:HybridTestScript = {
                 try {
                     $rq = [System.Net.HttpWebRequest]::Create("https://outlook.office365.com/adminapi/beta/$tid/InvokeCommand")
                     $rq.Method        = "POST"
+                    $rq.AllowAutoRedirect = $false
                     $rq.ContentType   = "application/json"
                     $rq.Accept        = "application/json"
                     $rq.ContentLength = $pb.Length
@@ -3536,7 +3568,7 @@ $hybBtnTest.Add_Click({
     })
     $script:HybSync = $sync
 
-    $rs = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
+    $rs = New-TestRunspace
     $rs.ApartmentState = [System.Threading.ApartmentState]::STA
     $rs.ThreadOptions  = [System.Management.Automation.Runspaces.PSThreadOptions]::UseNewThread
     $rs.Open()
@@ -3927,6 +3959,10 @@ function New-FreeBusySoap {
 # or 'bearer' (OAuth). Returns @{Http; ResponseCode; ViewType; Message; Fault; Raw}.
 function Invoke-FreeBusyProbe {
     param([string]$EwsUrl, [string]$Target, [string]$Mode, [string]$User, [string]$Pass, [string]$Token, [bool]$IgnoreCert)
+    if ($Mode -eq 'bearer') {
+        if (-not (Test-ExoTokenUrl $EwsUrl)) { throw "The Exchange Online token is not sent to $EwsUrl." }
+        $IgnoreCert = $false
+    }
     $soap = New-FreeBusySoap -Target $Target
     $wh = $null
     Add-FbLog "POST $EwsUrl" 'step'

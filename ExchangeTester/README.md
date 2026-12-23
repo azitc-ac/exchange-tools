@@ -71,6 +71,14 @@ Pick the top-level mode, then a sub-option:
 
 The tenant ID is detected automatically from the e-mail domain. Device Code Flow resolves a concrete tenant (or `/organizations`) and requests the `EWS.AccessAsUser.All` scope, avoiding the `AADSTS50059` "no tenant" error.
 
+### Where the token goes
+
+The Modern Auth token is issued for Exchange Online and opens the whole mailbox. The tool sends it only
+to `outlook.office365.com`, `outlook.office.com` and `autodiscover-s.outlook.com`, over HTTPS with a
+validated certificate, even if **Ignore certificate errors** is checked. Every other host is probed without
+sign-in, also when it asks for a Bearer token or is named in the AutoDiscover response. On-premises
+servers with Hybrid Modern Authentication therefore answer 401 here; use **Windows Integrated Auth** for them.
+
 ### Registering your own app (Auth Code Flow)
 
 The **Register App** button (shown when "Own Exchange Tester app" is selected) does everything via Microsoft Graph:
@@ -96,6 +104,7 @@ After a successful run, **Additional Tests** probes every endpoint in the respon
 | Unreachable | connection failed |
 
 - **Follows the selected auth mode** (Modern Auth Bearer token, reused for ~55 min; or Windows / explicit credentials).
+  The token is only sent to Exchange Online, see [Where the token goes](#where-the-token-goes).
 - Every protocol section is shown (EXCH, EXPR, EXHTTP, mapiHttp, WEB).
 - **MAPI/HTTP** URLs are probed at their base path with a browser-like request so `/mapi/emsmdb` and `/mapi/nspi` return their friendly "Connectivity Endpoint" page instead of 500.
 - **Healthcheck basis test** — `/<vdir>/healthcheck.htm` for the standard vdirs (`autodiscover`, `ews`, `oab`, `owa`, `ecp`, `mapi`, `rpc`, `Microsoft-Server-ActiveSync`) plus any vdir seen in the response.
