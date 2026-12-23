@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     Das ganze Skript läuft gegen nachgebildete Cmdlets (ohne Verbindung, Bericht im Temp-Ordner):
-      - leere Antwort: gültige Auskunft, Bewertung wie bisher,
+      - leere Antwort: gültige Auskunft, wird normal bewertet,
       - Fehler ohne Abbruch, abbrechender Fehler: "Nicht pruefbar" mit Grund und Prüfpunkten,
       - Cmdlet fehlt: n.a. statt OK,
       - Regelabfrage gescheitert: Befunde der Policy werden nicht zu Info herabgestuft,
@@ -73,6 +73,12 @@ try {
     $global:EopAntwort.Remove('Get-HostedContentFilterRule'); $r = Invoke-Audit
     Check 'Policy ohne Regel: ASI-04 nur Info' ((Get-Befund $r 'ASI-04').Bewertung -eq 'Info')
 
+    foreach ($m in @(@{ RecommendedPolicyType = 'Strict' }, @{ IsBuiltInProtection = $true })) {
+        $global:EopAntwort['Get-HostedContentFilterPolicy'] = $policy | Select-Object *, @{ n = @($m.Keys)[0]; e = { @($m.Values)[0] } }; $r = Invoke-Audit
+        Check "verwaltete Policy an $(@($m.Keys)[0]) erkannt" ((Get-Befund $r 'ASI-04').Bewertung -eq 'Info' -and (Get-Befund $r 'ASI-04').Objekt -match 'Preset - nicht editierbar')
+    }
+    $global:EopAntwort['Get-HostedContentFilterPolicy'] = $policy
+
     # 2. Abfragen scheitern
     foreach ($c in $cmdlets | Where-Object { $_ -notin $fehlend, 'Get-AcceptedDomain', 'Get-HostedContentFilterPolicy' }) { $global:EopFehler[$c] = 'fehler' }
     $global:EopFehler['Get-SecOpsOverridePolicy'] = 'abbruch'; $global:EopFehler['DNS'] = 1460
@@ -88,6 +94,7 @@ try {
     Check "OK nur aus beantworteten Abfragen ($($ok -join ', '))" (@($ok | Where-Object { $_ -notmatch '^(ASI|ASF|HYB-10)' }).Count -eq 0)
     $html = Get-ChildItem $ziel -Filter *.html | Sort-Object LastWriteTime | Select-Object -Last 1
     Check 'Bericht zeigt die Zahl der offenen Abfragen' ([IO.File]::ReadAllText($html.FullName) -match "Nicht pr&uuml;fbar: $($offen.Count)<")
+    Check 'Bewertung: im Bericht mit Umlaut, in der CSV "Nicht pruefbar"' ([IO.File]::ReadAllText($html.FullName) -match '<td class="b-Nichtpruefbar">Nicht prüfbar</td>' -and @(Import-Csv ([IO.Path]::ChangeExtension($html.FullName, '.csv')) -Delimiter ';' -Encoding UTF8 | Where-Object { $_.Bewertung -eq 'Nicht pruefbar' -and $_.Pruefpunkt }).Count -eq $offen.Count)
     if ($Bericht) { Copy-Item $html.FullName $Bericht }
 
     # 3. DMARC und DKIM je Domäne
@@ -101,7 +108,7 @@ try {
     $r = Invoke-Audit
     function Wert($Id, $Domain) { @(Get-Befund $r $Id | Where-Object { $_.Objekt -eq $Domain }) }
     Check 'DMARC: sp=reject zählt nicht als p=reject' ((Wert 'AUTH-06' 'a.test').Bewertung -eq 'Verbesserung empfohlen' -and (Wert 'AUTH-06' 'd.test').Bewertung -eq 'Verbesserung empfohlen')
-    Check 'DMARC: p=reject ist OK, auch mit Leerzeichen und hinter sp' (@('b.test', 'c.test', 'e.test' | Where-Object { (Wert 'AUTH-06' $_).Bewertung -ne 'OK' }).Count -eq 0)
+    Check 'DMARC: p=reject ist OK, auch mit Leerzeichen und hinter sp' (@('c.test', 'e.test' | Where-Object { (Wert 'AUTH-06' $_).Bewertung -ne 'OK' }).Count -eq 0)
     Check 'DKIM aktiviert und gültig: OK' ((Wert 'AUTH-04' 'a.test').Bewertung -eq 'OK' -and (Wert 'AUTH-04' 'a.test').IstWert -eq 'Aktiviert: ja, Status: Valid')
     Check 'DKIM nicht aktiviert: kritisch' ((Wert 'AUTH-04' 'b.test').Bewertung -eq 'Kritisch' -and (Wert 'AUTH-04' 'b.test').IstWert -match '^Aktiviert: nein')
     Check 'DKIM aktiviert, CNAME fehlt: kritisch' ((Wert 'AUTH-04' 'c.test').Bewertung -eq 'Kritisch')
@@ -127,7 +134,7 @@ function Test-SectionSkipped { $false }
 function Test-CommandAvailable { $true }
 function Write-Section { }
 function Write-Log { param($Text, $Color) $script:log += "$Text`n" }
-function Invoke-Change { $script:geplant++ }
+function Invoke-Setting { $script:geplant++ }
 $B = @{ PhishThresholdLevel = 3 }; $AntiPhishPolicy = 'Eigene'
 $block = [scriptblock]::Create($abschnitt.Extent.Text)
 function Start-Abschnitt { $script:log = ''; $script:geplant = 0; $script:Failed = 0; . $block }

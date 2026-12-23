@@ -61,7 +61,7 @@ $script:lief = $false
 Check 'Vorschau führt nichts aus' ((Invoke-Probe { $script:lief = $true } $false) -eq '0/0' -and -not $script:lief)
 
 # QUA-03: der echte Aktionsblock, ohne vorhandene globale Policy
-$aufruf = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.CommandAst] -and $a.GetCommandName() -eq 'Invoke-Change' -and $a.Extent.Text -match "-Id 'QUA-03'" }, $true)
+$aufruf = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.CommandAst] -and $a.GetCommandName() -eq 'Invoke-Setting' -and $a.Extent.Text -match "-Id 'QUA-03'" }, $true)
 $aktion = $aufruf.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.ScriptBlockExpressionAst] } | Select-Object -Last 1
 $text = $aktion.Extent.Text
 function Get-QuarantinePolicy { param($QuarantinePolicyType) $script:policies }

@@ -7,6 +7,7 @@
       - Leere Trefferlisten, die das gute Ergebnis sind (ASO-08, ADV-03), stehen als OK im Bericht.
       - Der Name ist HTML-kodiert, ohne Angabe steht dort die Organisation.
       - Ist der Zielordner gesperrt, bricht das Audit vor der ersten Abfrage ab.
+      - Texte von Audit und Hardening stehen mit echten Umlauten da.
       - Objekte gibt es nur mit -PassThru; ohne Parameter fragt das Skript, ohne Bediener nie.
 
 .PARAMETER Skript
@@ -46,7 +47,18 @@ $ist = @(Get-Tabelle '$script:ManualChecks' | Sort-Object)
 $diff = @(Compare-Object $soll $ist | ForEach-Object { "$($_.InputObject) $($_.SideIndicator)" })
 Check "Handliste deckt genau die Punkte ohne Befund ($($ist.Count) von $($alle.Count); Abweichung: $($diff -join ', '))" ($alle.Count -eq 120 -and $soll.Count -gt 0 -and -not $diff.Count)
 
-# 2. Läufe gegen Attrappen
+# 2. Umschriften in Zeichenketten, Kommentaren und Hilfe. Ausgenommen: Adressen, der CSV-Wert "Nicht pruefbar"
+#    samt CSS-Klasse und Wörter, in denen ae/oe/ue kein Umlaut ist.
+$kein = 'https?://[^\s''"<>)]+|[\w.-]+@[\w.-]+|Nicht ?pruefbar|-noe\b|Vertrauenswürdig\w*|\w*([Vv]alue|[Tt]rue|[Cc]ontinue|[Ff]requen|[Qq]uell|[Mm]anuell|[Ss]teuer|[Aa]ktuelle|\b[Nn]eue|\b[Tt]euer|\b[Dd]auer|\b[Zz]uerst|abbauen|doesn)\w*'
+$umschrift = '\w*([aou]e|[AOU]e)\w*|\b(ausschliess|einschliess|Massnahm|heiss|ausser|aussen|regelm[aä]ssig|standardm[aä]ssig)\w*'
+foreach ($datei in $Skript, (Join-Path (Split-Path $hier -Parent) 'Invoke-EopHardening.ps1')) {
+    $token = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile($datei, [ref]$token, [ref]$null)
+    $funde = @($token | Where-Object { $_.Kind -match 'String|Comment' } | ForEach-Object { [regex]::Matches(($_.Text -creplace $kein, ''), $umschrift) } | ForEach-Object { $_.Value } | Sort-Object -Unique)
+    Check "echte Umlaute in $(Split-Path $datei -Leaf) (Umschriften: $($funde -join ', '))" ($token.Count -gt 1000 -and -not $funde.Count)
+}
+
+# 3. Läufe gegen Attrappen
 $ordner = Join-Path ([IO.Path]::GetTempPath()) ('eop-bericht-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory $ordner
 $global:EopAbfragen = 0; $global:EopFragen = 0; $global:EopGeoeffnet = ''
@@ -55,7 +67,9 @@ $cmdlets = @($baum.FindAll({ param($a) $a -is [System.Management.Automation.Lang
     $_.FindAll({ param($x) $x -is [System.Management.Automation.Language.CommandAst] -and $x.GetCommandName() -like 'Get-*' }, $true) | ForEach-Object { $_.GetCommandName() }
 } | Where-Object { $_ -ne 'Get-SafeProperty' } | Sort-Object -Unique)
 foreach ($c in $cmdlets) { Set-Item "function:global:$c" ([scriptblock]::Create("`$global:EopAbfragen++")) }
-function global:Get-ConnectionInformation { [pscustomobject]@{ Organization = 'contoso.onmicrosoft.com'; UserPrincipalName = 'admin@contoso.com'; State = 'Connected'; TokenStatus = 'Active'; IsEopSession = $false } }
+$global:EopOrg = 'contoso.onmicrosoft.com'; $global:EopConfig = $null
+function global:Get-OrganizationConfig { [CmdletBinding()] param() if (-not $global:EopConfig) { throw 'keine Rechte' }; [pscustomobject]$global:EopConfig }
+function global:Get-ConnectionInformation { [pscustomobject]@{ Organization = $global:EopOrg; UserPrincipalName = 'admin@contoso.com'; State = 'Connected'; TokenStatus = 'Active'; IsEopSession = $false } }
 function global:Read-Host { param($Prompt) $global:EopFragen++; if ($global:EopFragen -gt 20) { throw 'zu viele Fragen' }; if ($global:EopAntworten.Count) { $global:EopAntworten.Dequeue() } else { '' } }
 function global:Invoke-Item { param($LiteralPath) $global:EopGeoeffnet = $LiteralPath }
 function New-Kopie([bool]$Bediener) {
@@ -95,6 +109,15 @@ try {
     Check 'ohne Name: Organisation der Verbindung' ((Get-Html $z2).Contains('Kunde: <b>contoso.onmicrosoft.com</b>'))
     Start-Lauf $ohne
     Check 'ohne Parameter und ohne Bediener: läuft ohne Frage' ($global:EopFragen -eq 0 -and -not $script:fehler)
+
+    # Anmeldung im Browser: Die Verbindung nennt keine Organisation.
+    $global:EopOrg = ''; $global:EopConfig = @{ Name = 'fabrikam.onmicrosoft.com' }; $z4 = Join-Path $ordner 'd'
+    Start-Lauf $ohne @{ OutputFolder = $z4 }
+    Check 'Verbindung ohne Organisation: Name aus Get-OrganizationConfig' ((Get-Html $z4).Contains('Kunde: <b>fabrikam.onmicrosoft.com</b>') -and $script:konsole -match 'Organisation  : fabrikam\.onmicrosoft\.com')
+    $global:EopConfig = $null; $z5 = Join-Path $ordner 'e'
+    Start-Lauf $ohne @{ OutputFolder = $z5 }
+    Check 'Get-OrganizationConfig nicht möglich: Domäne des Kontos' ((Get-Html $z5).Contains('Kunde: <b>contoso.com</b>'))
+    $global:EopOrg = 'contoso.onmicrosoft.com'
 
     # Organisation ja, Name, erst gesperrter dann guter Ordner, JSON nein, öffnen ja
     $z3 = Join-Path $ordner "c d'e"

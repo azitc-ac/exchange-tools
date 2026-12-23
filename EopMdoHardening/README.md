@@ -1,8 +1,6 @@
 # EOP / Microsoft Defender for Office 365 — Hardening-Standard
 
-Wiederverwendbare Methodik für EOP- und MDO-Assessments: 120 Prüfpunkte mit Soll-Werten, Begründung, PowerShell-Befehl und — der Grund für diese README — **dem Fundort im Portal**.
-
-Alle Soll-Werte, Cmdlets, Parameter und Default-/Preset-Werte sind gegen die Microsoft-Learn-Referenz geprüft (Recherchestand August 2026). Nicht belegbare Aussagen sind im Guide als solche gekennzeichnet.
+Prüft die Schutzeinstellungen von Exchange Online Protection und Microsoft Defender for Office 365 gegen einen dokumentierten Sollzustand und setzt ihn auf Wunsch um. Dazu gehören 120 Prüfpunkte mit Sollwert, Begründung, PowerShell-Befehl und dem Fundort im Portal.
 
 ## Inhalt
 
@@ -15,7 +13,11 @@ Alle Soll-Werte, Cmdlets, Parameter und Default-/Preset-Werte sind gegen die Mic
 
 Checkliste, Guide und beide Skripte verwenden **dieselben IDs**. Steht im Audit-Report `ASI-04`, findet sich im Guide unter derselben Nummer die Begründung und in der Checkliste die Zeile zum Ausfüllen.
 
-## Audit beim Kunden
+Alle Soll-Werte, Cmdlets, Parameter und Default-/Preset-Werte sind gegen die Microsoft-Learn-Referenz geprüft (Recherchestand August 2026). Nicht belegbare Aussagen sind im Guide als solche gekennzeichnet.
+
+## Starten
+
+### Audit: Ist-Zustand prüfen
 
 ```powershell
 # Ohne Parameter fragt das Skript Name, Zielordner und Sicherung ab und öffnet am Ende den Bericht:
@@ -33,13 +35,7 @@ Checkliste, Guide und beide Skripte verwenden **dieselben IDs**. Steht im Audit-
 
 Ohne `-CustomerName` steht die Organisation der Verbindung im Bericht. Lässt sich in den Zielordner nicht schreiben, bricht das Audit vor der ersten Abfrage ab. Die Befunde als Objekte liefert `-PassThru`.
 
-Rollen: **Global Reader** plus **Security Reader** genügen fürs Audit, für die Umsetzung braucht es **Security Administrator** und **Exchange Administrator**.
-
-Voraussetzungen: Windows PowerShell 5.1 (unterstützt) oder PowerShell 7, Modul `ExchangeOnlineManagement` ab 3.6.0 (fehlt es oder ist es zu alt, installieren die Skripte es für den angemeldeten Benutzer), TLS 1.2, .NET Framework 4.7.2+. Beide Skripte sind UTF-8 **mit BOM** gespeichert und PS-5.1-kompatibel.
-
-Blockt Windows die Datei als „aus dem Internet": `Unblock-File .\Invoke-EopAudit.ps1`.
-
-## Hardening umsetzen
+### Hardening: Vorschau, dann umsetzen
 
 ```powershell
 # Fragt Profil und Policies ab, zeigt die Vorschau und am Ende den fertigen Aufruf zum Umsetzen:
@@ -49,7 +45,89 @@ Blockt Windows die Datei als „aus dem Internet": `Unblock-File .\Invoke-EopAud
 .\Invoke-EopHardening.ps1 -Execute -SafeLinksPolicy 'Safe Links Standard'
 ```
 
-Aus der Abfrage heraus wird nie etwas geändert. Mit `-Execute` nennt die Rückfrage Organisation, Konto und Profil, die Vorgabe ist Nein. Ohne Verbindung und ohne Bediener (geplante Aufgabe, `-NonInteractive`) bricht `-Execute` ab, ohne etwas zu ändern. Eine Rückgängig-Funktion gibt es nicht: vorher das Audit mit `-ExportJson` laufen lassen. Die geplanten Änderungen als Objekte liefert `-PassThru`.
+Blockt Windows die Datei als „aus dem Internet": `Unblock-File .\Invoke-EopAudit.ps1`.
+
+## Was sich ändert
+
+| Aufruf | Ändert im Tenant |
+|---|---|
+| `Invoke-EopAudit.ps1` | **nichts**, das Skript liest nur |
+| `Invoke-EopHardening.ps1` | **nichts**, es zeigt die Vorschau |
+| `Invoke-EopHardening.ps1 -Execute` | nach deiner Bestätigung die Einstellungen aus der Vorschau |
+
+Betroffen sind mit `-Execute` die Richtlinien für Anti-Spam (ein- und ausgehend), Anti-Phishing und Anti-Malware, Safe Links und Safe Attachments (auch für SharePoint, OneDrive und Teams), der Schutz von Prioritätskonten, die globale Quarantänerichtlinie, die automatische Weiterleitung nach extern, die Kennzeichnung externer Absender und der Teams-Schutz. Abschnitte lassen sich mit `-SkipSections` auslassen.
+
+Auf dem Rechner entstehen Berichte, Protokoll und Sicherung (siehe Ergebnis). Fehlt das Modul `ExchangeOnlineManagement` oder ist es zu alt, wird es für den angemeldeten Benutzer installiert.
+
+### Vorschau und Sicherung
+
+Vor `-Execute` immer zuerst die Vorschau ansehen und mit dem Kunden abstimmen.
+
+Die Vorschau zeigt je Einstellung **Ist -> Soll**, und zwar nur, was sich ändert. Was schon passt, wird gezählt und bei `-Execute` auch nicht neu gesetzt.
+
+Aus der Abfrage heraus wird nie etwas geändert. Mit `-Execute` nennt die Rückfrage Organisation, Konto und Profil, die Vorgabe ist Nein. Ohne Verbindung und ohne Bediener (geplante Aufgabe, `-NonInteractive`) bricht `-Execute` ab, ohne etwas zu ändern. Die geplanten Änderungen als Objekte liefert `-PassThru`.
+
+**Sicherung.** Vor der ersten Änderung schreibt das Skript die jetzigen Werte aller Einstellungen, die der Lauf ändern kann, in `EOP-Sicherung_<Organisation>_<Datum-Uhrzeit>.json` neben das Protokoll (anderer Ordner: `-LogFile`). Eine vorhandene Datei wird nie überschrieben. Es wird **nichts** geändert, wenn
+
+- sich ein Wert nicht lesen lässt (den Abschnitt dann mit `-SkipSections` auslassen),
+- sich seit der Vorschau ein Wert geändert hat oder
+- die Datei nicht geschrieben werden kann.
+
+**Von Microsoft verwaltete Richtlinien** lassen sich nicht mit `Set-*` ändern: *Built-In Protection Policy*, *Standard* und *Strict Preset Security Policy* und die *Evaluation Policy*. Sie stehen nicht zur Auswahl; gibst du eine per Parameter an, lässt das Skript sie mit einer Meldung aus und bearbeitet den Rest. Erkannt werden sie an `IsBuiltInProtection` und `RecommendedPolicyType`, wie im Learn-Artikel *Preset security policies* beschrieben (Link bei `PRE-02`), und am Namen.
+
+### Zurück zum alten Stand
+
+Die Sicherung nennt je Schritt das Cmdlet (`Befehl`), das Objekt (`Identity`), die alten Werte (`Vorher`) und was der Lauf setzen wollte (`Nachher`). Ansehen:
+
+```powershell
+$s = Get-Content .\EOP-Sicherung_contoso.onmicrosoft.com_20270115-101500.json -Raw -Encoding UTF8 | ConvertFrom-Json
+$s.Einstellungen | Format-List ID, Befehl, Identity, Vorher, Nachher
+```
+
+Zurücksetzen heißt: denselben Befehl mit den Werten aus `Vorher` ausführen, verbunden mit der Organisation aus der Datei. Am besten nur die Einstellung zurücknehmen, die stört:
+
+```powershell
+# einzelner Wert
+Set-HostedContentFilterPolicy -Identity Default -BulkThreshold 7
+
+# Liste: nur wegnehmen, was der Lauf ergänzt hat (steht unter Nachher als Add)
+Set-AntiPhishPolicy -Identity 'Eigene Policy' -TargetedUsersToProtect @{Remove='Erika Beispiel;erika@contoso.com'}
+
+# globale Quarantänerichtlinie: Set-QuarantinePolicy bekommt das Objekt über die Pipeline
+Get-QuarantinePolicy -QuarantinePolicyType GlobalQuarantinePolicy | Set-QuarantinePolicy -EndUserSpamNotificationFrequency 1.00:00:00
+```
+
+`null` oder eine leere Liste unter `Vorher` heißt: Da stand nichts. Die Werte der alten Policy stellt das nicht wieder her, wenn sie inzwischen gelöscht wurde. Danach `Invoke-EopHardening.ps1` ohne `-Execute` starten: Die Vorschau zeigt, was jetzt eingestellt ist.
+
+Einen Befehl, der die Sicherung selbst zurückspielt, gibt es nicht.
+
+### Was die Skripte bewusst nicht anfassen
+
+Diese Punkte gehören in die manuelle Bewertung, weil automatisches Setzen den Mailfluss brechen kann:
+
+- Allow-Listen der Anti-Spam-Richtlinie (`ASI-10`) und die IP Allow List (`CF-01`)
+- Bestehende Einträge der Tenant Allow/Block List (`TABL-01` bis `TABL-06`)
+- Transportregeln mit Filter-Bypass (`ADV-03`)
+- Enhanced Filtering (`EF-01`) — die Entscheidung hängt am MX-Ziel
+- Alles im DNS: SPF, DKIM-Rotation, DMARC, MTA-STS, DANE (`AUTH-01` bis `AUTH-12`)
+- On-Premises und Firewall (`HYB-01` bis `HYB-10`)
+
+## Ergebnis
+
+Das Audit schreibt in den Zielordner (`-OutputFolder`):
+
+- **CSV** — für die Übernahme in die Checkliste, mit den Spalten `Fundort`, `PortalLink`, `LearnLink`
+- **HTML** — Befunde nach Dringlichkeit, unter jedem Befund der Klickpfad plus Direktlinks ins Portal und zu Learn. Das ist die Ansicht für die Besprechung mit dem Kunden.
+  Am Ende steht die Liste **Von Hand zu prüfen**: alle Punkte der Checkliste, zu denen das Skript keinen Befund liefert.
+- **JSON** (`-ExportJson`) — der Ist-Zustand als Rollback-Grundlage, bevor etwas geändert wird
+
+Das Hardening schreibt ein Protokoll (`EOP-Hardening_<Datum>.log`, anderer Ort mit `-LogFile`) und mit `-Execute` daneben die Sicherung. Am Ende stehen die Zahl der geplanten oder umgesetzten Änderungen, der Fehler und der ausgelassenen Richtlinien im Fenster.
+
+## Voraussetzungen
+
+Rollen: **Global Reader** plus **Security Reader** genügen fürs Audit, für die Umsetzung braucht es **Security Administrator** und **Exchange Administrator**.
+
+Windows PowerShell 5.1 (unterstützt) oder PowerShell 7, Modul `ExchangeOnlineManagement` ab 3.6.0 (fehlt es oder ist es zu alt, installieren die Skripte es für den angemeldeten Benutzer), TLS 1.2, .NET Framework 4.7.2+. Beide Skripte sind UTF-8 **mit BOM** gespeichert und PS-5.1-kompatibel.
 
 ### Verbindung
 
@@ -64,14 +142,7 @@ Beide Skripte erkennen eine bestehende Exchange-Online-Verbindung und verwenden 
 | `-ForceNewConnection` | bestehende wird getrennt, neue Anmeldung |
 | `-SkipConnect` | es wird unter keinen Umständen verbunden |
 
-Beim Start zeigen beide Skripte **Organisation, angemeldetes Konto und Tenant-ID** — die Absicherung gegen den teuersten Irrtum beim Arbeiten mit mehreren Kundentenants. Weicht das Konto von `-UserPrincipalName` ab, kommt eine Warnung; das Hardening-Skript fragt im `-Execute`-Modus zusätzlich nach. Getrennt wird nie automatisch.
-
-### Was der Report ausgibt
-
-- **CSV** — für die Übernahme in die Checkliste, mit den Spalten `Fundort`, `PortalLink`, `LearnLink`
-- **HTML** — Befunde nach Dringlichkeit, unter jedem Befund der Klickpfad plus Direktlinks ins Portal und zu Learn. Das ist die Ansicht für die Besprechung mit dem Kunden.
-  Am Ende steht die Liste **Von Hand zu prüfen**: alle Punkte der Checkliste, zu denen das Skript keinen Befund liefert.
-- **JSON** (`-ExportJson`) — der Ist-Zustand als Rollback-Grundlage, bevor etwas geändert wird
+Beim Start zeigen beide Skripte **Organisation, angemeldetes Konto und Tenant-ID** — die Absicherung gegen den teuersten Irrtum beim Arbeiten mit mehreren Kundentenants. Weicht das Konto von `-UserPrincipalName` ab, kommt eine Warnung; das Hardening-Skript fragt im `-Execute`-Modus zusätzlich nach. Getrennt wird nie automatisch. Bei der Anmeldung im Browser nennt die Verbindung die Organisation nicht; dann kommt der Name aus `Get-OrganizationConfig`, sonst aus der Domäne des Kontos, sonst steht die Tenant-ID da.
 
 ## Die Kürzel
 
@@ -316,7 +387,7 @@ Zwei Fundorte, an denen man erfahrungsgemäß vorbeiscrollt:
 
 ## Was an diesen Links unsicher ist
 
-Sämtliche Deep-Links ins Defender-Portal stammen aus der Microsoft-Dokumentation — Microsoft nennt sie in den Learn-Artikeln ausdrücklich. Alle Learn-Sprungmarken sind gegen die Quelldateien der MicrosoftDocs-Repositories geprüft, also nicht geraten. Drei Einschränkungen gehören dazu:
+Sämtliche Deep-Links ins Defender-Portal stammen aus der Microsoft-Dokumentation — Microsoft nennt sie in den Learn-Artikeln ausdrücklich. Alle Learn-Sprungmarken sind gegen die Quelldateien der MicrosoftDocs-Repositories geprüft, also nicht geraten. Zwei Einschränkungen gehören dazu:
 
 - Für das **Exchange Admin Center** dokumentiert Microsoft nur wenige Direktlinks. Nicht belegt und aus der Praxis übernommen sind die von `ASO-07`, `ASO-08`, `HYB-06`, `HYB-07`, `HYB-10`. Führt einer ins Leere, steht der Klickpfad daneben. Der belegte Einstieg ist [admin.exchange.microsoft.com](https://admin.exchange.microsoft.com); der EAC-Übersichtsartikel nennt inzwischen zusätzlich `admin.cloud.microsoft/exchange`.
 - Vier Prüfpunkte haben **keinen passgenauen Learn-Artikel**; der Link führt auf das Nächstliegende:
@@ -325,8 +396,6 @@ Sämtliche Deep-Links ins Defender-Portal stammen aus der Microsoft-Dokumentatio
     - `AUTH-12` — Für BIMI gibt es keinen EOP/MDO-Artikel. Die verlinkte Seite gehört zu Dynamics 365 und stellt fest, dass Exchange Online BIMI nicht auswertet.
     - `GOV-01` — Mitbestimmung nach BetrVG ist bei Microsoft nicht dokumentiert; verlinkt ist der DSGVO-Artikel.
     - `HYB-04` — Kein Firewall-Artikel bei Microsoft; verlinkt ist die Exchange-Portreferenz.
-
-- Die Skripte sind syntaktisch validiert, auf PS-5.1-Kompatibilität geprüft und mit Mock-Cmdlets end-to-end durchgelaufen. **Gegen einen Produktivtenant getestet wurden sie nicht** — der erste Lauf beim Kunden gehört in den Lesemodus.
 
 ## Policy-Inventar: warum manche Befunde nur „Info" sind
 
@@ -339,22 +408,24 @@ Eine Schutzrichtlinie in EOP besteht immer aus **zwei** Objekten: der *Policy* m
 | `Regel deaktiviert` | Policy sichtbar, wirkt aber auf niemanden | nein, nur Info |
 | `ohne Regel` | im Defender-Portal unsichtbar, wirkt auf niemanden | nein, nur Info |
 | `Preset - nicht editierbar` | von Microsoft verwaltet | nein, nur Info |
-| `Wirksamkeit nicht pruefbar` | die Regelabfrage lief nicht | ja, vorsorglich |
+| `Wirksamkeit nicht prüfbar` | die Regelabfrage lief nicht | ja, vorsorglich |
 
 Eine Richtlinie, die auf niemanden angewendet wird, kann keinen Mangel darstellen — ihre Werte gegen die Baseline zu prüfen erzeugt nur Rauschen. Das Audit weist solche Objekte im Abschnitt `INV-*` mit ihrem Status aus und bewertet sie als *Info*. Prüfpunkt `PRE-05` greift das auf: verwaiste und stillgelegte Policies gehören reaktiviert, gelöscht oder als bewusst stillgelegt dokumentiert.
 
 ## Wenn eine Abfrage scheitert
 
-Scheitert eine Abfrage, etwa an einer Zeitüberschreitung oder fehlenden Rechten, steht sie im Bericht als *Nicht pruefbar* mit dem Grund und den Prüfpunkten, zu denen es deshalb keine Aussage gibt. Diese Tabelle steht oben im Report. Fehlt das Cmdlet ganz, ist die Bewertung *n.a.*. Das Hardening meldet einen Lesefehler als Fehler und überspringt den Abschnitt.
+Scheitert eine Abfrage, etwa an einer Zeitüberschreitung oder fehlenden Rechten, steht sie im Bericht als *Nicht prüfbar* (in der CSV `Nicht pruefbar`) mit dem Grund und den Prüfpunkten, zu denen es deshalb keine Aussage gibt. Diese Tabelle steht oben im Report. Fehlt das Cmdlet ganz, ist die Bewertung *n.a.*. Das Hardening zeigt einen Lesefehler in der Vorschau an und ändert dann mit `-Execute` nichts.
 
-## Was die Skripte bewusst nicht anfassen
+## Wie SPF und DMARC bewertet werden
 
-Diese Punkte gehören in die manuelle Bewertung, weil automatisches Setzen den Mailfluss brechen kann:
+| Eintrag | Bewertung |
+|---|---|
+| SPF endet auf `-all` | OK |
+| SPF endet auf `~all` oder `?all`, oder das Ende fehlt (wirkt wie `?all`) | Verbesserung empfohlen |
+| SPF mit `+all` oder `all`, mehrere SPF-Einträge, kein Eintrag | Kritisch |
+| SPF mit `redirect=` | wie der Eintrag am Ziel |
+| DMARC `p=reject`, `sp` fehlt oder ist `reject` | OK |
+| DMARC `p=reject` mit `sp=none` oder `sp=quarantine` | Verbesserung empfohlen, mit Hinweis auf die Lücke bei Subdomänen |
+| mehrere DMARC-Einträge, ungültiges `sp`, kein Eintrag | Kritisch |
 
-- Allow-Listen der Anti-Spam-Richtlinie (`ASI-10`) und die IP Allow List (`CF-01`)
-- Bestehende Einträge der Tenant Allow/Block List (`TABL-01` bis `TABL-06`)
-- Transportregeln mit Filter-Bypass (`ADV-03`)
-- Enhanced Filtering (`EF-01`) — die Entscheidung hängt am MX-Ziel
-- Alles im DNS: SPF, DKIM-Rotation, DMARC, MTA-STS, DANE (`AUTH-01` bis `AUTH-12`)
-- On-Premises und Firewall (`HYB-01` bis `HYB-10`)
-
+Fehlt `sp`, gilt `p` auch für Subdomänen ohne eigenen Eintrag (RFC 7489, Abschnitt 6.3). Bei einer Domäne unterhalb einer anderen akzeptierten Domäne bleibt `sp` außer Betracht, Empfänger lesen es nur an der Hauptdomäne.

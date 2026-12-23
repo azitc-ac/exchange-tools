@@ -1,26 +1,26 @@
 ﻿<#
 .SYNOPSIS
-    Prueft die Fundort-Links des EOP/MDO-Hardening-Standards.
+    Prüft die Fundort-Links des EOP/MDO-Hardening-Standards.
 
 .DESCRIPTION
     Zwei Stufen:
 
-    OFFLINE (immer, schnell, fuer CI geeignet)
-      1. Jede ID aus der Kuerzel-Legende der README hat genau eine Zeile in den Fundort-Tabellen,
-         und die Punktzahlen der Legende stimmen mit den Zeilen ueberein.
+    OFFLINE (immer, schnell, für CI geeignet)
+      1. Jede ID aus der Kürzel-Legende der README hat genau eine Zeile in den Fundort-Tabellen,
+         und die Punktzahlen der Legende stimmen mit den Zeilen überein.
       2. Jede Fundort-Zeile hat einen Learn-Link.
       3. Die Menge der Portal-/Learn-URLs in der README ist identisch mit der im Audit-Skript
-         (Invoke-EopAudit.ps1, $script:Links). Driftet eine Seite, schlaegt der Test fehl.
+         (Invoke-EopAudit.ps1, $script:Links). Driftet eine Seite, schlägt der Test fehl.
 
-    ONLINE (-Online, braucht Internet, nicht fuer CI)
+    ONLINE (-Online, braucht Internet, nicht für CI)
       4. Jede Learn-URL antwortet mit HTTP 200.
       5. Der Sprunganker (#...) existiert als id-Attribut in der Seite.
-      Portal-Links (security.microsoft.com usw.) verlangen eine Anmeldung und werden NICHT geprueft.
+      Portal-Links (security.microsoft.com usw.) verlangen eine Anmeldung und werden NICHT geprüft.
 
     Exitcode 0 = alles gut, 1 = mindestens ein Fehler.
 
 .PARAMETER Online
-    Zusaetzlich die Learn-Seiten und -Anker abrufen.
+    Zusätzlich die Learn-Seiten und -Anker abrufen.
 
 .PARAMETER ThrottleMs
     Pause zwischen Abrufen im Online-Modus (Standard 250 ms).
@@ -60,15 +60,15 @@ foreach ($m in [regex]::Matches($rd, '(?m)^\| `([A-Z0-9]+-\d+)` \|(.*)$')) {
     $rows[$id] = $m.Groups[2].Value
 }
 # Skriptgenerierte IDs (INV-*, TABL-FileHash ...) stehen in einer anderen Tabelle und enthalten
-# keine Ziffern am Ende bzw. haben das Praefix INV - sie fallen durch das Muster \d+ bereits raus.
+# keine Ziffern am Ende bzw. haben das Präfix INV - sie fallen durch das Muster \d+ bereits raus.
 if ($dupe) { Fail "ID mehrfach in den Fundort-Tabellen: $($dupe -join ', ')" }
-if ($legend.Count -eq 0) { Fail 'Kuerzel-Legende nicht gefunden (Format der README geaendert?)' }
+if ($legend.Count -eq 0) { Fail 'Kürzel-Legende nicht gefunden (Format der README geändert?)' }
 $sum = ($legend.Values | Measure-Object -Sum).Sum
 if ($rows.Count -eq $sum) { Ok "$($rows.Count) Fundort-Zeilen = Summe der Legende ($sum)" }
 else { Fail "Fundort-Zeilen ($($rows.Count)) <> Summe der Legende ($sum)" }
 foreach ($p in ($legend.Keys | Sort-Object)) {
     $n = @($rows.Keys | Where-Object { $_ -match "^$([regex]::Escape($p))-\d+$" }).Count
-    if ($n -ne $legend[$p]) { Fail "Praefix $p : Legende sagt $($legend[$p]), Tabellen haben $n" }
+    if ($n -ne $legend[$p]) { Fail "Präfix $p : Legende sagt $($legend[$p]), Tabellen haben $n" }
 }
 
 # --- 2. Learn-Link je Zeile ----------------------------------------------------------------------
@@ -128,7 +128,7 @@ if ($Online) {
     if ($bad -eq 0) { Ok "$($learn.Count) Learn-Links, $($pages.Count) Seiten: alle erreichbar, alle Anker vorhanden" }
 }
 else {
-    Write-Host "`n[4/5] uebersprungen (ohne -Online). Learn-Seiten und Anker wurden NICHT geprueft." -ForegroundColor Yellow
+    Write-Host "`n[4/5] übersprungen (ohne -Online). Learn-Seiten und Anker wurden NICHT geprüft." -ForegroundColor Yellow
 }
 
 Write-Host ''

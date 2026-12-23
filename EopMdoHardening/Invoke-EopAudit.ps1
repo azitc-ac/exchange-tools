@@ -6,26 +6,26 @@
     und vergleicht ihn gegen die Baseline des Hardening-Standards.
 
 .DESCRIPTION
-    Das Skript ist ausschliesslich lesend. Es fuehrt keine schreibenden Cmdlets aus und
-    veraendert nichts am Tenant.
+    Das Skript ist ausschließlich lesend. Es führt keine schreibenden Cmdlets aus und
+    verändert nichts am Tenant.
 
     Erzeugt werden:
-      - eine CSV-Datei mit einer Zeile je Pruefpunkt (ID, Ist, Soll, Bewertung)
-      - ein HTML-Report zur Uebergabe an den Kunden
-      - optional ein vollstaendiger JSON-Export aller Policy-Objekte als Rollback-Grundlage
+      - eine CSV-Datei mit einer Zeile je Prüfpunkt (ID, Ist, Soll, Bewertung)
+      - ein HTML-Report zur Übergabe an den Kunden
+      - optional ein vollständiger JSON-Export aller Policy-Objekte als Rollback-Grundlage
 
     Policy-Inventar und Wirksamkeit
-    Das Skript liest zu jeder Policy auch die zugehoerige Regel und ermittelt daraus,
-    ob die Policy ueberhaupt auf Empfaenger angewendet wird. Der Abschnitt
+    Das Skript liest zu jeder Policy auch die zugehörige Regel und ermittelt daraus,
+    ob die Policy überhaupt auf Empfänger angewendet wird. Der Abschnitt
     "Policy-Inventar" (IDs INV-*) listet je Typ alle gefundenen Policies mit
-    Regelzuordnung, Prioritaet und Empfaengerbereich auf.
+    Regelzuordnung, Priorität und Empfängerbereich auf.
 
-    Vier Zustaende werden unterschieden:
+    Vier Zustände werden unterschieden:
       aktiv - Prio n                        wird angewendet, wird bewertet
       Default-Policy                        wird angewendet, wird bewertet
-      Regel deaktiviert                     wirkt auf niemanden, wird NICHT bemaengelt
-      ohne Regel                            im Portal unsichtbar, wird NICHT bemaengelt
-      Preset - nicht editierbar             von Microsoft verwaltet, wird NICHT bemaengelt
+      Regel deaktiviert                     wirkt auf niemanden, wird NICHT bemängelt
+      ohne Regel                            im Portal unsichtbar, wird NICHT bemängelt
+      Preset - nicht editierbar             von Microsoft verwaltet, wird NICHT bemängelt
 
     Befunde zu unwirksamen Policies erscheinen als "Info" mit Statusvermerk in der
     Spalte Objekt. Eine Policy, die auf niemanden angewendet wird, kann keinen
@@ -35,19 +35,19 @@
     und dem Best Practice Guide.
 
 .PARAMETER OutputFolder
-    Zielordner fuer die Ausgabedateien. Standard: aktuelles Verzeichnis.
+    Zielordner für die Ausgabedateien. Standard: aktuelles Verzeichnis.
 
 .PARAMETER CustomerName
     Name des Kunden. Erscheint im HTML-Report und in den Dateinamen. Ohne Angabe steht
     dort die Organisation der Verbindung.
 
 .PARAMETER ExportJson
-    Exportiert zusaetzlich alle gelesenen Policy-Objekte als JSON. Dringend empfohlen
-    vor der ersten Aenderung - in EOP/MDO gibt es keine Rollback-Funktion.
+    Exportiert zusätzlich alle gelesenen Policy-Objekte als JSON. Dringend empfohlen
+    vor der ersten Änderung - in EOP/MDO gibt es keine Rollback-Funktion.
 
 .PARAMETER SkipConnect
-    Baut unter keinen Umstaenden eine Verbindung auf, auch dann nicht, wenn keine
-    besteht. Im Normalfall nicht noetig: das Skript erkennt eine bestehende Verbindung
+    Baut unter keinen Umständen eine Verbindung auf, auch dann nicht, wenn keine
+    besteht. Im Normalfall nicht nötig: das Skript erkennt eine bestehende Verbindung
     von selbst und verwendet sie weiter.
 
 .PARAMETER ForceNewConnection
@@ -55,14 +55,14 @@
     zwischen Kundentenants im selben PowerShell-Fenster.
 
 .PARAMETER IncludeProtectionAlerts
-    Prueft zusaetzlich die Alert Policies. Erfordert eine zweite Verbindung
+    Prüft zusätzlich die Alert Policies. Erfordert eine zweite Verbindung
     (Connect-IPPSSession) und damit eine weitere Anmeldung.
 
 .PARAMETER UserPrincipalName
-    UPN fuer die Anmeldung an Exchange Online.
+    UPN für die Anmeldung an Exchange Online.
 
 .PARAMETER PassThru
-    Gibt die Befunde zusaetzlich als Objekte zurueck.
+    Gibt die Befunde zusätzlich als Objekte zurück.
 
 .EXAMPLE
     .\Invoke-EopAudit.ps1
@@ -75,8 +75,8 @@
     .\Invoke-EopAudit.ps1 -CustomerName "Kunde" -OutputFolder C:\Temp -IncludeProtectionAlerts
 
 .NOTES
-    Benoetigte Rollen (nur lesend): Global Reader und Security Reader.
-    Getestet gegen Windows PowerShell 5.1 mit dem Modul ExchangeOnlineManagement (V3).
+    Benötigte Rollen (nur lesend): Global Reader und Security Reader.
+    Voraussetzung: Windows PowerShell 5.1 und das Modul ExchangeOnlineManagement ab 3.6.0.
 
     Alle verwendeten Cmdlets und Parameter sind gegen die Microsoft-Learn-Referenz
     (Stand August 2026) verifiziert.
@@ -94,7 +94,7 @@ param(
     [switch]$PassThru
 )
 
-# Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
+# Einzige Stelle für die Versionsnummer; Build und Release-Tag lesen sie hier aus.
 $script:Version = '1.0.0'
 
 # Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
@@ -245,9 +245,9 @@ $ErrorActionPreference = 'Continue'
 $script:Findings = New-Object System.Collections.ArrayList
 $script:RawData  = @{}
 
-# Wirksamkeit der gerade geprueften Policy. Steht sie auf $false, werden alle
+# Wirksamkeit der gerade geprüften Policy. Steht sie auf $false, werden alle
 # Befunde dieser Policy auf 'Info' herabgestuft - eine Policy ohne wirksame Regel
-# kann nicht maengelbehaftet sein, weil sie auf niemanden angewendet wird.
+# kann nicht mängelbehaftet sein, weil sie auf niemanden angewendet wird.
 $script:CurrentPolicyActive = $true
 $script:CurrentPolicyStatus = ''
 
@@ -281,132 +281,132 @@ function ConvertTo-DisplayValue {
 }
 
 # ===================================================================================
-#  Fundorte  (muss mit der Tabelle in der README uebereinstimmen: _source\Test-Links.ps1)
+#  Fundorte  (muss mit der Tabelle in der README übereinstimmen: _source\Test-Links.ps1)
 #
-#  Je Pruefpunkt: Klickpfad im Portal, Deep-Link und der Microsoft-Learn-Abschnitt,
+#  Je Prüfpunkt: Klickpfad im Portal, Deep-Link und der Microsoft-Learn-Abschnitt,
 #  der die Einstellung beschreibt. Alle Learn-Anker sind gegen die Quelldateien
 #  von MicrosoftDocs verifiziert.
 # ===================================================================================
 
 $script:Links = @{
-    'ADV-01' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Erweiterte Zustellung (Advanced delivery) > Reiter "SecOps-Postfach" (nur echte Postfaecher, keine Verteilergruppen)'; Portal = 'https://security.microsoft.com/advanceddelivery'; Learn = 'https://learn.microsoft.com/defender-office-365/advanced-delivery-policy-configure#use-the-microsoft-defender-portal-to-configure-secops-mailboxes-in-the-advanced-delivery-policy' }
-    'ADV-02' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Erweiterte Zustellung > Reiter "Phishingsimulation" (Domaene + Sende-IP; IPv6 nur per PowerShell)'; Portal = 'https://security.microsoft.com/advanceddelivery'; Learn = 'https://learn.microsoft.com/defender-office-365/advanced-delivery-policy-configure#use-the-microsoft-defender-portal-to-configure-non-microsoft-phishing-simulations-in-the-advanced-delivery-policy' }
-    'ADV-03' = @{ Nav = 'Exchange Admin Center > Nachrichtenfluss > Regeln: jede Regel auf "Spamfilterung umgehen" (SCL -1) pruefen. Solche Bypaesse gehoeren in die Erweiterte Zustellung oder die TABL'; Portal = 'https://admin.exchange.microsoft.com/#/transportrules'; Learn = 'https://learn.microsoft.com/defender-office-365/create-safe-sender-lists-in-office-365#use-mail-flow-rules' }
-    'AMW-01' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antischadsoftware > <Richtlinie> > "Schutzeinstellungen" > "Aktivieren Sie den allgemeinen Anlagenfilter" > "Dateitypen auswaehlen"'; Portal = 'https://security.microsoft.com/antimalwarev2'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-malware-protection-about#common-attachments-filter-in-anti-malware-policies' }
-    'AMW-02' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antischadsoftware > <Richtlinie> > "Schutzeinstellungen" > "Automatische Null-Stunden-Bereinigung fuer Schadsoftware aktivieren"'; Portal = 'https://security.microsoft.com/antimalwarev2'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-malware-protection-about#zero-hour-auto-purge-zap-in-anti-malware-policies' }
-    'AMW-03' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antischadsoftware > <Richtlinie> > "Schutzeinstellungen" > "Wenn diese Dateitypen gefunden werden" (NDR ablehnen vs. Quarantaene)'; Portal = 'https://security.microsoft.com/antimalwarev2'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-malware-protection-about#common-attachments-filter-in-anti-malware-policies' }
-    'AMW-04' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antischadsoftware > <Richtlinie> > "Schutzeinstellungen" > "Quarantaenerichtlinie" (Default AdminOnlyAccessPolicy)'; Portal = 'https://security.microsoft.com/antimalwarev2'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-malware-protection-about#quarantine-policies-in-anti-malware-policies' }
+    'ADV-01' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Erweiterte Zustellung (Advanced delivery) > Reiter "SecOps-Postfach" (nur echte Postfächer, keine Verteilergruppen)'; Portal = 'https://security.microsoft.com/advanceddelivery'; Learn = 'https://learn.microsoft.com/defender-office-365/advanced-delivery-policy-configure#use-the-microsoft-defender-portal-to-configure-secops-mailboxes-in-the-advanced-delivery-policy' }
+    'ADV-02' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Erweiterte Zustellung > Reiter "Phishingsimulation" (Domäne + Sende-IP; IPv6 nur per PowerShell)'; Portal = 'https://security.microsoft.com/advanceddelivery'; Learn = 'https://learn.microsoft.com/defender-office-365/advanced-delivery-policy-configure#use-the-microsoft-defender-portal-to-configure-non-microsoft-phishing-simulations-in-the-advanced-delivery-policy' }
+    'ADV-03' = @{ Nav = 'Exchange Admin Center > Nachrichtenfluss > Regeln: jede Regel auf "Spamfilterung umgehen" (SCL -1) prüfen. Solche Bypässe gehören in die Erweiterte Zustellung oder die TABL'; Portal = 'https://admin.exchange.microsoft.com/#/transportrules'; Learn = 'https://learn.microsoft.com/defender-office-365/create-safe-sender-lists-in-office-365#use-mail-flow-rules' }
+    'AMW-01' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antischadsoftware > <Richtlinie> > "Schutzeinstellungen" > "Aktivieren Sie den allgemeinen Anlagenfilter" > "Dateitypen auswählen"'; Portal = 'https://security.microsoft.com/antimalwarev2'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-malware-protection-about#common-attachments-filter-in-anti-malware-policies' }
+    'AMW-02' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antischadsoftware > <Richtlinie> > "Schutzeinstellungen" > "Automatische Null-Stunden-Bereinigung für Schadsoftware aktivieren"'; Portal = 'https://security.microsoft.com/antimalwarev2'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-malware-protection-about#zero-hour-auto-purge-zap-in-anti-malware-policies' }
+    'AMW-03' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antischadsoftware > <Richtlinie> > "Schutzeinstellungen" > "Wenn diese Dateitypen gefunden werden" (NDR ablehnen vs. Quarantäne)'; Portal = 'https://security.microsoft.com/antimalwarev2'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-malware-protection-about#common-attachments-filter-in-anti-malware-policies' }
+    'AMW-04' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antischadsoftware > <Richtlinie> > "Schutzeinstellungen" > "Quarantänerichtlinie" (Default AdminOnlyAccessPolicy)'; Portal = 'https://security.microsoft.com/antimalwarev2'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-malware-protection-about#quarantine-policies-in-anti-malware-policies' }
     'AMW-05' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antischadsoftware > <Richtlinie> > "Schutzeinstellungen" > Benachrichtigungen > Administratorbenachrichtigungen'; Portal = 'https://security.microsoft.com/antimalwarev2'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-malware-protection-about#admin-notifications-in-anti-malware-policies' }
     'APH-01' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Phishingschwellenwert & Schutz" > Abschnitt "Spoofing" > "Spoofintelligenz aktivieren"'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-phishing-policies-about#spoof-settings' }
     'APH-02' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Aktionen" > "Wenn die Nachricht durch Spoofintelligenz als Spoofing erkannt wird"'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/recommended-settings-for-eop-and-office365#anti-phishing-policy-settings-for-all-cloud-mailboxes' }
-    'APH-03' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Phishingschwellenwert & Schutz" > "DMARC-Eintragsrichtlinie beruecksichtigen, wenn die Nachricht als Spoofing erkannt wird"'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-phishing-policies-about#spoof-protection-and-sender-dmarc-policies' }
+    'APH-03' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Phishingschwellenwert & Schutz" > "DMARC-Eintragsrichtlinie berücksichtigen, wenn die Nachricht als Spoofing erkannt wird"'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-phishing-policies-about#spoof-protection-and-sender-dmarc-policies' }
     'APH-04' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Aktionen" > "... und die DMARC-Richtlinie p=quarantine lautet"'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-phishing-policies-about#spoof-protection-and-sender-dmarc-policies' }
     'APH-05' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Aktionen" > "... und die DMARC-Richtlinie p=reject lautet"'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-phishing-policies-about#spoof-protection-and-sender-dmarc-policies' }
-    'APH-06' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Aktionen" > Sicherheitstipps & Indikatoren > "(?) fuer nicht authentifizierte Absender anzeigen" und "Tag via anzeigen"'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-phishing-policies-about#unauthenticated-sender-indicators' }
-    'APH-07' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Aktionen" > Sicherheitstipps & Indikatoren > "Sicherheitstipp fuer ersten Kontakt anzeigen"'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-phishing-policies-about#first-contact-safety-tip' }
-    'APH-08' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Phishingschwellenwert & Schutz" > "Schwellenwert fuer Phishing-E-Mails" (1-4, nur mit Defender-Lizenz sichtbar)'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-phishing-policies-about#phishing-email-thresholds-in-anti-phishing-policies-in-microsoft-defender-for-office-365' }
-    'ASF-01' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <Richtlinie> > "Massen-E-Mail-Schwellenwert & Spameigenschaften" > Spameigenschaften > Gruppe "Erhoehen der Spambewertung"'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-spam-policies-asf-settings-about#increase-spam-score-settings' }
+    'APH-06' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Aktionen" > Sicherheitstipps & Indikatoren > "(?) für nicht authentifizierte Absender anzeigen" und "Tag via anzeigen"'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-phishing-policies-about#unauthenticated-sender-indicators' }
+    'APH-07' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Aktionen" > Sicherheitstipps & Indikatoren > "Sicherheitstipp für ersten Kontakt anzeigen"'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-phishing-policies-about#first-contact-safety-tip' }
+    'APH-08' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Phishingschwellenwert & Schutz" > "Schwellenwert für Phishing-E-Mails" (1-4, nur mit Defender-Lizenz sichtbar)'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-phishing-policies-about#phishing-email-thresholds-in-anti-phishing-policies-in-microsoft-defender-for-office-365' }
+    'ASF-01' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <Richtlinie> > "Massen-E-Mail-Schwellenwert & Spameigenschaften" > Spameigenschaften > Gruppe "Erhöhen der Spambewertung"'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-spam-policies-asf-settings-about#increase-spam-score-settings' }
     'ASF-02' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <Richtlinie> > "Massen-E-Mail-Schwellenwert & Spameigenschaften" > Spameigenschaften > Gruppe "Als Spam markieren"'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-spam-policies-asf-settings-about#mark-as-spam-settings' }
     'ASF-03' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <Richtlinie> > "Massen-E-Mail-Schwellenwert & Spameigenschaften" > Spameigenschaften > "SPF-Eintrag: Hard Fail"'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-spam-policies-asf-settings-about#mark-as-spam-settings' }
     'ASF-04' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <Richtlinie> > "Massen-E-Mail-Schwellenwert & Spameigenschaften" > Spameigenschaften > "Absender-ID-Filterung: Hard Fail" und "Backscatter"'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-spam-policies-asf-settings-about#mark-as-spam-settings' }
-    'ASF-05' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <Richtlinie> > "Massen-E-Mail-Schwellenwert & Spameigenschaften" > Spameigenschaften > "Testmodus" (gilt global fuer alle auf Test gesetzten ASF-Optionen)'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-spam-policies-asf-settings-about#enable-disable-or-test-asf-settings' }
+    'ASF-05' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <Richtlinie> > "Massen-E-Mail-Schwellenwert & Spameigenschaften" > Spameigenschaften > "Testmodus" (gilt global für alle auf Test gesetzten ASF-Optionen)'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-spam-policies-asf-settings-about#enable-disable-or-test-asf-settings' }
     'ASI-01' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <Richtlinie> > "Massen-E-Mail-Schwellenwert & Spameigenschaften" > Schieberegler "Massen-E-Mail-Schwellenwert"'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-spam-protection-about#bulk-complaint-threshold-bcl-in-anti-spam-policies' }
     'ASI-02' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <Richtlinie> > "Aktionen" > Nachrichtenaktionen > Zeile "Spam"'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-spam-protection-about#actions-in-anti-spam-policies' }
     'ASI-03' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <Richtlinie> > "Aktionen" > Nachrichtenaktionen > Zeile "Spam mit hoher Sicherheit"'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-spam-protection-about#actions-in-anti-spam-policies' }
     'ASI-04' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <Richtlinie> > "Aktionen" > Nachrichtenaktionen > Zeile "Phishing"'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-spam-protection-about#actions-in-anti-spam-policies' }
     'ASI-05' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <Richtlinie> > "Aktionen" > Nachrichtenaktionen > Zeile "Phishing mit hoher Sicherheit"'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-spam-protection-about#actions-in-anti-spam-policies' }
-    'ASI-06' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <Richtlinie> > "Aktionen" > Nachrichtenaktionen > Zeile "Massenkonforme Ebene (BCL) erreicht oder ueberschritten"'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-spam-protection-about#actions-in-anti-spam-policies' }
+    'ASI-06' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <Richtlinie> > "Aktionen" > Nachrichtenaktionen > Zeile "Massenkonforme Ebene (BCL) erreicht oder überschritten"'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-spam-protection-about#actions-in-anti-spam-policies' }
     'ASI-07' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <Richtlinie> > "Aktionen" > Abschnitt "Sicherheitstipps" > Haken "Sicherheitstipps aktivieren"'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/recommended-settings-for-eop-and-office365#anti-spam-policy-settings' }
-    'ASI-08' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <Richtlinie> > "Aktionen" > "Automatische Bereinigung (ZAP) aktivieren" mit den zwei Unterhaken fuer Phishing und Spam'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/zero-hour-auto-purge#zero-hour-auto-purge-zap-for-spam' }
-    'ASI-09' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <Richtlinie> > "Aktionen" > Feld "Spamnachrichten so viele Tage lang in Quarantaene aufbewahren" (1-30, Default 15)'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/quarantine-about#quarantine-retention' }
-    'ASI-10' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <Richtlinie> > "Zulassen- und Sperrliste" > "Absender verwalten" / "Domaenen zulassen" (im Portal max. 30 Eintraege)'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-spam-protection-about#allow-and-block-lists-in-anti-spam-policies' }
-    'ASI-11' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <Richtlinie> > "Massen-E-Mail-Schwellenwert & Spameigenschaften" > Spameigenschaften > "Enthaelt bestimmte Sprachen" / "Aus diesen Laendern" (gehoert NICHT zum ASF)'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-spam-protection-about#spam-properties-in-anti-spam-policies' }
-    'ASI-12' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <Richtlinie> > "Aktionen" > "Organisationsinterne Nachrichten, fuer die Massnahmen ergriffen werden sollen"'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-spam-protection-about#actions-in-anti-spam-policies' }
-    'ASO-01' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > Liste auf "Ausgehende Antispamrichtlinie (Standard)" und eigene Richtlinien pruefen; neu ueber "+ Richtlinie erstellen > Ausgehend"'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/outbound-spam-policies-configure#use-the-microsoft-defender-portal-to-create-outbound-spam-policies' }
-    'ASO-02' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <ausgehende Richtlinie> > "Schutzeinstellungen" > Nachrichtengrenzwerte (extern / intern / taeglich)'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/outbound-spam-policies-configure#use-the-microsoft-defender-portal-to-create-outbound-spam-policies' }
-    'ASO-03' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <ausgehende Richtlinie> > "Schutzeinstellungen" > "Einschraenkung fuer Benutzer, die das Nachrichtenlimit erreichen"'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/recommended-settings-for-eop-and-office365#outbound-spam-policy-settings' }
+    'ASI-08' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <Richtlinie> > "Aktionen" > "Automatische Bereinigung (ZAP) aktivieren" mit den zwei Unterhaken für Phishing und Spam'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/zero-hour-auto-purge#zero-hour-auto-purge-zap-for-spam' }
+    'ASI-09' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <Richtlinie> > "Aktionen" > Feld "Spamnachrichten so viele Tage lang in Quarantäne aufbewahren" (1-30, Default 15)'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/quarantine-about#quarantine-retention' }
+    'ASI-10' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <Richtlinie> > "Zulassen- und Sperrliste" > "Absender verwalten" / "Domänen zulassen" (im Portal max. 30 Einträge)'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-spam-protection-about#allow-and-block-lists-in-anti-spam-policies' }
+    'ASI-11' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <Richtlinie> > "Massen-E-Mail-Schwellenwert & Spameigenschaften" > Spameigenschaften > "Enthält bestimmte Sprachen" / "Aus diesen Ländern" (gehört NICHT zum ASF)'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-spam-protection-about#spam-properties-in-anti-spam-policies' }
+    'ASI-12' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <Richtlinie> > "Aktionen" > "Organisationsinterne Nachrichten, für die Maßnahmen ergriffen werden sollen"'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-spam-protection-about#actions-in-anti-spam-policies' }
+    'ASO-01' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > Liste auf "Ausgehende Antispamrichtlinie (Standard)" und eigene Richtlinien prüfen; neu über "+ Richtlinie erstellen > Ausgehend"'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/outbound-spam-policies-configure#use-the-microsoft-defender-portal-to-create-outbound-spam-policies' }
+    'ASO-02' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <ausgehende Richtlinie> > "Schutzeinstellungen" > Nachrichtengrenzwerte (extern / intern / täglich)'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/outbound-spam-policies-configure#use-the-microsoft-defender-portal-to-create-outbound-spam-policies' }
+    'ASO-03' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <ausgehende Richtlinie> > "Schutzeinstellungen" > "Einschränkung für Benutzer, die das Nachrichtenlimit erreichen"'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/recommended-settings-for-eop-and-office365#outbound-spam-policy-settings' }
     'ASO-04' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > <ausgehende Richtlinie> > "Schutzeinstellungen" > Weiterleitungsregeln > "Automatische Weiterleitungsregeln"'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/outbound-spam-policies-external-email-forwarding' }
-    'ASO-05' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > "Ausgehende Antispamrichtlinie (Standard)" > "Schutzeinstellungen" > Benachrichtigungen (BCC-Kopie); gesperrte Absender unter Defender-Portal > Ueberpruefen > Eingeschraenkte Benutzer'; Portal = 'https://security.microsoft.com/restrictedusers'; Learn = 'https://learn.microsoft.com/defender-office-365/outbound-spam-policies-configure#use-the-microsoft-defender-portal-to-create-outbound-spam-policies' }
+    'ASO-05' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > "Ausgehende Antispamrichtlinie (Standard)" > "Schutzeinstellungen" > Benachrichtigungen (BCC-Kopie); gesperrte Absender unter Defender-Portal > Überprüfen > Eingeschränkte Benutzer'; Portal = 'https://security.microsoft.com/restrictedusers'; Learn = 'https://learn.microsoft.com/defender-office-365/outbound-spam-policies-configure#use-the-microsoft-defender-portal-to-create-outbound-spam-policies' }
     'ASO-06' = @{ Nav = 'Nicht konfigurierbar (mandantenweites Limit). Auswertung: Exchange Admin Center > Berichte > Nachrichtenfluss > "Tenant Outbound External Recipients"'; Portal = 'https://admin.exchange.microsoft.com/#/reports/mailflowreportsmain'; Learn = 'https://learn.microsoft.com/defender-office-365/outbound-spam-sending-limits-troubleshoot#tenant-external-recipient-rate-limit' }
-    'ASO-07' = @{ Nav = 'NICHT im Defender-Portal: Exchange Admin Center > Nachrichtenfluss > Remotedomaenen > "Default" > Abschnitt "Automatische Antworten" (dort sitzt die Weiterleitungsoption)'; Portal = 'https://admin.exchange.microsoft.com/#/remotedomains'; Learn = 'https://learn.microsoft.com/exchange/mail-flow-best-practices/remote-domains/remote-domains#reducing-or-increasing-information-flow-to-another-company' }
-    'ASO-08' = @{ Nav = 'Keine Einstellung, mandantenweite Drosselung. Pruefung: Exchange Admin Center > Nachrichtenfluss > Akzeptierte Domaenen sowie Absenderdomaenen in Connectors und Anwendungen'; Portal = 'https://admin.exchange.microsoft.com/#/accepteddomains'; Learn = 'https://learn.microsoft.com/office365/servicedescriptions/exchange-online-service-description/exchange-online-limits#sending-limits' }
-    'AUTH-01' = @{ Nav = 'Oeffentliches DNS beim Domain-Hoster: TXT auf <domaene> mit v=spf1 include:spf.protection.outlook.com -all, je akzeptierter Domaene genau einer'; Portal = ''; Learn = 'https://learn.microsoft.com/defender-office-365/email-authentication-spf-configure#spf-txt-records-for-custom-domains-in-microsoft-365' }
-    'AUTH-02' = @{ Nav = 'Oeffentliches DNS: TXT auf <domaene>, Endqualifier -all statt ~all'; Portal = ''; Learn = 'https://learn.microsoft.com/defender-office-365/email-authentication-spf-configure#syntax-for-spf-txt-records' }
-    'AUTH-03' = @{ Nav = 'Oeffentliches DNS: fuer geparkte Domaenen TXT v=spf1 -all auf <domaene> plus TXT v=DMARC1; p=reject; auf _dmarc.<domaene>. Gilt auch fuer die onmicrosoft.com-Domaene'; Portal = ''; Learn = 'https://learn.microsoft.com/defender-office-365/email-authentication-spf-configure#scenario-parked-domains' }
-    'AUTH-04' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > E-Mail-Authentifizierungseinstellungen > DKIM > Domaene waehlen, Umschalter aktivieren. Vorher die beiden CNAMEs selector1/2._domainkey.<domaene> ins oeffentliche DNS'; Portal = 'https://security.microsoft.com/authentication?viewid=DKIM'; Learn = 'https://learn.microsoft.com/defender-office-365/email-authentication-dkim-configure#use-the-defender-portal-to-enable-dkim-signing-of-outbound-messages-using-a-custom-domain' }
-    'AUTH-05' = @{ Nav = 'Die Bitlaenge steuert nur PowerShell: Rotate-DkimSigningConfig -KeySize 2048. Im Portal rotiert man ueber E-Mail-Authentifizierungseinstellungen > DKIM > Domaenenzeile ANKLICKEN > Flyout > "DKIM-Schluessel rotieren"'; Portal = 'https://security.microsoft.com/authentication?viewid=DKIM'; Learn = 'https://learn.microsoft.com/defender-office-365/email-authentication-dkim-configure#use-exchange-online-powershell-to-rotate-the-dkim-keys-for-a-domain-and-change-the-bit-depth' }
-    'AUTH-06' = @{ Nav = 'Oeffentliches DNS: TXT auf _dmarc.<domaene> mit v=DMARC1; p=...; rua=mailto:... Fuer die onmicrosoft.com-Domaene ueber Microsoft 365 Admin Center > Einstellungen > Domaenen'; Portal = 'https://admin.microsoft.com/Adminportal/Home#/Domains'; Learn = 'https://learn.microsoft.com/defender-office-365/email-authentication-dmarc-configure#set-up-dmarc-for-active-custom-domains-in-microsoft-365' }
-    'AUTH-07' = @{ Nav = 'Oeffentliches DNS: rua=mailto: im TXT auf _dmarc.<domaene>, Ziel ein dediziertes Shared Mailbox, kein Benutzerpostfach'; Portal = ''; Learn = 'https://learn.microsoft.com/defender-office-365/email-authentication-dmarc-configure#best-practices-for-dmarc-reports' }
+    'ASO-07' = @{ Nav = 'NICHT im Defender-Portal: Exchange Admin Center > Nachrichtenfluss > Remotedomänen > "Default" > Abschnitt "Automatische Antworten" (dort sitzt die Weiterleitungsoption)'; Portal = 'https://admin.exchange.microsoft.com/#/remotedomains'; Learn = 'https://learn.microsoft.com/exchange/mail-flow-best-practices/remote-domains/remote-domains#reducing-or-increasing-information-flow-to-another-company' }
+    'ASO-08' = @{ Nav = 'Keine Einstellung, mandantenweite Drosselung. Prüfung: Exchange Admin Center > Nachrichtenfluss > Akzeptierte Domänen sowie Absenderdomänen in Connectors und Anwendungen'; Portal = 'https://admin.exchange.microsoft.com/#/accepteddomains'; Learn = 'https://learn.microsoft.com/office365/servicedescriptions/exchange-online-service-description/exchange-online-limits#sending-limits' }
+    'AUTH-01' = @{ Nav = 'Öffentliches DNS beim Domain-Hoster: TXT auf <domäne> mit v=spf1 include:spf.protection.outlook.com -all, je akzeptierter Domäne genau einer'; Portal = ''; Learn = 'https://learn.microsoft.com/defender-office-365/email-authentication-spf-configure#spf-txt-records-for-custom-domains-in-microsoft-365' }
+    'AUTH-02' = @{ Nav = 'Öffentliches DNS: TXT auf <domäne>, Endqualifier -all statt ~all'; Portal = ''; Learn = 'https://learn.microsoft.com/defender-office-365/email-authentication-spf-configure#syntax-for-spf-txt-records' }
+    'AUTH-03' = @{ Nav = 'Öffentliches DNS: für geparkte Domänen TXT v=spf1 -all auf <domäne> plus TXT v=DMARC1; p=reject; auf _dmarc.<domäne>. Gilt auch für die onmicrosoft.com-Domäne'; Portal = ''; Learn = 'https://learn.microsoft.com/defender-office-365/email-authentication-spf-configure#scenario-parked-domains' }
+    'AUTH-04' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > E-Mail-Authentifizierungseinstellungen > DKIM > Domäne wählen, Umschalter aktivieren. Vorher die beiden CNAMEs selector1/2._domainkey.<domäne> ins öffentliche DNS'; Portal = 'https://security.microsoft.com/authentication?viewid=DKIM'; Learn = 'https://learn.microsoft.com/defender-office-365/email-authentication-dkim-configure#use-the-defender-portal-to-enable-dkim-signing-of-outbound-messages-using-a-custom-domain' }
+    'AUTH-05' = @{ Nav = 'Die Bitlänge steuert nur PowerShell: Rotate-DkimSigningConfig -KeySize 2048. Im Portal rotiert man über E-Mail-Authentifizierungseinstellungen > DKIM > Domänenzeile ANKLICKEN > Flyout > "DKIM-Schlüssel rotieren"'; Portal = 'https://security.microsoft.com/authentication?viewid=DKIM'; Learn = 'https://learn.microsoft.com/defender-office-365/email-authentication-dkim-configure#use-exchange-online-powershell-to-rotate-the-dkim-keys-for-a-domain-and-change-the-bit-depth' }
+    'AUTH-06' = @{ Nav = 'Öffentliches DNS: TXT auf _dmarc.<domäne> mit v=DMARC1; p=...; rua=mailto:... Für die onmicrosoft.com-Domäne über Microsoft 365 Admin Center > Einstellungen > Domänen'; Portal = 'https://admin.microsoft.com/Adminportal/Home#/Domains'; Learn = 'https://learn.microsoft.com/defender-office-365/email-authentication-dmarc-configure#set-up-dmarc-for-active-custom-domains-in-microsoft-365' }
+    'AUTH-07' = @{ Nav = 'Öffentliches DNS: rua=mailto: im TXT auf _dmarc.<domäne>, Ziel ein dediziertes Shared Mailbox, kein Benutzerpostfach'; Portal = ''; Learn = 'https://learn.microsoft.com/defender-office-365/email-authentication-dmarc-configure#best-practices-for-dmarc-reports' }
     'AUTH-08' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > E-Mail-Authentifizierungseinstellungen > ARC; alternativ Set-ArcConfig -ArcTrustedSealers'; Portal = 'https://security.microsoft.com/authentication'; Learn = 'https://learn.microsoft.com/defender-office-365/email-authentication-arc-configure#use-the-microsoft-defender-portal-to-add-trusted-arc-sealers' }
-    'AUTH-09' = @{ Nav = 'Oeffentliches DNS: TXT auf _mta-sts.<domaene> PLUS extern gehostete Policy-Datei unter https://mta-sts.<domaene>/.well-known/mta-sts.txt. Exchange Online hostet die Datei nicht. Ausgehend ist MTA-STS immer aktiv'; Portal = ''; Learn = 'https://learn.microsoft.com/exchange/security-and-compliance/enhance-mail-flow-using-strict-transport-security#adopt-mta-sts-for-your-domain' }
-    'AUTH-10' = @{ Nav = 'Ausgehend standardmaessig an. Eingehend per Exchange Online PowerShell: Enable-DnssecForVerifiedDomain, dann Enable-SmtpDaneInbound, danach den ausgegebenen MX-Wert beim Hoster setzen und die Delegation DNSSEC-signieren'; Portal = ''; Learn = 'https://learn.microsoft.com/exchange/security-and-compliance/how-dane-secures-email#inbound-smtp-dane-with-dnssec' }
-    'AUTH-11' = @{ Nav = 'Kein Portal: SPF, DKIM und DMARC ausgerichtet auf die 5322.From-Domaene plus auffindbarer Abmeldemechanismus. Greift ab 5.000 Nachrichten/Tag an Microsoft-Consumer-Dienste, sonst NDR 550 5.7.515'; Portal = ''; Learn = 'https://learn.microsoft.com/defender-office-365/external-senders-policies-practices-guidelines' }
-    'AUTH-12' = @{ Nav = 'Oeffentliches DNS: TXT auf default._bimi.<domaene>. Voraussetzung ist DMARC p=quarantine oder p=reject. Exchange Online wertet BIMI derzeit nicht aus'; Portal = ''; Learn = 'https://learn.microsoft.com/dynamics365/customer-insights/journeys/bimi-support' }
+    'AUTH-09' = @{ Nav = 'Öffentliches DNS: TXT auf _mta-sts.<domäne> PLUS extern gehostete Policy-Datei unter https://mta-sts.<domäne>/.well-known/mta-sts.txt. Exchange Online hostet die Datei nicht. Ausgehend ist MTA-STS immer aktiv'; Portal = ''; Learn = 'https://learn.microsoft.com/exchange/security-and-compliance/enhance-mail-flow-using-strict-transport-security#adopt-mta-sts-for-your-domain' }
+    'AUTH-10' = @{ Nav = 'Ausgehend standardmäßig an. Eingehend per Exchange Online PowerShell: Enable-DnssecForVerifiedDomain, dann Enable-SmtpDaneInbound, danach den ausgegebenen MX-Wert beim Hoster setzen und die Delegation DNSSEC-signieren'; Portal = ''; Learn = 'https://learn.microsoft.com/exchange/security-and-compliance/how-dane-secures-email#inbound-smtp-dane-with-dnssec' }
+    'AUTH-11' = @{ Nav = 'Kein Portal: SPF, DKIM und DMARC ausgerichtet auf die 5322.From-Domäne plus auffindbarer Abmeldemechanismus. Greift ab 5.000 Nachrichten/Tag an Microsoft-Consumer-Dienste, sonst NDR 550 5.7.515'; Portal = ''; Learn = 'https://learn.microsoft.com/defender-office-365/external-senders-policies-practices-guidelines' }
+    'AUTH-12' = @{ Nav = 'Öffentliches DNS: TXT auf default._bimi.<domäne>. Voraussetzung ist DMARC p=quarantine oder p=reject. Exchange Online wertet BIMI derzeit nicht aus'; Portal = ''; Learn = 'https://learn.microsoft.com/dynamics365/customer-insights/journeys/bimi-support' }
     'CF-01' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > in der Liste die Zeile "Verbindungsfilterrichtlinie (Standard)" ANKLICKEN > Flyout > "Verbindungsfilterrichtlinie bearbeiten" > "Nachrichten aus den folgenden IP-Adressen immer zulassen"'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/connection-filter-policies-configure#use-the-microsoft-defender-portal-to-modify-the-default-connection-filter-policy' }
     'CF-02' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > Zeile "Verbindungsfilterrichtlinie (Standard)" > "Verbindungsfilterrichtlinie bearbeiten" > "Nachrichten aus den folgenden IP-Adressen immer blockieren"'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/connection-filter-policies-configure#use-the-microsoft-defender-portal-to-modify-the-default-connection-filter-policy' }
     'CF-03' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam > Zeile "Verbindungsfilterrichtlinie (Standard)" > "Verbindungsfilterrichtlinie bearbeiten" > Haken "Sichere Liste aktivieren"'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/connection-filter-policies-configure#use-the-microsoft-defender-portal-to-modify-the-default-connection-filter-policy' }
-    'EF-01' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Erweiterte Filterung (Enhanced filtering) > Eintrag des Inbound-Connectors > zu ueberspringende IPs bzw. "Letzte IP ueberspringen"'; Portal = 'https://security.microsoft.com/skiplisting'; Learn = 'https://learn.microsoft.com/exchange/mail-flow-best-practices/use-connectors-to-configure-mail-flow/enhanced-filtering-for-connectors#use-the-microsoft-defender-portal-to-configure-enhanced-filtering-for-connectors-on-an-inbound-connector' }
-    'EF-02' = @{ Nav = 'Exchange Admin Center > Nachrichtenfluss > Regeln: SCL-(-1)-Regeln fuer Nachrichten ueber diesen Connector abschalten'; Portal = 'https://admin.exchange.microsoft.com/#/transportrules'; Learn = 'https://learn.microsoft.com/exchange/mail-flow-best-practices/use-connectors-to-configure-mail-flow/enhanced-filtering-for-connectors#what-do-you-need-to-know-before-you-begin' }
-    'EXT-01' = @{ Nav = 'Kein Portal, nur Exchange Online PowerShell: Set-ExternalInOutlook -Enabled $true, Ausnahmen ueber -AllowList (max. 200). Wirkung erst nach 24-48 Stunden'; Portal = ''; Learn = 'https://learn.microsoft.com/powershell/module/exchangepowershell/set-externalinoutlook' }
+    'EF-01' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Erweiterte Filterung (Enhanced filtering) > Eintrag des Inbound-Connectors > zu überspringende IPs bzw. "Letzte IP überspringen"'; Portal = 'https://security.microsoft.com/skiplisting'; Learn = 'https://learn.microsoft.com/exchange/mail-flow-best-practices/use-connectors-to-configure-mail-flow/enhanced-filtering-for-connectors#use-the-microsoft-defender-portal-to-configure-enhanced-filtering-for-connectors-on-an-inbound-connector' }
+    'EF-02' = @{ Nav = 'Exchange Admin Center > Nachrichtenfluss > Regeln: SCL-(-1)-Regeln für Nachrichten über diesen Connector abschalten'; Portal = 'https://admin.exchange.microsoft.com/#/transportrules'; Learn = 'https://learn.microsoft.com/exchange/mail-flow-best-practices/use-connectors-to-configure-mail-flow/enhanced-filtering-for-connectors#what-do-you-need-to-know-before-you-begin' }
+    'EXT-01' = @{ Nav = 'Kein Portal, nur Exchange Online PowerShell: Set-ExternalInOutlook -Enabled $true, Ausnahmen über -AllowList (max. 200). Wirkung erst nach 24-48 Stunden'; Portal = ''; Learn = 'https://learn.microsoft.com/powershell/module/exchangepowershell/set-externalinoutlook' }
     'EXT-02' = @{ Nav = 'Entscheidung zwischen nativem Tag (PowerShell), First-Contact-Tipp (Antiphishing-Richtlinie) und Banner per Transportregel. Nicht mehrere gleichzeitig'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-phishing-policies-about#first-contact-safety-tip' }
-    'EXT-03' = @{ Nav = 'Exchange Admin Center > Nachrichtenfluss > Regeln: Regel mit "Absender ausserhalb der Organisation" und Aktion "Haftungsausschluss voranstellen", Fallback-Aktion und Ausnahmen setzen'; Portal = 'https://admin.exchange.microsoft.com/#/transportrules'; Learn = 'https://learn.microsoft.com/exchange/security-and-compliance/mail-flow-rules/disclaimers-signatures-footers-or-headers#use-the-eac-to-add-a-disclaimer-or-other-email-header-or-footer' }
-    'GOV-01' = @{ Nav = 'Kein Microsoft-Portalpunkt: organisatorisch - Datenschutz-Folgenabschaetzung, Verfahrensverzeichnis und Mitbestimmung fuer Quarantaene-Einsicht und Explorer-Preview'; Portal = ''; Learn = 'https://learn.microsoft.com/compliance/regulatory/gdpr#data-protection-impact-assessment' }
+    'EXT-03' = @{ Nav = 'Exchange Admin Center > Nachrichtenfluss > Regeln: Regel mit "Absender außerhalb der Organisation" und Aktion "Haftungsausschluss voranstellen", Fallback-Aktion und Ausnahmen setzen'; Portal = 'https://admin.exchange.microsoft.com/#/transportrules'; Learn = 'https://learn.microsoft.com/exchange/security-and-compliance/mail-flow-rules/disclaimers-signatures-footers-or-headers#use-the-eac-to-add-a-disclaimer-or-other-email-header-or-footer' }
+    'GOV-01' = @{ Nav = 'Kein Microsoft-Portalpunkt: organisatorisch - Datenschutz-Folgenabschätzung, Verfahrensverzeichnis und Mitbestimmung für Quarantäne-Einsicht und Explorer-Preview'; Portal = ''; Learn = 'https://learn.microsoft.com/compliance/regulatory/gdpr#data-protection-impact-assessment' }
     'HYB-01' = @{ Nav = 'Nur On-Premises: Exchange Management Shell (Get-ExchangeServer, ExSetup /Version) gegen die Supportability-Matrix. Exchange 2016 und 2019 sind seit 14.10.2025 out of support'; Portal = ''; Learn = 'https://learn.microsoft.com/exchange/plan-and-deploy/supportability-matrix#supported-versions-and-builds' }
-    'HYB-02' = @{ Nav = 'On-Premises: Skript ConfigureExchangeHybridApplication.ps1 bzw. HCW. Kontrolle der Dienstprinzipal-Anmeldungen in Microsoft Entra ID > Ueberwachung > Anmeldeprotokolle'; Portal = 'https://entra.microsoft.com'; Learn = 'https://learn.microsoft.com/exchange/hybrid-deployment/deploy-dedicated-hybrid-app#configure-the-dedicated-exchange-hybrid-application' }
-    'HYB-03' = @{ Nav = 'Nur On-Premises: "Default Frontend <Server>" nicht fuer anonymes Relay oeffnen, stattdessen dedizierter Receive-Connector mit RemoteIpRanges'; Portal = ''; Learn = 'https://learn.microsoft.com/exchange/mail-flow/connectors/allow-anonymous-relay#step-1-create-a-dedicated-receive-connector-for-anonymous-relay' }
-    'HYB-04' = @{ Nav = 'Perimeter- und Host-Firewall: ausgehend SMTP 25/587 nur von den Transport-Servern, POP3 110/995 und IMAP4 143/993 nach aussen sperren'; Portal = ''; Learn = 'https://learn.microsoft.com/exchange/plan-and-deploy/deployment-ref/network-ports#network-ports-required-for-mail-flow' }
-    'HYB-05' = @{ Nav = 'Exchange Admin Center > Einstellungen > E-Mail-Fluss > "SMTP AUTH-Protokoll fuer Ihre Organisation deaktivieren". Ausnahmen je Postfach ueber Set-CASMailbox'; Portal = 'https://admin.exchange.microsoft.com/#/settings'; Learn = 'https://learn.microsoft.com/exchange/clients-and-mobile-in-exchange-online/authenticated-client-smtp-submission#disable-smtp-auth-in-your-organization' }
-    'HYB-06' = @{ Nav = 'Exchange Admin Center > Empfaenger > Postfaecher > <Postfach> > "E-Mail-App-Einstellungen verwalten"; organisationsweit ueber Set-CASMailbox bzw. Set-CASMailboxPlan fuer neue Postfaecher'; Portal = 'https://admin.exchange.microsoft.com/#/mailboxes'; Learn = 'https://learn.microsoft.com/exchange/recipients-in-exchange-online/manage-user-mailboxes/managing-email-apps-for-user-mailboxes#use-exchange-online-powershell-to-enable-or-disable-email-apps' }
-    'HYB-07' = @{ Nav = 'Exchange Admin Center > Empfaenger > Postfaecher > <Postfach> > "Nachrichtengroessenbeschraenkung verwalten"; die Dienstgrenzwerte sind harte Limits'; Portal = 'https://admin.exchange.microsoft.com/#/mailboxes'; Learn = 'https://learn.microsoft.com/office365/servicedescriptions/exchange-online-service-description/exchange-online-limits#message-limits' }
-    'HYB-08' = @{ Nav = 'Exchange Admin Center > Nachrichtenfluss > Connectors > ausgehender Connector: "Immer eine TLS-gesicherte Verbindung verwenden" plus Zertifikatspruefung'; Portal = 'https://admin.exchange.microsoft.com/#/connectors'; Learn = 'https://learn.microsoft.com/exchange/mail-flow-best-practices/use-connectors-to-configure-mail-flow/set-up-connectors-to-secure-mail-sent-to-partner-organization#for-new-eac' }
+    'HYB-02' = @{ Nav = 'On-Premises: Skript ConfigureExchangeHybridApplication.ps1 bzw. HCW. Kontrolle der Dienstprinzipal-Anmeldungen in Microsoft Entra ID > Überwachung > Anmeldeprotokolle'; Portal = 'https://entra.microsoft.com'; Learn = 'https://learn.microsoft.com/exchange/hybrid-deployment/deploy-dedicated-hybrid-app#configure-the-dedicated-exchange-hybrid-application' }
+    'HYB-03' = @{ Nav = 'Nur On-Premises: "Default Frontend <Server>" nicht für anonymes Relay öffnen, stattdessen dedizierter Receive-Connector mit RemoteIpRanges'; Portal = ''; Learn = 'https://learn.microsoft.com/exchange/mail-flow/connectors/allow-anonymous-relay#step-1-create-a-dedicated-receive-connector-for-anonymous-relay' }
+    'HYB-04' = @{ Nav = 'Perimeter- und Host-Firewall: ausgehend SMTP 25/587 nur von den Transport-Servern, POP3 110/995 und IMAP4 143/993 nach außen sperren'; Portal = ''; Learn = 'https://learn.microsoft.com/exchange/plan-and-deploy/deployment-ref/network-ports#network-ports-required-for-mail-flow' }
+    'HYB-05' = @{ Nav = 'Exchange Admin Center > Einstellungen > E-Mail-Fluss > "SMTP AUTH-Protokoll für Ihre Organisation deaktivieren". Ausnahmen je Postfach über Set-CASMailbox'; Portal = 'https://admin.exchange.microsoft.com/#/settings'; Learn = 'https://learn.microsoft.com/exchange/clients-and-mobile-in-exchange-online/authenticated-client-smtp-submission#disable-smtp-auth-in-your-organization' }
+    'HYB-06' = @{ Nav = 'Exchange Admin Center > Empfänger > Postfächer > <Postfach> > "E-Mail-App-Einstellungen verwalten"; organisationsweit über Set-CASMailbox bzw. Set-CASMailboxPlan für neue Postfächer'; Portal = 'https://admin.exchange.microsoft.com/#/mailboxes'; Learn = 'https://learn.microsoft.com/exchange/recipients-in-exchange-online/manage-user-mailboxes/managing-email-apps-for-user-mailboxes#use-exchange-online-powershell-to-enable-or-disable-email-apps' }
+    'HYB-07' = @{ Nav = 'Exchange Admin Center > Empfänger > Postfächer > <Postfach> > "Nachrichtengrößenbeschränkung verwalten"; die Dienstgrenzwerte sind harte Limits'; Portal = 'https://admin.exchange.microsoft.com/#/mailboxes'; Learn = 'https://learn.microsoft.com/office365/servicedescriptions/exchange-online-service-description/exchange-online-limits#message-limits' }
+    'HYB-08' = @{ Nav = 'Exchange Admin Center > Nachrichtenfluss > Connectors > ausgehender Connector: "Immer eine TLS-gesicherte Verbindung verwenden" plus Zertifikatsprüfung'; Portal = 'https://admin.exchange.microsoft.com/#/connectors'; Learn = 'https://learn.microsoft.com/exchange/mail-flow-best-practices/use-connectors-to-configure-mail-flow/set-up-connectors-to-secure-mail-sent-to-partner-organization#for-new-eac' }
     'HYB-09' = @{ Nav = 'Exchange Admin Center > Nachrichtenfluss > Connectors: alle ein- und ausgehenden Connectors inventarisieren (HCW vs. manuell, IP-Bereiche, Zertifikate)'; Portal = 'https://admin.exchange.microsoft.com/#/connectors'; Learn = 'https://learn.microsoft.com/exchange/mail-flow-best-practices/use-connectors-to-configure-mail-flow/use-connectors-to-configure-mail-flow#when-do-i-need-a-connector' }
-    'HYB-10' = @{ Nav = 'Exchange Admin Center > Nachrichtenfluss > Akzeptierte Domaenen: Typ "Autorisierend" schaltet DBEB ein, "Internes Relay" schaltet es ab'; Portal = 'https://admin.exchange.microsoft.com/#/accepteddomains'; Learn = 'https://learn.microsoft.com/exchange/mail-flow-best-practices/use-directory-based-edge-blocking#configure-dbeb' }
-    'IMP-01' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Phishingschwellenwert & Schutz" > Identitaetswechsel > "Zu schuetzende Domaenen aktivieren" > "Domaenen einschliessen, die ich besitze"'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-phishing-policies-about#domain-impersonation-protection' }
-    'IMP-02' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Phishingschwellenwert & Schutz" > Identitaetswechsel > "Benutzerdefinierte Domaenen einschliessen" (max. 50)'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-phishing-policies-about#domain-impersonation-protection' }
-    'IMP-03' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Phishingschwellenwert & Schutz" > Identitaetswechsel > "Benutzern das Schuetzen ermoeglichen" > "Geschuetzte Benutzer verwalten" (max. 350)'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-phishing-policies-about#user-impersonation-protection' }
-    'IMP-04' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Aktionen" > die drei Zeilen zu Benutzer-, Domaenenidentitaetswechsel und Postfachintelligenz (nicht "Keine Aktion anwenden")'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/recommended-settings-for-eop-and-office365#impersonation-settings-in-anti-phishing-policies-in-microsoft-defender-for-office-365' }
-    'IMP-05' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Phishingschwellenwert & Schutz" > Identitaetswechsel > "Postfachintelligenz aktivieren" und "Intelligenz fuer Identitaetswechselschutz aktivieren"'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-phishing-policies-about#mailbox-intelligence-impersonation-protection' }
-    'IMP-06' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Aktionen" > Sicherheitstipps & Indikatoren > die drei Identitaetswechsel-Tipps'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-phishing-policies-about#impersonation-safety-tips' }
-    'IMP-07' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Phishingschwellenwert & Schutz" > Identitaetswechsel > "Vertrauenswuerdige Absender und Domaenen hinzufuegen" (max. 1024)'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-phishing-policies-about#trusted-senders-and-domains' }
-    'IMP-08' = @{ Nav = 'Defender-Portal > Einstellungen > E-Mail & Zusammenarbeit > Schutz von Prioritaetskonten (Priority account protection); die Konten selbst werden im Microsoft 365 Admin Center markiert'; Portal = 'https://security.microsoft.com/securitysettings/priorityAccountProtection'; Learn = 'https://learn.microsoft.com/defender-office-365/priority-accounts-turn-on-priority-account-protection#review-or-turn-on-priority-account-protection-in-the-microsoft-defender-portal' }
+    'HYB-10' = @{ Nav = 'Exchange Admin Center > Nachrichtenfluss > Akzeptierte Domänen: Typ "Autorisierend" schaltet DBEB ein, "Internes Relay" schaltet es ab'; Portal = 'https://admin.exchange.microsoft.com/#/accepteddomains'; Learn = 'https://learn.microsoft.com/exchange/mail-flow-best-practices/use-directory-based-edge-blocking#configure-dbeb' }
+    'IMP-01' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Phishingschwellenwert & Schutz" > Identitätswechsel > "Zu schützende Domänen aktivieren" > "Domänen einschließen, die ich besitze"'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-phishing-policies-about#domain-impersonation-protection' }
+    'IMP-02' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Phishingschwellenwert & Schutz" > Identitätswechsel > "Benutzerdefinierte Domänen einschließen" (max. 50)'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-phishing-policies-about#domain-impersonation-protection' }
+    'IMP-03' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Phishingschwellenwert & Schutz" > Identitätswechsel > "Benutzern das Schützen ermöglichen" > "Geschützte Benutzer verwalten" (max. 350)'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-phishing-policies-about#user-impersonation-protection' }
+    'IMP-04' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Aktionen" > die drei Zeilen zu Benutzer-, Domänenidentitätswechsel und Postfachintelligenz (nicht "Keine Aktion anwenden")'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/recommended-settings-for-eop-and-office365#impersonation-settings-in-anti-phishing-policies-in-microsoft-defender-for-office-365' }
+    'IMP-05' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Phishingschwellenwert & Schutz" > Identitätswechsel > "Postfachintelligenz aktivieren" und "Intelligenz für Identitätswechselschutz aktivieren"'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-phishing-policies-about#mailbox-intelligence-impersonation-protection' }
+    'IMP-06' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Aktionen" > Sicherheitstipps & Indikatoren > die drei Identitätswechsel-Tipps'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-phishing-policies-about#impersonation-safety-tips' }
+    'IMP-07' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antiphishing > <Richtlinie> > "Phishingschwellenwert & Schutz" > Identitätswechsel > "Vertrauenswürdige Absender und Domänen hinzufügen" (max. 1024)'; Portal = 'https://security.microsoft.com/antiphishing'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-phishing-policies-about#trusted-senders-and-domains' }
+    'IMP-08' = @{ Nav = 'Defender-Portal > Einstellungen > E-Mail & Zusammenarbeit > Schutz von Prioritätskonten (Priority account protection); die Konten selbst werden im Microsoft 365 Admin Center markiert'; Portal = 'https://security.microsoft.com/securitysettings/priorityAccountProtection'; Learn = 'https://learn.microsoft.com/defender-office-365/priority-accounts-turn-on-priority-account-protection#review-or-turn-on-priority-account-protection-in-the-microsoft-defender-portal' }
     'OPS-01' = @{ Nav = 'Defender-Portal > Berechtigungen: Rollengruppen "E-Mail & Zusammenarbeit" bzw. Defender XDR Unified RBAC; dazu die Entra-Rollen'; Portal = 'https://security.microsoft.com/emailandcollabpermissions'; Learn = 'https://learn.microsoft.com/defender-office-365/scc-permissions#role-groups-in-microsoft-defender-for-office-365-and-microsoft-purview' }
     'OPS-02' = @{ Nav = 'Kein Portal: Admin-Arbeitsplatz. Modul ExchangeOnlineManagement, Windows PowerShell 5.1 mit .NET 4.7.2+ oder PowerShell 7'; Portal = ''; Learn = 'https://learn.microsoft.com/powershell/exchange/exchange-online-powershell-v2' }
-    'OPS-03' = @{ Nav = 'Baseline per PowerShell exportieren; ergaenzend Konfigurationsanalyse > Reiter "Configuration drift analysis and history" (setzt Unified Auditing voraus)'; Portal = 'https://security.microsoft.com/configurationAnalyzer'; Learn = 'https://learn.microsoft.com/defender-office-365/configuration-analyzer-for-security-policies#configuration-drift-analysis-and-history-tab-in-the-configuration-analyzer' }
-    'OPS-04' = @{ Nav = 'Nachweis ueber Microsoft Purview > Audit (Unified Audit Log); Nachkontrolle als wiederkehrenden Termin setzen'; Portal = 'https://purview.microsoft.com'; Learn = 'https://learn.microsoft.com/purview/audit-log-enable-disable' }
+    'OPS-03' = @{ Nav = 'Baseline per PowerShell exportieren; ergänzend Konfigurationsanalyse > Reiter "Configuration drift analysis and history" (setzt Unified Auditing voraus)'; Portal = 'https://security.microsoft.com/configurationAnalyzer'; Learn = 'https://learn.microsoft.com/defender-office-365/configuration-analyzer-for-security-policies#configuration-drift-analysis-and-history-tab-in-the-configuration-analyzer' }
+    'OPS-04' = @{ Nav = 'Nachweis über Microsoft Purview > Audit (Unified Audit Log); Nachkontrolle als wiederkehrenden Termin setzen'; Portal = 'https://purview.microsoft.com'; Learn = 'https://learn.microsoft.com/purview/audit-log-enable-disable' }
     'P2-01' = @{ Nav = 'Defender-Portal > Untersuchungen (AIR, nur MDO Plan 2; setzt aktiviertes Audit-Logging voraus)'; Portal = 'https://security.microsoft.com/airinvestigation'; Learn = 'https://learn.microsoft.com/defender-office-365/air-about#the-overall-flow-of-air' }
     'PRE-01' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Voreingestellte Sicherheitsrichtlinien (Preset security policies)'; Portal = 'https://security.microsoft.com/presetSecurityPolicies'; Learn = 'https://learn.microsoft.com/defender-office-365/mdo-deployment-guide#determine-your-threat-policy-strategy' }
-    'PRE-02' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Voreingestellte Sicherheitsrichtlinien > Integrierter Schutz (Built-in protection) > "Ausschluesse verwalten"'; Portal = 'https://security.microsoft.com/presetSecurityPolicies'; Learn = 'https://learn.microsoft.com/defender-office-365/preset-security-policies#use-the-microsoft-defender-portal-to-add-exclusions-to-the-built-in-protection-preset-security-policy' }
-    'PRE-03' = @{ Nav = 'Kein eigener Portal-Screen. Praezedenz ablesen an der Spalte "Prioritaet" je Richtlinientyp (Antispam, Antiphishing, ...) plus der Preset-Seite'; Portal = 'https://security.microsoft.com/presetSecurityPolicies'; Learn = 'https://learn.microsoft.com/defender-office-365/preset-security-policies#order-of-precedence-for-preset-security-policies-and-other-threat-policies' }
+    'PRE-02' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Voreingestellte Sicherheitsrichtlinien > Integrierter Schutz (Built-in protection) > "Ausschlüsse verwalten"'; Portal = 'https://security.microsoft.com/presetSecurityPolicies'; Learn = 'https://learn.microsoft.com/defender-office-365/preset-security-policies#use-the-microsoft-defender-portal-to-add-exclusions-to-the-built-in-protection-preset-security-policy' }
+    'PRE-03' = @{ Nav = 'Kein eigener Portal-Screen. Präzedenz ablesen an der Spalte "Priorität" je Richtlinientyp (Antispam, Antiphishing, ...) plus der Preset-Seite'; Portal = 'https://security.microsoft.com/presetSecurityPolicies'; Learn = 'https://learn.microsoft.com/defender-office-365/preset-security-policies#order-of-precedence-for-preset-security-policies-and-other-threat-policies' }
     'PRE-04' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Konfigurationsanalyse (Configuration analyzer) > Reiter "Standardempfehlungen" / "Strenge Empfehlungen"'; Portal = 'https://security.microsoft.com/configurationAnalyzer'; Learn = 'https://learn.microsoft.com/defender-office-365/configuration-analyzer-for-security-policies#standard-recommendations-and-strict-recommendations-tabs-in-the-configuration-analyzer' }
-    'PRE-05' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam (Spalten Status / Prioritaet / Typ), analog Antiphishing, Antischadsoftware, Sichere Links, Sichere Anlagen'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-spam-policies-configure#use-the-microsoft-defender-portal-to-enable-or-disable-anti-spam-policies' }
-    'QUA-01' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Quarantaenerichtlinie (definieren); zugewiesen wird sie je Verdict in Antispam > <Richtlinie> > "Aktionen", in Antiphishing > "Aktionen" sowie in Antischadsoftware und Sichere Anlagen'; Portal = 'https://security.microsoft.com/quarantinePolicies'; Learn = 'https://learn.microsoft.com/defender-office-365/quarantine-policies#assign-quarantine-policies-in-supported-policies-in-the-microsoft-defender-portal' }
-    'QUA-02' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Quarantaenerichtlinie > "Benutzerdefinierte Richtlinie hinzufuegen" > "Zugriff auf Empfaengernachrichten" > "Spezifischen Zugriff festlegen (Erweitert)" > Quarantaenebenachrichtigung aktivieren'; Portal = 'https://security.microsoft.com/quarantinePolicies'; Learn = 'https://learn.microsoft.com/defender-office-365/quarantine-policies#step-1-create-quarantine-policies-in-the-microsoft-defender-portal' }
-    'QUA-03' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Quarantaenerichtlinie > Zahnrad "Globale Einstellungen" > "Spambenachrichtigung fuer Endbenutzer senden alle" (4 Stunden / taeglich / woechentlich)'; Portal = 'https://security.microsoft.com/quarantinePolicies'; Learn = 'https://learn.microsoft.com/defender-office-365/quarantine-policies#customize-all-quarantine-notifications' }
-    'QUA-04' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Quarantaenerichtlinie > Zahnrad "Globale Einstellungen" > Absenderadresse, Anzeigename, Betreff, Haftungsausschluss und Firmenlogo'; Portal = 'https://security.microsoft.com/quarantinePolicies'; Learn = 'https://learn.microsoft.com/defender-office-365/quarantine-policies#customize-all-quarantine-notifications' }
-    'REP-01' = @{ Nav = 'Defender-Portal > Berichte > E-Mail & Zusammenarbeit; Zeitplan je Bericht ueber "Create schedule"'; Portal = 'https://security.microsoft.com/emailandcollabreport'; Learn = 'https://learn.microsoft.com/defender-office-365/reports-email-security' }
-    'REP-02' = @{ Nav = 'Defender-Portal > Richtlinien & Regeln > Warnungsrichtlinie; Empfaenger je Richtlinie im Feld "Email recipients"'; Portal = 'https://security.microsoft.com/alertpolicies'; Learn = 'https://learn.microsoft.com/defender-xdr/alert-policies#alert-policy-settings' }
+    'PRE-05' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Antispam (Spalten Status / Priorität / Typ), analog Antiphishing, Antischadsoftware, Sichere Links, Sichere Anlagen'; Portal = 'https://security.microsoft.com/antispam'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-spam-policies-configure#use-the-microsoft-defender-portal-to-enable-or-disable-anti-spam-policies' }
+    'QUA-01' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Quarantänerichtlinie (definieren); zugewiesen wird sie je Verdict in Antispam > <Richtlinie> > "Aktionen", in Antiphishing > "Aktionen" sowie in Antischadsoftware und Sichere Anlagen'; Portal = 'https://security.microsoft.com/quarantinePolicies'; Learn = 'https://learn.microsoft.com/defender-office-365/quarantine-policies#assign-quarantine-policies-in-supported-policies-in-the-microsoft-defender-portal' }
+    'QUA-02' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Quarantänerichtlinie > "Benutzerdefinierte Richtlinie hinzufügen" > "Zugriff auf Empfängernachrichten" > "Spezifischen Zugriff festlegen (Erweitert)" > Quarantänebenachrichtigung aktivieren'; Portal = 'https://security.microsoft.com/quarantinePolicies'; Learn = 'https://learn.microsoft.com/defender-office-365/quarantine-policies#step-1-create-quarantine-policies-in-the-microsoft-defender-portal' }
+    'QUA-03' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Quarantänerichtlinie > Zahnrad "Globale Einstellungen" > "Spambenachrichtigung für Endbenutzer senden alle" (4 Stunden / täglich / wöchentlich)'; Portal = 'https://security.microsoft.com/quarantinePolicies'; Learn = 'https://learn.microsoft.com/defender-office-365/quarantine-policies#customize-all-quarantine-notifications' }
+    'QUA-04' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Quarantänerichtlinie > Zahnrad "Globale Einstellungen" > Absenderadresse, Anzeigename, Betreff, Haftungsausschluss und Firmenlogo'; Portal = 'https://security.microsoft.com/quarantinePolicies'; Learn = 'https://learn.microsoft.com/defender-office-365/quarantine-policies#customize-all-quarantine-notifications' }
+    'REP-01' = @{ Nav = 'Defender-Portal > Berichte > E-Mail & Zusammenarbeit; Zeitplan je Bericht über "Create schedule"'; Portal = 'https://security.microsoft.com/emailandcollabreport'; Learn = 'https://learn.microsoft.com/defender-office-365/reports-email-security' }
+    'REP-02' = @{ Nav = 'Defender-Portal > Richtlinien & Regeln > Warnungsrichtlinie; Empfänger je Richtlinie im Feld "Email recipients"'; Portal = 'https://security.microsoft.com/alertpolicies'; Learn = 'https://learn.microsoft.com/defender-xdr/alert-policies#alert-policy-settings' }
     'REP-03' = @{ Nav = 'Defender-Portal > Einstellungen > E-Mail & Zusammenarbeit > Benutzerdefinierte Meldungen (User reported settings); alternativ *-ReportSubmissionPolicy in PowerShell'; Portal = 'https://security.microsoft.com/securitysettings/userSubmission'; Learn = 'https://learn.microsoft.com/defender-office-365/submissions-user-reported-messages-custom-mailbox#use-the-microsoft-defender-portal-to-configure-user-reported-settings' }
-    'REP-04' = @{ Nav = 'Kein Portalpunkt, sondern Skripte: auf Get-MessageTraceV2 / Get-MessageTraceDetailV2 umstellen. Interaktiv fuehrt der Defender-Portal-Eintrag nur ins EAC'; Portal = 'https://admin.exchange.microsoft.com/#/messagetrace'; Learn = 'https://learn.microsoft.com/powershell/module/exchangepowershell/get-messagetracev2' }
+    'REP-04' = @{ Nav = 'Kein Portalpunkt, sondern Skripte: auf Get-MessageTraceV2 / Get-MessageTraceDetailV2 umstellen. Interaktiv führt der Defender-Portal-Eintrag nur ins EAC'; Portal = 'https://admin.exchange.microsoft.com/#/messagetrace'; Learn = 'https://learn.microsoft.com/powershell/module/exchangepowershell/get-messagetracev2' }
     'SA-01' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Sichere Anlagen > <Richtlinie> > "Einstellungen" > "Safe Attachments-Antwort bei unbekannter Schadsoftware" = Blockieren'; Portal = 'https://security.microsoft.com/safeattachmentv2'; Learn = 'https://learn.microsoft.com/defender-office-365/safe-attachments-about#safe-attachments-policy-settings' }
-    'SA-02' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Sichere Anlagen > <Richtlinie> > "Einstellungen" > "Umleiten von Nachrichten mit erkannten Anlagen" (wirkt laut Doku nur bei Aktion "Ueberwachen")'; Portal = 'https://security.microsoft.com/safeattachmentv2'; Learn = 'https://learn.microsoft.com/defender-office-365/safe-attachments-about#safe-attachments-policy-settings' }
-    'SA-03' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Sichere Anlagen > Zahnrad "Globale Einstellungen" > "Defender for Office 365 fuer SharePoint, OneDrive und Microsoft Teams aktivieren". Download-Sperre zusaetzlich nur per SharePoint-PowerShell'; Portal = 'https://security.microsoft.com/safeattachmentv2'; Learn = 'https://learn.microsoft.com/defender-office-365/safe-attachments-for-spo-odfb-teams-configure#step-1-use-the-microsoft-defender-portal-to-turn-on-safe-attachments-for-sharepoint-onedrive-and-microsoft-teams' }
-    'SA-04' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Sichere Anlagen > Zahnrad "Globale Einstellungen" > "Safe Documents fuer Office-Clients aktivieren" plus Durchklicken verbieten'; Portal = 'https://security.microsoft.com/safeattachmentv2'; Learn = 'https://learn.microsoft.com/defender-office-365/safe-documents-in-e5-plus-security-about#use-the-microsoft-defender-portal-to-configure-safe-documents' }
-    'SA-05' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Sichere Anlagen > <Richtlinie> > "Einstellungen" > "Safe Attachments-Antwort" = "Dynamische Uebermittlung (Vorschau von Nachrichten)"'; Portal = 'https://security.microsoft.com/safeattachmentv2'; Learn = 'https://learn.microsoft.com/defender-office-365/safe-attachments-about#dynamic-delivery-in-safe-attachments-policies' }
+    'SA-02' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Sichere Anlagen > <Richtlinie> > "Einstellungen" > "Umleiten von Nachrichten mit erkannten Anlagen" (wirkt laut Doku nur bei Aktion "Überwachen")'; Portal = 'https://security.microsoft.com/safeattachmentv2'; Learn = 'https://learn.microsoft.com/defender-office-365/safe-attachments-about#safe-attachments-policy-settings' }
+    'SA-03' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Sichere Anlagen > Zahnrad "Globale Einstellungen" > "Defender for Office 365 für SharePoint, OneDrive und Microsoft Teams aktivieren". Download-Sperre zusätzlich nur per SharePoint-PowerShell'; Portal = 'https://security.microsoft.com/safeattachmentv2'; Learn = 'https://learn.microsoft.com/defender-office-365/safe-attachments-for-spo-odfb-teams-configure#step-1-use-the-microsoft-defender-portal-to-turn-on-safe-attachments-for-sharepoint-onedrive-and-microsoft-teams' }
+    'SA-04' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Sichere Anlagen > Zahnrad "Globale Einstellungen" > "Safe Documents für Office-Clients aktivieren" plus Durchklicken verbieten'; Portal = 'https://security.microsoft.com/safeattachmentv2'; Learn = 'https://learn.microsoft.com/defender-office-365/safe-documents-in-e5-plus-security-about#use-the-microsoft-defender-portal-to-configure-safe-documents' }
+    'SA-05' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Sichere Anlagen > <Richtlinie> > "Einstellungen" > "Safe Attachments-Antwort" = "Dynamische Übermittlung (Vorschau von Nachrichten)"'; Portal = 'https://security.microsoft.com/safeattachmentv2'; Learn = 'https://learn.microsoft.com/defender-office-365/safe-attachments-about#dynamic-delivery-in-safe-attachments-policies' }
     'SL-01' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Sichere Links > <Richtlinie> > "URL- & Klickschutzeinstellungen" > Abschnitte "E-Mail", "Teams" und "Office 365-Apps" je auf Ein'; Portal = 'https://security.microsoft.com/safelinksv2'; Learn = 'https://learn.microsoft.com/defender-office-365/safe-links-about#safe-links-settings-for-email-messages' }
     'SL-02' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Sichere Links > <Richtlinie> > "URL- & Klickschutzeinstellungen" > E-Mail > "Sichere Links auf E-Mail-Nachrichten anwenden, die innerhalb der Organisation gesendet werden"'; Portal = 'https://security.microsoft.com/safelinksv2'; Learn = 'https://learn.microsoft.com/defender-office-365/safe-links-about#safe-links-settings-for-email-messages' }
-    'SL-03' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Sichere Links > <Richtlinie> > "URL- & Klickschutzeinstellungen" > "URL-Ueberpruefung in Echtzeit ..." mit der Unteroption "Warten, bis die URL-Ueberpruefung abgeschlossen ist"'; Portal = 'https://security.microsoft.com/safelinksv2'; Learn = 'https://learn.microsoft.com/defender-office-365/safe-links-about#safe-links-settings-for-email-messages' }
-    'SL-04' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Sichere Links > <Richtlinie> > "URL- & Klickschutzeinstellungen" > Klickschutzeinstellungen > "Benutzern das Durchklicken zur urspruenglichen URL erlauben" ausschalten'; Portal = 'https://security.microsoft.com/safelinksv2'; Learn = 'https://learn.microsoft.com/defender-office-365/safe-links-about#click-protection-settings-in-safe-links-policies' }
-    'SL-05' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Sichere Links > <Richtlinie> > "URL- & Klickschutzeinstellungen" > E-Mail > "URLs nicht umschreiben, Ueberpruefungen nur ueber die SafeLinks-API" muss AUS sein'; Portal = 'https://security.microsoft.com/safelinksv2'; Learn = 'https://learn.microsoft.com/defender-office-365/safe-links-about#safe-links-settings-for-email-messages' }
+    'SL-03' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Sichere Links > <Richtlinie> > "URL- & Klickschutzeinstellungen" > "URL-Überprüfung in Echtzeit ..." mit der Unteroption "Warten, bis die URL-Überprüfung abgeschlossen ist"'; Portal = 'https://security.microsoft.com/safelinksv2'; Learn = 'https://learn.microsoft.com/defender-office-365/safe-links-about#safe-links-settings-for-email-messages' }
+    'SL-04' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Sichere Links > <Richtlinie> > "URL- & Klickschutzeinstellungen" > Klickschutzeinstellungen > "Benutzern das Durchklicken zur ursprünglichen URL erlauben" ausschalten'; Portal = 'https://security.microsoft.com/safelinksv2'; Learn = 'https://learn.microsoft.com/defender-office-365/safe-links-about#click-protection-settings-in-safe-links-policies' }
+    'SL-05' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Sichere Links > <Richtlinie> > "URL- & Klickschutzeinstellungen" > E-Mail > "URLs nicht umschreiben, Überprüfungen nur über die SafeLinks-API" muss AUS sein'; Portal = 'https://security.microsoft.com/safelinksv2'; Learn = 'https://learn.microsoft.com/defender-office-365/safe-links-about#safe-links-settings-for-email-messages' }
     'SL-06' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Sichere Links > <Richtlinie> > "URL- & Klickschutzeinstellungen" > "Die folgenden URLs in E-Mails nicht umschreiben" > "Nicht umzuschreibende URLs verwalten" (pro Richtlinie, nicht global)'; Portal = 'https://security.microsoft.com/safelinksv2'; Learn = 'https://learn.microsoft.com/defender-office-365/safe-links-about#entry-syntax-for-the-do-not-rewrite-the-following-urls-list' }
     'SL-07' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Sichere Links > <Richtlinie> > "URL- & Klickschutzeinstellungen" > "Organisationsbranding anzeigen" (Logo aus dem M365-Organisationsdesign) sowie > "Benachrichtigung" > eigener Text (max. 200 Zeichen)'; Portal = 'https://security.microsoft.com/safelinksv2'; Learn = 'https://learn.microsoft.com/defender-office-365/safe-links-about#click-protection-settings-in-safe-links-policies' }
-    'TABL-01' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Mandanten-Zulassungs-/Sperrlisten. Zulassungen entstehen bevorzugt ueber Uebermittlungen (Submissions), nicht von Hand'; Portal = 'https://security.microsoft.com/tenantAllowBlockList'; Learn = 'https://learn.microsoft.com/defender-office-365/tenant-allow-block-list-about#allow-entries-in-the-tenant-allowblock-list' }
-    'TABL-02' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Mandanten-Zulassungs-/Sperrlisten > Reiter "Domaenen und E-Mail-Adressen" > Spalten "Aktion" und "Laeuft ab am"'; Portal = 'https://security.microsoft.com/tenantAllowBlockList'; Learn = 'https://learn.microsoft.com/defender-office-365/tenant-allow-block-list-email-spoof-configure#domains-and-email-addresses-in-the-tenant-allowblock-list' }
-    'TABL-03' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Mandanten-Zulassungs-/Sperrlisten > Reiter "Gefaelschte Absender"; ergaenzend die Spoofintelligenz-Erkenntnisse'; Portal = 'https://security.microsoft.com/tenantAllowBlockList?viewid=SpoofItem'; Learn = 'https://learn.microsoft.com/defender-office-365/tenant-allow-block-list-email-spoof-configure#spoofed-senders-in-the-tenant-allowblock-list' }
+    'TABL-01' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Mandanten-Zulassungs-/Sperrlisten. Zulassungen entstehen bevorzugt über Übermittlungen (Submissions), nicht von Hand'; Portal = 'https://security.microsoft.com/tenantAllowBlockList'; Learn = 'https://learn.microsoft.com/defender-office-365/tenant-allow-block-list-about#allow-entries-in-the-tenant-allowblock-list' }
+    'TABL-02' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Mandanten-Zulassungs-/Sperrlisten > Reiter "Domänen und E-Mail-Adressen" > Spalten "Aktion" und "Läuft ab am"'; Portal = 'https://security.microsoft.com/tenantAllowBlockList'; Learn = 'https://learn.microsoft.com/defender-office-365/tenant-allow-block-list-email-spoof-configure#domains-and-email-addresses-in-the-tenant-allowblock-list' }
+    'TABL-03' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Mandanten-Zulassungs-/Sperrlisten > Reiter "Gefälschte Absender"; ergänzend die Spoofintelligenz-Erkenntnisse'; Portal = 'https://security.microsoft.com/tenantAllowBlockList?viewid=SpoofItem'; Learn = 'https://learn.microsoft.com/defender-office-365/tenant-allow-block-list-email-spoof-configure#spoofed-senders-in-the-tenant-allowblock-list' }
     'TABL-04' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Mandanten-Zulassungs-/Sperrlisten > Reiter "URLs"'; Portal = 'https://security.microsoft.com/tenantAllowBlockList'; Learn = 'https://learn.microsoft.com/defender-office-365/tenant-allow-block-list-urls-configure#url-syntax-for-the-tenant-allowblock-list' }
-    'TABL-05' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Mandanten-Zulassungs-/Sperrlisten > Reiter "Dateien" (nur SHA256, Zulassungen nur ueber Uebermittlungen)'; Portal = 'https://security.microsoft.com/tenantAllowBlockList'; Learn = 'https://learn.microsoft.com/defender-office-365/tenant-allow-block-list-files-configure#create-block-entries-for-files' }
-    'TABL-06' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Mandanten-Zulassungs-/Sperrlisten > Reiter "IP-Adressen" (ausschliesslich IPv6)'; Portal = 'https://security.microsoft.com/tenantAllowBlockList'; Learn = 'https://learn.microsoft.com/defender-office-365/tenant-allow-block-list-ip-addresses-configure#create-block-entries-for-ipv6-addresses' }
-    'TEAMS-01' = @{ Nav = 'Defender-Portal > Einstellungen > E-Mail & Zusammenarbeit > Microsoft Teams-Schutz (NICHT mehr unter Bedrohungsrichtlinien) > ZAP fuer Teams, Quarantaenerichtlinie, Ausnahmen'; Portal = 'https://security.microsoft.com/securitysettings/teamsProtectionPolicy'; Learn = 'https://learn.microsoft.com/defender-office-365/mdo-support-teams-about#configure-zap-for-teams-protection-in-defender-for-office-365' }
-    'VER-01' = @{ Nav = 'Defender-Portal > Ueberpruefen > Quarantaene, Filter Richtlinientyp = Antischadsoftware-Richtlinie'; Portal = 'https://security.microsoft.com/quarantine'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-malware-protection-about#common-attachments-filter-in-anti-malware-policies' }
+    'TABL-05' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Mandanten-Zulassungs-/Sperrlisten > Reiter "Dateien" (nur SHA256, Zulassungen nur über Übermittlungen)'; Portal = 'https://security.microsoft.com/tenantAllowBlockList'; Learn = 'https://learn.microsoft.com/defender-office-365/tenant-allow-block-list-files-configure#create-block-entries-for-files' }
+    'TABL-06' = @{ Nav = 'Defender-Portal > Bedrohungsrichtlinien > Mandanten-Zulassungs-/Sperrlisten > Reiter "IP-Adressen" (ausschließlich IPv6)'; Portal = 'https://security.microsoft.com/tenantAllowBlockList'; Learn = 'https://learn.microsoft.com/defender-office-365/tenant-allow-block-list-ip-addresses-configure#create-block-entries-for-ipv6-addresses' }
+    'TEAMS-01' = @{ Nav = 'Defender-Portal > Einstellungen > E-Mail & Zusammenarbeit > Microsoft Teams-Schutz (NICHT mehr unter Bedrohungsrichtlinien) > ZAP für Teams, Quarantänerichtlinie, Ausnahmen'; Portal = 'https://security.microsoft.com/securitysettings/teamsProtectionPolicy'; Learn = 'https://learn.microsoft.com/defender-office-365/mdo-support-teams-about#configure-zap-for-teams-protection-in-defender-for-office-365' }
+    'VER-01' = @{ Nav = 'Defender-Portal > Überprüfen > Quarantäne, Filter Richtlinientyp = Antischadsoftware-Richtlinie'; Portal = 'https://security.microsoft.com/quarantine'; Learn = 'https://learn.microsoft.com/defender-office-365/anti-malware-protection-about#common-attachments-filter-in-anti-malware-policies' }
     'VER-02' = @{ Nav = 'Kein Portal: Outlook > Datei > Eigenschaften > Internetkopfzeilen (neues Outlook/OWA: Nachricht > ... > Details anzeigen). Ausgewertet werden X-Forefront-Antispam-Report, X-Microsoft-Antispam und Authentication-Results'; Portal = ''; Learn = 'https://learn.microsoft.com/defender-office-365/message-headers-eop-mdo#x-forefront-antispam-report-message-header-fields' }
     'VER-03' = @{ Nav = 'Defender-Portal > E-Mail & Zusammenarbeit > Explorer (P2) bzw. Echtzeiterkennungen (P1), Ansichten Phish und URL-Klicks'; Portal = 'https://security.microsoft.com/threatexplorerv3'; Learn = 'https://learn.microsoft.com/defender-office-365/threat-explorer-real-time-detections-about' }
 }
@@ -435,41 +435,41 @@ $script:ManualChecks = @(
 )
 
 $script:Prefixes = @(
-    @{ Key = 'PRE'; Area = 'Preset Security Policies und Governance'; Desc = 'Voreingestellte Sicherheitsrichtlinien, Praezedenz, Configuration Analyzer' }
+    @{ Key = 'PRE'; Area = 'Preset Security Policies und Governance'; Desc = 'Voreingestellte Sicherheitsrichtlinien, Präzedenz, Configuration Analyzer' }
     @{ Key = 'ASI'; Area = 'Anti-Spam inbound'; Desc = 'Anti-Spam-Richtlinie, eingehend' }
     @{ Key = 'ASF'; Area = 'Advanced Spam Filter'; Desc = 'Die ASF-Schalter innerhalb der Anti-Spam-Richtlinie' }
     @{ Key = 'CF'; Area = 'Connection Filter'; Desc = 'Verbindungsfilterrichtlinie - liegt als eigene Zeile in der Liste der Anti-Spam-Richtlinien' }
     @{ Key = 'ASO'; Area = 'Anti-Spam outbound'; Desc = 'Ausgehende Anti-Spam-Richtlinie plus Weiterleitungswege' }
-    @{ Key = 'APH'; Area = 'Anti-Phishing (EOP-Teil)'; Desc = 'Spoof-Intelligence, DMARC-Behandlung, Sicherheitstipps - ohne Defender-Lizenz verfuegbar' }
-    @{ Key = 'IMP'; Area = 'Impersonation (Defender-Teil)'; Desc = 'Identitaetswechselschutz - sitzt in derselben Anti-Phishing-Richtlinie, ist aber lizenzpflichtig' }
+    @{ Key = 'APH'; Area = 'Anti-Phishing (EOP-Teil)'; Desc = 'Spoof-Intelligence, DMARC-Behandlung, Sicherheitstipps - ohne Defender-Lizenz verfügbar' }
+    @{ Key = 'IMP'; Area = 'Impersonation (Defender-Teil)'; Desc = 'Identitätswechselschutz - sitzt in derselben Anti-Phishing-Richtlinie, ist aber lizenzpflichtig' }
     @{ Key = 'TABL'; Area = 'Tenant Allow/Block List'; Desc = 'Mandanten-Zulassungs-/Sperrliste' }
     @{ Key = 'AMW'; Area = 'Anti-Malware'; Desc = 'Anti-Malware-Richtlinie und Anlagenfilter' }
     @{ Key = 'SA'; Area = 'Safe Attachments'; Desc = 'Sichere Anlagen (Defender)' }
     @{ Key = 'SL'; Area = 'Safe Links'; Desc = 'Sichere Links (Defender)' }
-    @{ Key = 'QUA'; Area = 'Quarantaene-Richtlinien'; Desc = 'Zugriffsrechte und Benachrichtigungen fuer die Quarantaene' }
+    @{ Key = 'QUA'; Area = 'Quarantäne-Richtlinien'; Desc = 'Zugriffsrechte und Benachrichtigungen für die Quarantäne' }
     @{ Key = 'ADV'; Area = 'Advanced Delivery'; Desc = 'Erweiterte Zustellung: SecOps-Postfach und Phishing-Simulation' }
-    @{ Key = 'AUTH'; Area = 'E-Mail-Authentifizierung'; Desc = 'SPF, DKIM, DMARC, ARC, MTA-STS, DANE - ueberwiegend im oeffentlichen DNS' }
+    @{ Key = 'AUTH'; Area = 'E-Mail-Authentifizierung'; Desc = 'SPF, DKIM, DMARC, ARC, MTA-STS, DANE - überwiegend im öffentlichen DNS' }
     @{ Key = 'EF'; Area = 'Enhanced Filtering'; Desc = 'Erweiterte Filterung am Inbound-Connector (Skip Listing)' }
     @{ Key = 'EXT'; Area = 'Externe Kennzeichnung'; Desc = 'External-Tag, First-Contact-Tipp, Banner per Transportregel' }
-    @{ Key = 'REP'; Area = 'Reporting und Alerting'; Desc = 'Berichte, Warnungsrichtlinien, Meldeweg fuer Nutzer' }
-    @{ Key = 'HYB'; Area = 'Hybrid und On-Premises'; Desc = 'Exchange Server, Connectors, akzeptierte Domaenen, Legacy-Protokolle' }
+    @{ Key = 'REP'; Area = 'Reporting und Alerting'; Desc = 'Berichte, Warnungsrichtlinien, Meldeweg für Nutzer' }
+    @{ Key = 'HYB'; Area = 'Hybrid und On-Premises'; Desc = 'Exchange Server, Connectors, akzeptierte Domänen, Legacy-Protokolle' }
     @{ Key = 'OPS'; Area = 'Betrieb und Voraussetzungen'; Desc = 'Rollen, PowerShell-Arbeitsplatz, Baseline, Nachkontrolle' }
-    @{ Key = 'TEAMS'; Area = 'Microsoft Teams Protection'; Desc = 'ZAP fuer Teams-Nachrichten' }
-    @{ Key = 'VER'; Area = 'Wirksamkeitsnachweis'; Desc = 'Belegen, dass der Schutz greift - Quarantaene, Header, Explorer' }
-    @{ Key = 'GOV'; Area = 'Governance und Datenschutz'; Desc = 'DSGVO und Mitbestimmung rund um Quarantaene-Einsicht' }
+    @{ Key = 'TEAMS'; Area = 'Microsoft Teams Protection'; Desc = 'ZAP für Teams-Nachrichten' }
+    @{ Key = 'VER'; Area = 'Wirksamkeitsnachweis'; Desc = 'Belegen, dass der Schutz greift - Quarantäne, Header, Explorer' }
+    @{ Key = 'GOV'; Area = 'Governance und Datenschutz'; Desc = 'DSGVO und Mitbestimmung rund um Quarantäne-Einsicht' }
     @{ Key = 'P2'; Area = 'Defender Plan 2'; Desc = 'Nur mit MDO P2: automatisierte Untersuchung (AIR)' }
-    @{ Key = 'QRY'; Area = 'Nicht gepruefte Punkte'; Desc = 'Eine Abfrage ist gescheitert oder das Cmdlet fehlt; der Hinweis nennt die Pruefpunkte ohne Aussage' }
+    @{ Key = 'QRY'; Area = 'Nicht geprüfte Punkte'; Desc = 'Eine Abfrage ist gescheitert oder das Cmdlet fehlt; der Hinweis nennt die Prüfpunkte ohne Aussage' }
 )
 
-# Deep-Links, die Microsoft nicht selbst dokumentiert (aus der Praxis uebernommen).
+# Deep-Links, die Microsoft nicht selbst dokumentiert (aus der Praxis übernommen).
 $script:UndocumentedLinks = @('ASO-07', 'ASO-08', 'HYB-06', 'HYB-07', 'HYB-10')
 
 function Get-LinkInfo {
-    <# Fundort zu einer Pruefpunkt-ID. Auch fuer abgeleitete IDs wie "TEAMS-01b" oder "AUTH-DNS". #>
+    <# Fundort zu einer Prüfpunkt-ID. Auch für abgeleitete IDs wie "TEAMS-01b" oder "AUTH-DNS". #>
     param([string]$Id)
     if ([string]::IsNullOrWhiteSpace($Id)) { return $null }
     if ($script:Links.ContainsKey($Id)) { return $script:Links[$Id] }
-    # Sammel- und Inventar-IDs auf ihren Pruefpunkt abbilden
+    # Sammel- und Inventar-IDs auf ihren Prüfpunkt abbilden
     if ($script:LinkAliases.ContainsKey($Id)) {
         return $script:Links[$script:LinkAliases[$Id]]
     }
@@ -493,14 +493,21 @@ function ConvertTo-HtmlText {
 }
 
 
+function Get-RatingText {
+    <# Bewertung für Konsole und Bericht. In der CSV steht der Wert 'Nicht pruefbar', damit Filter darauf stabil bleiben. #>
+    param([string]$Rating)
+    if ($Rating -eq 'Nicht pruefbar') { return 'Nicht prüfbar' }
+    return $Rating
+}
+
 function Add-Finding {
     <#
         Bewertung:
           OK                     Ist entspricht Soll
           Verbesserung empfohlen Abweichung ohne akutes Risiko
           Kritisch               Schutzwirkung fehlt oder ist wirkungslos
-          n.a.                   Feature nicht verfuegbar / nicht lizenziert
-          Nicht pruefbar         Abfrage gescheitert, keine Aussage moeglich
+          n.a.                   Feature nicht verfügbar / nicht lizenziert
+          Nicht pruefbar         Abfrage gescheitert, keine Aussage möglich
           Info                   reine Bestandsaufnahme, keine Bewertung
     #>
     param(
@@ -515,7 +522,7 @@ function Add-Finding {
         [string]$Note = ''
     )
 
-    # Policies ohne wirksame Regel werden nicht bemaengelt, nur berichtet.
+    # Policies ohne wirksame Regel werden nicht bemängelt, nur berichtet.
     if (-not $script:CurrentPolicyActive -and $Rating -notin 'n.a.', 'Nicht pruefbar') {
         $Rating = 'Info'
         if (-not [string]::IsNullOrWhiteSpace($script:CurrentPolicyStatus)) {
@@ -546,13 +553,13 @@ function Add-Finding {
         'n.a.'                   { $color = 'DarkGray' }
         'Nicht pruefbar'         { $color = 'Magenta' }
     }
-    $line = '{0,-9} {1,-24} {2}' -f $Id, $Rating, $Check
+    $line = '{0,-9} {1,-24} {2}' -f $Id, (Get-RatingText $Rating), $Check
     Write-Host $line -ForegroundColor $color
 }
 
 function Test-Value {
     <#
-        Vergleicht einen Ist-Wert gegen einen oder mehrere zulaessige Soll-Werte
+        Vergleicht einen Ist-Wert gegen einen oder mehrere zulässige Soll-Werte
         und legt daraus die Bewertung fest.
     #>
     param(
@@ -592,10 +599,10 @@ function Get-SafeProperty {
 }
 
 # Abfragen ohne Ergebnis, weil sie nicht liefen: Name -> 'Fehler' oder 'Fehlt'.
-# Ein leeres Ergebnis steht hier nicht, das ist eine gueltige Auskunft.
+# Ein leeres Ergebnis steht hier nicht, das ist eine gültige Auskunft.
 $script:QueryState = @{}
 
-# Welche Pruefpunkte an einer Abfrage haengen. Ohne die Abfrage gibt es dazu keine Aussage.
+# Welche Prüfpunkte an einer Abfrage hängen. Ohne die Abfrage gibt es dazu keine Aussage.
 $script:QueryChecks = @{
     'Get-AcceptedDomain'                   = 'INFO-01, HYB-10, AUTH-01, AUTH-06, EF-00'
     'Get-HostedContentFilterRule'          = 'INV-ASI und Wirksamkeit der Anti-Spam-Policies'
@@ -637,16 +644,16 @@ $script:QueryChecks = @{
 }
 
 function Add-QueryFinding {
-    <# Haelt im Bericht fest, dass eine Abfrage nicht lief und was deshalb ungeprueft ist. #>
+    <# Hält im Bericht fest, dass eine Abfrage nicht lief und was deshalb ungeprüft ist. #>
     param([string]$Name, [string]$Checks, [string]$Reason, [switch]$CommandMissing)
     $rating = 'Nicht pruefbar'
     $note   = 'Die Abfrage ist gescheitert. Ohne Aussage bleiben: ' + $Checks + '. Ursache beheben und das Audit wiederholen.'
     if ($CommandMissing) {
         $rating = 'n.a.'
-        $note   = 'In dieser Sitzung gibt es das Cmdlet nicht - Lizenz oder Rolle fehlt, oder es gehoert zu einer anderen Verbindung. Ohne Aussage bleiben: ' + $Checks + '.'
+        $note   = 'In dieser Sitzung gibt es das Cmdlet nicht - Lizenz oder Rolle fehlt, oder es gehört zu einer anderen Verbindung. Ohne Aussage bleiben: ' + $Checks + '.'
     }
-    Add-Finding -Id 'QRY' -Category 'Nicht gepruefte Punkte' -Check ('Abfrage ' + $Name) `
-        -Actual $Reason -Expected 'Abfrage laeuft' -Rating $rating -Note $note
+    Add-Finding -Id 'QRY' -Category 'Nicht geprüfte Punkte' -Check ('Abfrage ' + $Name) `
+        -Actual $Reason -Expected 'Abfrage läuft' -Rating $rating -Note $note
 }
 
 function Test-QueryFailed  { param([string]$Name) return ($script:QueryState[$Name] -eq 'Fehler') }
@@ -654,8 +661,8 @@ function Test-QueryMissing { param([string]$Name) return $script:QueryState.Cont
 
 function Invoke-SafeCommand {
     <#
-        Fuehrt ein lesendes Cmdlet aus. Scheitert es, laeuft das Audit weiter, und der Bericht
-        nennt die ungeprueften Punkte. Fehler werden eingesammelt statt nur abgefangen: Die
+        Führt ein lesendes Cmdlet aus. Scheitert es, läuft das Audit weiter, und der Bericht
+        nennt die ungeprüften Punkte. Fehler werden eingesammelt statt nur abgefangen: Die
         Cmdlets melden sie meist, ohne abzubrechen.
     #>
     param(
@@ -663,7 +670,7 @@ function Invoke-SafeCommand {
         [Parameter(Mandatory=$true)][scriptblock]$Script
     )
     $checks = $script:QueryChecks[$Name]
-    if (-not $checks) { $checks = 'die Pruefpunkte zu ' + $Name }
+    if (-not $checks) { $checks = 'die Prüfpunkte zu ' + $Name }
     try {
         $all = @(& $Script 2>&1)
         $errors = @($all | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })
@@ -684,7 +691,7 @@ function Invoke-SafeCommand {
 function Resolve-DnsRecord {
     <#
         Fragt einen DNS-Eintrag ab. Gibt es Name oder Eintrag nicht, ist das Ergebnis leer.
-        Jede andere Stoerung (Zeitueberschreitung, Server lehnt ab) gilt als nicht geprueft.
+        Jede andere Störung (Zeitüberschreitung, Server lehnt ab) gilt als nicht geprüft.
     #>
     param([string]$Name, [string]$Type, [string]$Checks)
     try { return @(Resolve-DnsName -Name $Name -Type $Type -ErrorAction Stop) }
@@ -692,25 +699,101 @@ function Resolve-DnsRecord {
         $code = Get-SafeProperty $_.Exception 'NativeErrorCode'
         if ($code -in 9003, 9501) { return $null }
         $script:QueryState['DNS ' + $Type + ' ' + $Name] = 'Fehler'
-        Add-QueryFinding -Name ('DNS ' + $Type + ' ' + $Name) -Checks ($Checks + ' fuer diese Domaene') -Reason $_.Exception.Message
+        Add-QueryFinding -Name ('DNS ' + $Type + ' ' + $Name) -Checks ($Checks + ' für diese Domäne') -Reason $_.Exception.Message
     }
     return $null
 }
 
-function Test-IsPresetPolicy {
-    <# Erkennt die von Microsoft verwalteten Preset-Policies an ihrem Namen. #>
-    param([string]$Name)
-    if ([string]::IsNullOrWhiteSpace($Name)) { return $false }
-    if ($Name -match '^(Standard|Strict) Preset Security Policy') { return $true }
-    if ($Name -match 'Built-In Protection Policy')                { return $true }
-    if ($Name -match 'Evaluation Policy')                         { return $true }
-    return $false
+function Get-TxtRecord {
+    <# TXT-Einträge eines Namens, die auf das Muster passen, je Eintrag zusammengesetzt. #>
+    param([string]$Name, [string]$Pattern, [string]$Checks)
+    foreach ($t in (Resolve-DnsRecord -Name $Name -Type TXT -Checks $Checks)) {
+        $strings = Get-SafeProperty $t 'Strings'
+        if ($null -ne $strings) {
+            $joined = ($strings -join '')
+            if ($joined -match $Pattern) { $joined }
+        }
+    }
+}
+
+function Format-RecordList {
+    <# Mehrere DNS-Einträge in einer Zeile, nummeriert, damit sichtbar ist, wo einer endet: [1] ... [2] ... #>
+    param([string[]]$Records)
+    $n = 0
+    return (@($Records | ForEach-Object { $n++; '[' + $n + '] ' + $_ }) -join '  ')
+}
+
+function Get-SpfEnding {
+    <#
+        Womit ein SPF-Eintrag endet (RFC 7208): '-all', '~all', '?all', '+all', 'redirect=<Domäne>'
+        oder '' (kein Ende). Verglichen werden ganze Terme: include:spf-all.example ist kein all.
+        Steht irgendwo ein all, zählt redirect nicht. Ohne Vorzeichen bedeutet all dasselbe wie +all.
+    #>
+    param([string]$Record)
+    $terme = @($Record -split '\s+' | Select-Object -Skip 1)
+    foreach ($t in $terme) {
+        if ($t -match '^([+?~-]?)all$') { if ($Matches[1]) { return ($Matches[1] + 'all') } else { return '+all' } }
+    }
+    $weiter = @($terme | Where-Object { $_ -match '^redirect=.' })
+    if ($weiter.Count -gt 1) { return 'mehrere redirect' }
+    if ($weiter.Count -eq 1) { return $weiter[0].ToLower() }
+    return ''
+}
+
+function Get-SpfVerdict {
+    <# Bewertet die SPF-Einträge einer Domäne und folgt redirect=. $null = Ziel nicht abfragbar, ist dann schon gemeldet. #>
+    param([string[]]$Records, [int]$Tiefe = 0)
+    $v = { param($Rate, $Actual, $Note) [pscustomobject]@{ Rating = $Rate; Actual = $Actual; Note = $Note } }
+    if ($Records.Count -eq 0) { return (& $v 'Kritisch' 'kein SPF-Record gefunden' '') }
+    if ($Records.Count -gt 1) {
+        return (& $v 'Kritisch' ($Records.Count.ToString() + ' SPF-Records: ' + (Format-RecordList $Records)) `
+            'Erlaubt ist genau einer. Bei mehreren liefert SPF einen Fehler (permerror) statt eines Ergebnisses. Zu einem Eintrag zusammenfassen.')
+    }
+    $spf = $Records[0]
+    $ende = Get-SpfEnding $spf
+    switch -Regex ($ende) {
+        '^-all$'  { return (& $v 'OK' $spf 'Endet auf -all.') }
+        '^~all$'  { return (& $v 'Verbesserung empfohlen' $spf 'Endet auf ~all (Softfail). Vor der Umstellung auf -all prüfen, ob alle legitimen Versandquellen enthalten sind.') }
+        '^\?all$' { return (& $v 'Verbesserung empfohlen' $spf 'Endet auf ?all: Zu fremden Absendern macht der Eintrag keine Aussage. Nur zum Testen gedacht.') }
+        '^\+all$' { return (& $v 'Kritisch' $spf 'Endet auf +all (all ohne Vorzeichen bedeutet dasselbe): Jeder Server der Welt gilt als erlaubter Absender.') }
+        '^$'      { return (& $v 'Verbesserung empfohlen' $spf 'Am Ende fehlt all oder redirect=. Das wirkt wie ?all: keine Aussage zu fremden Absendern.') }
+        '^mehrere' { return (& $v 'Kritisch' $spf 'redirect= steht mehrfach im Eintrag, SPF liefert dann einen Fehler (permerror).') }
+    }
+    $ziel = $ende.Substring(9)
+    if ($ziel.Contains('%')) { return (& $v 'Info' $spf 'redirect= enthält ein Makro, das Ziel hängt von der Mail ab. Von Hand prüfen.') }
+    if ($Tiefe -ge 10) { return (& $v 'Kritisch' $spf 'Zu viele Weiterverweise mit redirect=, SPF liefert dann einen Fehler (permerror).') }
+    $dort = @(Get-TxtRecord -Name $ziel -Pattern '^v=spf1( |$)' -Checks 'AUTH-01')
+    if (Test-QueryFailed ('DNS TXT ' + $ziel)) { return $null }
+    $u = Get-SpfVerdict -Records $dort -Tiefe ($Tiefe + 1)
+    if ($null -eq $u) { return $null }
+    return (& $v $u.Rating ($spf + ' => ' + $ziel + ': ' + $u.Actual) ('Es gilt der Eintrag von ' + $ziel + ' (redirect=). ' + $u.Note))
+}
+
+function Get-DmarcTag {
+    <# Wert eines Tags aus einem DMARC-Eintrag in Kleinbuchstaben, '' wenn es fehlt. #>
+    param([string]$Record, [string]$Tag)
+    foreach ($teil in ($Record -split ';')) {
+        if ($teil -match ('^\s*' + $Tag + '\s*=\s*(.*?)\s*$')) { return $Matches[1].ToLower() }
+    }
+    return ''
+}
+
+function Test-ManagedPolicy {
+    <#
+        Von Microsoft verwaltete Policy? Sie lässt sich nicht mit Set-* ändern. Laut Microsoft Learn
+        (preset-security-policies, try-microsoft-defender-for-office-365) erkennbar an IsBuiltInProtection
+        bzw. RecommendedPolicyType, dazu an festen Namen.
+    #>
+    param($Policy)
+    if ((Get-SafeProperty $Policy 'IsBuiltInProtection') -eq $true) { return $true }
+    if ([string](Get-SafeProperty $Policy 'RecommendedPolicyType') -in 'Standard', 'Strict', 'Evaluation') { return $true }
+    return ([string](Get-SafeProperty $Policy 'Name') -match '^((Standard|Strict) Preset Security Policy\d*|Built-In Protection Policy|Evaluation Policy)$')
 }
 
 function Get-RuleForPolicy {
     <#
         Sucht die Regel, die einer Policy zugeordnet ist. Der Name des
-        zustaendigen Policy-Feldes unterscheidet sich je Policy-Typ.
+        zuständigen Policy-Feldes unterscheidet sich je Policy-Typ.
     #>
     param($Rules, [string]$PolicyName, [string[]]$PolicyProperties)
     if ($null -eq $Rules -or [string]::IsNullOrWhiteSpace($PolicyName)) { return $null }
@@ -725,10 +808,10 @@ function Get-RuleForPolicy {
 
 function Set-PolicyContext {
     <#
-        Ermittelt, ob eine Policy tatsaechlich auf Empfaenger angewendet wird,
-        und setzt den Kontext fuer die nachfolgenden Pruefungen.
+        Ermittelt, ob eine Policy tatsächlich auf Empfänger angewendet wird,
+        und setzt den Kontext für die nachfolgenden Prüfungen.
 
-        Rueckgabe: Statustext. Nebenwirkung: setzt $script:CurrentPolicyActive
+        Rückgabe: Statustext. Nebenwirkung: setzt $script:CurrentPolicyActive
         und $script:CurrentPolicyStatus.
     #>
     param(
@@ -742,7 +825,7 @@ function Set-PolicyContext {
     if ([string]::IsNullOrWhiteSpace($name)) { $name = [string](Get-SafeProperty $Policy 'Identity') }
 
     # Von Microsoft verwaltete Preset-Policies: nicht editierbar, per Definition konform
-    if (Test-IsPresetPolicy $name) {
+    if (Test-ManagedPolicy $Policy) {
         $script:CurrentPolicyActive = $false
         $script:CurrentPolicyStatus = 'Preset - nicht editierbar'
         return $script:CurrentPolicyStatus
@@ -763,10 +846,10 @@ function Set-PolicyContext {
 
     $rule = Get-RuleForPolicy -Rules $Rules -PolicyName $name -PolicyProperties $PolicyProperties
 
-    # Regelabfrage gescheitert: Ob die Policy wirkt, ist offen. Dann zaehlen die Befunde.
+    # Regelabfrage gescheitert: Ob die Policy wirkt, ist offen. Dann zählen die Befunde.
     if (Test-QueryMissing ('Get-' + ($PolicyProperties[0] -replace 'Policy$', 'Rule'))) {
         $script:CurrentPolicyActive = $true
-        $script:CurrentPolicyStatus = 'Wirksamkeit nicht pruefbar'
+        $script:CurrentPolicyStatus = 'Wirksamkeit nicht prüfbar'
         return $script:CurrentPolicyStatus
     }
 
@@ -776,7 +859,7 @@ function Set-PolicyContext {
         return $script:CurrentPolicyStatus
     }
 
-    # Regelzustand: je nach Cmdlet heisst das Feld State oder Enabled
+    # Regelzustand: je nach Cmdlet heißt das Feld State oder Enabled
     $state   = [string](Get-SafeProperty $rule 'State')
     $enabled = Get-SafeProperty $rule 'Enabled'
     $isOff = $false
@@ -801,7 +884,7 @@ function Reset-PolicyContext {
 }
 
 function Get-RuleScopeText {
-    <# Fasst den Empfaengerbereich einer Regel lesbar zusammen. #>
+    <# Fasst den Empfängerbereich einer Regel lesbar zusammen. #>
     param($Rule)
     if ($null -eq $Rule) { return 'keine Regel' }
     $parts = @()
@@ -813,31 +896,31 @@ function Get-RuleScopeText {
         $v = @(Get-SafeProperty $Rule $f | Where-Object { $null -ne $_ -and ([string]$_).Trim() -ne '' })
         if ($v.Count -gt 0) { $parts += ('Ausnahme ' + $f.Replace('ExceptIf','') + '=' + $v.Count) }
     }
-    if ($parts.Count -eq 0) { return 'alle Empfaenger' }
+    if ($parts.Count -eq 0) { return 'alle Empfänger' }
     return ($parts -join ' + ')
 }
 
 function Get-ExoConnection {
     <#
-        Liefert eine bestehende, nutzbare Verbindung zurueck - oder $null.
+        Liefert eine bestehende, nutzbare Verbindung zurück - oder $null.
 
         Grundlage ist Get-ConnectionInformation (Modul 3.0.0 oder neuer). Microsoft
-        woertlich: "This cmdlet is required because the Get-PSSession cmdlet in Windows
+        wörtlich: "This cmdlet is required because the Get-PSSession cmdlet in Windows
         PowerShell doesn't return information for REST API connections." Get-PSSession
-        ist fuer REST-Verbindungen also wertlos und wird hier nicht verwendet.
+        ist für REST-Verbindungen also wertlos und wird hier nicht verwendet.
 
-        Unterschieden wird ueber IsEopSession: $false = Exchange Online,
+        Unterschieden wird über IsEopSession: $false = Exchange Online,
         $true = Security & Compliance.
 
-        Fuer State und TokenStatus dokumentiert Microsoft keine Werteliste (nur
+        Für State und TokenStatus dokumentiert Microsoft keine Werteliste (nur
         "For example, Connected." bzw. "For example, Active."). Deshalb wird defensiv
-        geprueft: ein Objekt gilt als nutzbar, solange es sich nicht nachweislich als
+        geprüft: ein Objekt gilt als nutzbar, solange es sich nicht nachweislich als
         unbrauchbar zu erkennen gibt.
     #>
     param([switch]$Compliance)
 
     if ($null -eq (Get-Command Get-ConnectionInformation -ErrorAction SilentlyContinue)) {
-        return $null   # Modul aelter als 3.0.0 - Erkennung nicht moeglich
+        return $null   # Modul älter als 3.0.0 - Erkennung nicht möglich
     }
 
     $all = $null
@@ -875,24 +958,48 @@ function Get-ExoConnection {
     return $result
 }
 
+function Get-OrganizationName {
+    <#
+        Name der verbundenen Organisation. Get-ConnectionInformation nennt ihn nur, wenn er beim
+        Verbinden angegeben wurde, nicht bei der Anmeldung im Browser. Ersatz der Reihe nach:
+        Get-OrganizationConfig (bevorzugt die onmicrosoft.com-Domäne), Domäne des Kontos, Tenant-ID.
+    #>
+    param($Connection)
+    foreach ($feld in 'Organization', 'DelegatedOrganization') {
+        $wert = [string](Get-SafeProperty $Connection $feld)
+        if (-not [string]::IsNullOrWhiteSpace($wert)) { return $wert }
+    }
+    $namen = @()
+    try {
+        $config = Get-OrganizationConfig -ErrorAction Stop
+        $namen = @(foreach ($feld in 'Name', 'Identity') { [string](Get-SafeProperty $config $feld) }) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+    } catch { }
+    foreach ($wert in $namen) { if ($wert -match '\.onmicrosoft\.') { return $wert } }
+    if ($namen) { return @($namen)[0] }
+    $upn = [string](Get-SafeProperty $Connection 'UserPrincipalName')
+    if ($upn -match '@(.+)$') { return $Matches[1] }
+    $tid = [string](Get-SafeProperty $Connection 'TenantID')
+    if (-not [string]::IsNullOrWhiteSpace($tid)) { return ('Tenant ' + $tid) }
+    return 'unbekannt'
+}
+
 function Write-ConnectionSummary {
-    <# Zeigt an, in welchem Tenant gearbeitet wird - schuetzt vor Tenant-Verwechslung. #>
+    <# Zeigt an, in welchem Tenant gearbeitet wird - schützt vor Tenant-Verwechslung. #>
     param($Connection, [string]$Label)
     if ($null -eq $Connection) { return }
-    $org  = [string](Get-SafeProperty $Connection 'Organization')
-    if ([string]::IsNullOrWhiteSpace($org)) { $org = [string](Get-SafeProperty $Connection 'DelegatedOrganization') }
+    $script:Organisation = Get-OrganizationName $Connection
     $upn  = [string](Get-SafeProperty $Connection 'UserPrincipalName')
     $tid  = [string](Get-SafeProperty $Connection 'TenantID')
-    Write-Info ($Label + ': ' + $org)
+    Write-Info ($Label + ': ' + $script:Organisation)
     if (-not [string]::IsNullOrWhiteSpace($upn)) { Write-Info ('  Angemeldet als : ' + $upn) }
     if (-not [string]::IsNullOrWhiteSpace($tid)) { Write-Info ('  Tenant-ID      : ' + $tid) }
 }
 
 function Confirm-ExpectedAccount {
     <#
-        Warnt, wenn eine bestehende Verbindung unter einem anderen Konto laeuft als
-        ueber -UserPrincipalName angegeben. Beim Arbeiten mit mehreren Kundentenants
-        ist das der haeufigste und teuerste Irrtum.
+        Warnt, wenn eine bestehende Verbindung unter einem anderen Konto läuft als
+        über -UserPrincipalName angegeben. Beim Arbeiten mit mehreren Kundentenants
+        ist das der häufigste und teuerste Irrtum.
     #>
     param($Connection, [string]$Expected)
     if ($null -eq $Connection -or [string]::IsNullOrWhiteSpace($Expected)) { return $true }
@@ -909,7 +1016,7 @@ function Confirm-ExpectedAccount {
 $script:MinimumExoModuleVersion = '3.6.0'
 
 function Initialize-ExoModule {
-    <# Modulpruefung samt Mindestversion, TLS 1.2 fuer PowerShell 5.1 und Import. #>
+    <# Modulprüfung samt Mindestversion, TLS 1.2 für PowerShell 5.1 und Import. #>
     $module = Install-ToolModule -Name ExchangeOnlineManagement -MinimumVersion $script:MinimumExoModuleVersion
     Write-Info ('Modulversion   : ' + $module.Version.ToString() + ' (mindestens ' + $script:MinimumExoModuleVersion + ')')
     try {
@@ -998,9 +1105,7 @@ else {
 }
 
 if ([string]::IsNullOrWhiteSpace($CustomerName)) {
-    $CustomerName = [string](Get-SafeProperty $existing 'Organization')
-    if ([string]::IsNullOrWhiteSpace($CustomerName)) { $CustomerName = [string](Get-SafeProperty $existing 'DelegatedOrganization') }
-    if ([string]::IsNullOrWhiteSpace($CustomerName)) { $CustomerName = 'unbekannt' }
+    $CustomerName = if ($null -ne $existing) { $script:Organisation } else { 'unbekannt' }
 }
 if ($script:Fragen) {
     Write-Host ''
@@ -1049,13 +1154,13 @@ if ($null -ne $acceptedDomains) {
     $domList = @()
     foreach ($d in $acceptedDomains) { $domList += $d.DomainName }
     Write-Info ('Akzeptierte Domänen: ' + ($domList -join ', '))
-    Add-Finding -Id 'INFO-01' -Category 'Tenant' -Check 'Akzeptierte Domaenen' `
+    Add-Finding -Id 'INFO-01' -Category 'Tenant' -Check 'Akzeptierte Domänen' `
         -Actual $domList -Rating 'Info'
 }
 
 # ===================================================================================
-#  Policy-Inventar: welche Policies existieren, welche Regel gehoert dazu,
-#  und wirkt die Policy ueberhaupt auf jemanden?
+#  Policy-Inventar: welche Policies existieren, welche Regel gehört dazu,
+#  und wirkt die Policy überhaupt auf jemanden?
 # ===================================================================================
 
 Write-Step 'Policy-Inventar'
@@ -1069,7 +1174,7 @@ $script:Rules['SafeAttachment']          = Invoke-SafeCommand 'Get-SafeAttachmen
 $script:Rules['HostedOutboundSpamFilter']= Invoke-SafeCommand 'Get-HostedOutboundSpamFilterRule'{ Get-HostedOutboundSpamFilterRule }
 foreach ($k in @($script:Rules.Keys)) { $script:RawData[$k + 'Rule'] = $script:Rules[$k] }
 
-# Policy-Eigenschaft, ueber die eine Regel auf ihre Policy zeigt (je Cmdlet anders benannt)
+# Policy-Eigenschaft, über die eine Regel auf ihre Policy zeigt (je Cmdlet anders benannt)
 $script:RuleProps = @{
     'HostedContentFilter'      = @('HostedContentFilterPolicy')
     'AntiPhish'                = @('AntiPhishPolicy')
@@ -1092,7 +1197,7 @@ function Write-PolicyInventory {
     if (Test-QueryFailed ('Get-' + $RuleKey + 'Policy')) { return }
     if ($null -eq $Policies) {
         Add-Finding -Id $Id -Category 'Policy-Inventar' -Check ($Label + ': vorhandene Policies') `
-            -Actual 'nicht verfuegbar' -Expected 'mindestens die Default-Policy' -Rating 'n.a.'
+            -Actual 'nicht verfügbar' -Expected 'mindestens die Default-Policy' -Rating 'n.a.'
         return
     }
 
@@ -1115,7 +1220,7 @@ function Write-PolicyInventory {
         $scope  = Get-RuleScopeText $rule
 
         if     ($status -like 'Preset*')   { $preset++ }
-        elseif ($status -eq 'Wirksamkeit nicht pruefbar') { $offen++; $scope = 'unbekannt' }
+        elseif ($status -eq 'Wirksamkeit nicht prüfbar') { $offen++; $scope = 'unbekannt' }
         elseif ($script:CurrentPolicyActive) { $aktiv++ }
         else                                 { $inaktiv++ }
 
@@ -1124,7 +1229,7 @@ function Write-PolicyInventory {
     Reset-PolicyContext
 
     $summary = ('{0} Policies: {1} wirksam, {2} ohne Wirkung, {3} Preset' -f @($Policies).Count, $aktiv, $inaktiv, $preset)
-    if ($offen -gt 0) { $summary += (', {0} nicht pruefbar' -f $offen) }
+    if ($offen -gt 0) { $summary += (', {0} nicht prüfbar' -f $offen) }
     Write-Info ($Label + ': ' + $summary)
 
     $rate = 'Info'
@@ -1132,7 +1237,7 @@ function Write-PolicyInventory {
 
     Add-Finding -Id $Id -Category 'Policy-Inventar' -Check ($Label + ': vorhandene Policies') `
         -Actual $lines -Expected 'jede Policy hat eine aktive Regel oder ist bewusst stillgelegt' -Rating $rate `
-        -Note ($summary + '. Policies ohne Regel sind im Defender-Portal unsichtbar und wirken auf niemanden - sie werden im Audit nur berichtet, nicht bemaengelt.')
+        -Note ($summary + '. Policies ohne Regel sind im Defender-Portal unsichtbar und wirken auf niemanden - sie werden im Audit nur berichtet, nicht bemängelt.')
 }
 
 # ===================================================================================
@@ -1178,8 +1283,8 @@ if ($null -ne $builtIn) {
     $exDom  = Get-SafeProperty $builtIn 'ExceptIfRecipientDomainIs'
     $exTo   = Get-SafeProperty $builtIn 'ExceptIfSentTo'
     $exGrp  = Get-SafeProperty $builtIn 'ExceptIfSentToMemberOf'
-    if ($null -ne $exDom -and @($exDom).Count -gt 0) { $ex += ('Domaenen: ' + (@($exDom) -join ', ')) }
-    if ($null -ne $exTo  -and @($exTo).Count  -gt 0) { $ex += ('Empfaenger: ' + @($exTo).Count) }
+    if ($null -ne $exDom -and @($exDom).Count -gt 0) { $ex += ('Domänen: ' + (@($exDom) -join ', ')) }
+    if ($null -ne $exTo  -and @($exTo).Count  -gt 0) { $ex += ('Empfänger: ' + @($exTo).Count) }
     if ($null -ne $exGrp -and @($exGrp).Count -gt 0) { $ex += ('Gruppen: ' + @($exGrp).Count) }
 
     if ($ex.Count -eq 0) {
@@ -1218,7 +1323,7 @@ if ($null -ne $contentPolicies) {
         Test-Value -Id 'ASI-01' -Category 'Anti-Spam inbound' -Check 'Bulk-Schwellwert (BulkThreshold)' `
             -Scope $n -Actual (Get-SafeProperty $p 'BulkThreshold') -Accept @('6','5') `
             -ExpectedText '6 (MS Standard) oder 5 (MS Strict)' `
-            -Note 'Default ist 7. Empfehlung von 2023 6 deckt sich mit dem MS-Standard-Preset.'
+            -Note 'Default ist 7, das Preset Standard von Microsoft setzt 6.'
 
         Test-Value -Id 'ASI-02' -Category 'Anti-Spam inbound' -Check 'Aktion bei Spam' `
             -Scope $n -Actual (Get-SafeProperty $p 'SpamAction') -Accept @('MoveToJmf','Quarantine') `
@@ -1238,7 +1343,7 @@ if ($null -ne $contentPolicies) {
             -Scope $n -Actual (Get-SafeProperty $p 'HighConfidencePhishAction') -Accept @('Quarantine') `
             -ExpectedText 'Quarantine' -FailRating 'Kritisch'
 
-        Test-Value -Id 'ASI-05b' -Category 'Anti-Spam inbound' -Check 'Quarantaene-Policy fuer High Confidence Phishing' `
+        Test-Value -Id 'ASI-05b' -Category 'Anti-Spam inbound' -Check 'Quarantäne-Policy für High Confidence Phishing' `
             -Scope $n -Actual (Get-SafeProperty $p 'HighConfidencePhishQuarantineTag') -Accept @('AdminOnlyAccessPolicy') `
             -ExpectedText 'AdminOnlyAccessPolicy' -FailRating 'Kritisch'
 
@@ -1255,15 +1360,15 @@ if ($null -ne $contentPolicies) {
             -Scope $n -Actual (Get-SafeProperty $p 'InlineSafetyTipsEnabled') -Accept @('True') `
             -ExpectedText 'True'
 
-        Test-Value -Id 'ASI-08a' -Category 'Anti-Spam inbound' -Check 'ZAP fuer Spam' `
+        Test-Value -Id 'ASI-08a' -Category 'Anti-Spam inbound' -Check 'ZAP für Spam' `
             -Scope $n -Actual (Get-SafeProperty $p 'SpamZapEnabled') -Accept @('True') `
             -ExpectedText 'True' -FailRating 'Kritisch'
 
-        Test-Value -Id 'ASI-08b' -Category 'Anti-Spam inbound' -Check 'ZAP fuer Phishing' `
+        Test-Value -Id 'ASI-08b' -Category 'Anti-Spam inbound' -Check 'ZAP für Phishing' `
             -Scope $n -Actual (Get-SafeProperty $p 'PhishZapEnabled') -Accept @('True') `
             -ExpectedText 'True' -FailRating 'Kritisch'
 
-        Test-Value -Id 'ASI-09' -Category 'Anti-Spam inbound' -Check 'Quarantaene-Aufbewahrung (Tage)' `
+        Test-Value -Id 'ASI-09' -Category 'Anti-Spam inbound' -Check 'Quarantäne-Aufbewahrung (Tage)' `
             -Scope $n -Actual (Get-SafeProperty $p 'QuarantineRetentionPeriod') -Accept @('30') `
             -ExpectedText '30 (Maximum)' `
             -Note 'Default ist 15. Bei 15 Tagen findet ein Nutzer nach dem Urlaub nichts mehr vor.'
@@ -1282,14 +1387,14 @@ if ($null -ne $contentPolicies) {
 
         Add-Finding -Id 'ASI-10' -Category 'Anti-Spam inbound' `
             -Check 'Allow-Listen in der Anti-Spam-Policy' -Scope $n `
-            -Actual ('Absender: ' + $cntA + ', Domaenen: ' + $cntD) -Expected 'beide leer' -Rating $rate `
-            -Note 'AllowedSenderDomains setzt SCL -1 und ueberspringt die komplette Spam- und Phishing-Filterung. Ausnahmen gehoeren in die Tenant Allow/Block List.'
+            -Actual ('Absender: ' + $cntA + ', Domänen: ' + $cntD) -Expected 'beide leer' -Rating $rate `
+            -Note 'AllowedSenderDomains setzt SCL -1 und überspringt die komplette Spam- und Phishing-Filterung. Ausnahmen gehören in die Tenant Allow/Block List.'
 
         Test-Value -Id 'ASI-11a' -Category 'Anti-Spam inbound' -Check 'Sprachfilter' `
             -Scope $n -Actual (Get-SafeProperty $p 'EnableLanguageBlockList') -Accept @('False') `
             -ExpectedText 'False (kein Preset aktiviert ihn)'
 
-        Test-Value -Id 'ASI-11b' -Category 'Anti-Spam inbound' -Check 'Laenderfilter' `
+        Test-Value -Id 'ASI-11b' -Category 'Anti-Spam inbound' -Check 'Länderfilter' `
             -Scope $n -Actual (Get-SafeProperty $p 'EnableRegionBlockList') -Accept @('False') `
             -ExpectedText 'False (kein Preset aktiviert ihn)'
 
@@ -1318,8 +1423,8 @@ if ($null -ne $contentPolicies) {
         $val = 'alle Off'
         if ($onIncrease.Count -gt 0) { $val = $onIncrease }
         Add-Finding -Id 'ASF-01' -Category 'Advanced Spam Filter (ASF)' `
-            -Check 'ASF Score-Erhoeher' -Scope $n -Actual $val -Expected 'alle Off' -Rating $rate `
-            -Note 'ASF-Treffer koennen nicht als False Positive an Microsoft gemeldet werden.'
+            -Check 'ASF Score-Erhöher' -Scope $n -Actual $val -Expected 'alle Off' -Rating $rate `
+            -Note 'ASF-Treffer können nicht als False Positive an Microsoft gemeldet werden.'
 
         $onMark = @()
         foreach ($a in $asfMark) {
@@ -1375,12 +1480,12 @@ if ($null -ne $connFilter) {
     if ($cnt -gt 0) { $val = $ipAllow }
     Add-Finding -Id 'CF-01' -Category 'Connection Filter' -Check 'IP Allow List' `
         -Scope 'Default' -Actual $val -Expected 'leer' -Rating $rate `
-        -Note 'Setzt SCL -1: Spam-, Phishing-, Bulk- und Spoof-Pruefung werden uebersprungen. Jeden Eintrag einzeln begruenden.'
+        -Note 'Setzt SCL -1: Spam-, Phishing-, Bulk- und Spoof-Prüfung werden übersprungen. Jeden Eintrag einzeln begründen.'
 
     $cntB = 0
     if ($null -ne $ipBlock) { $cntB = $ipBlock.Count }
     Add-Finding -Id 'CF-02' -Category 'Connection Filter' -Check 'IP Block List' `
-        -Scope 'Default' -Actual ($cntB.ToString() + ' Eintraege') -Expected 'nach Bedarf' -Rating 'Info' `
+        -Scope 'Default' -Actual ($cntB.ToString() + ' Einträge') -Expected 'nach Bedarf' -Rating 'Info' `
         -Note 'Blockierte Nachrichten erscheinen NICHT im Message Trace.'
 
     Test-Value -Id 'CF-03' -Category 'Connection Filter' -Check 'Safe List' `
@@ -1405,14 +1510,14 @@ if ($null -ne $outPolicies) {
         $null = Set-PolicyContext -Policy $p -Rules $script:Rules['HostedOutboundSpamFilter'] `
                     -PolicyProperties $script:RuleProps['HostedOutboundSpamFilter'] -IsDefaultPolicy:($n -eq 'Default')
 
-        Add-Finding -Id 'ASO-02' -Category 'Anti-Spam outbound' -Check 'Empfaenger-Limits' -Scope $n `
+        Add-Finding -Id 'ASO-02' -Category 'Anti-Spam outbound' -Check 'Empfänger-Limits' -Scope $n `
             -Actual ('extern/h: ' + (Get-SafeProperty $p 'RecipientLimitExternalPerHour') +
                      ', intern/h: ' + (Get-SafeProperty $p 'RecipientLimitInternalPerHour') +
                      ', pro Tag: '  + (Get-SafeProperty $p 'RecipientLimitPerDay')) `
             -Expected '500 / 1000 / 1000 (MS Standard)' -Rating 'Info' `
-            -Note '0 bedeutet: Service-Defaults. Vor dem Absenken das tatsaechliche Spitzenvolumen messen.'
+            -Note '0 bedeutet: Service-Defaults. Vor dem Absenken das tatsächliche Spitzenvolumen messen.'
 
-        Test-Value -Id 'ASO-03' -Category 'Anti-Spam outbound' -Check 'Aktion bei Limitueberschreitung' `
+        Test-Value -Id 'ASO-03' -Category 'Anti-Spam outbound' -Check 'Aktion bei Limitüberschreitung' `
             -Scope $n -Actual (Get-SafeProperty $p 'ActionWhenThresholdReached') -Accept @('BlockUser') `
             -ExpectedText 'BlockUser' `
             -Note 'Beide Presets setzen BlockUser. Alert allein stoppt ein kompromittiertes Konto nicht.'
@@ -1420,13 +1525,13 @@ if ($null -ne $outPolicies) {
         Test-Value -Id 'ASO-04' -Category 'Anti-Spam outbound' -Check 'Automatische externe Weiterleitungen' `
             -Scope $n -Actual (Get-SafeProperty $p 'AutoForwardingMode') -Accept @('Automatic','Off') `
             -ExpectedText 'Automatic (systemgesteuert = aus) oder Off' -FailRating 'Kritisch' `
-            -Note 'Steht dies auf On, ist der haeufigste Exfiltrationsweg nach einer Kontokompromittierung offen.'
+            -Note 'Steht dies auf On, ist der häufigste Exfiltrationsweg nach einer Kontokompromittierung offen.'
 
-        Add-Finding -Id 'ASO-05' -Category 'Anti-Spam outbound' -Check 'Benachrichtigung / BCC bei verdaechtigem Ausgangsverkehr' `
+        Add-Finding -Id 'ASO-05' -Category 'Anti-Spam outbound' -Check 'Benachrichtigung / BCC bei verdächtigem Ausgangsverkehr' `
             -Scope $n -Actual ('NotifyOutboundSpam: ' + (Get-SafeProperty $p 'NotifyOutboundSpam') +
                                ', Bcc: ' + (Get-SafeProperty $p 'BccSuspiciousOutboundMail')) `
             -Expected 'bewusste Entscheidung (Preset: beide False, Secure Score verlangt True)' -Rating 'Info' `
-            -Note 'NotifyOutboundSpam ist laut Microsoft in Abkuendigung. Stattdessen Alert Policies nutzen.'
+            -Note 'NotifyOutboundSpam ist laut Microsoft in Abkündigung. Stattdessen Alert Policies nutzen.'
     }
     Reset-PolicyContext
 }
@@ -1456,9 +1561,9 @@ if ($null -ne $phishPolicies) {
         Test-Value -Id 'APH-02' -Category 'Anti-Phishing / Spoof' -Check 'Aktion bei Spoof-Erkennung' `
             -Scope $n -Actual (Get-SafeProperty $p 'AuthenticationFailAction') -Accept @('Quarantine') `
             -ExpectedText 'Quarantine (MS Strict)' `
-            -Note 'Default und MS Standard setzen MoveToJmf. Die Empfehlung von 2023 liegt auf Strict-Niveau.'
+            -Note 'Default und MS Standard setzen MoveToJmf, MS Strict setzt Quarantine.'
 
-        Test-Value -Id 'APH-03' -Category 'Anti-Phishing / Spoof' -Check 'DMARC-Policy des Absenders beruecksichtigen' `
+        Test-Value -Id 'APH-03' -Category 'Anti-Phishing / Spoof' -Check 'DMARC-Policy des Absenders berücksichtigen' `
             -Scope $n -Actual (Get-SafeProperty $p 'HonorDmarcPolicy') -Accept @('True') `
             -ExpectedText 'True' -FailRating 'Kritisch' `
             -Note 'Wirkt nur, wenn der MX direkt auf EXO zeigt ODER Enhanced Filtering am Inbound-Connector aktiv ist.'
@@ -1469,7 +1574,7 @@ if ($null -ne $phishPolicies) {
 
         Test-Value -Id 'APH-05' -Category 'Anti-Phishing / Spoof' -Check 'Aktion bei DMARC p=reject' `
             -Scope $n -Actual (Get-SafeProperty $p 'DmarcRejectAction') -Accept @('Reject','Quarantine') `
-            -ExpectedText 'Reject (Zielzustand) oder Quarantine (Einfuehrungsphase)'
+            -ExpectedText 'Reject (Zielzustand) oder Quarantine (Einführungsphase)'
 
         Test-Value -Id 'APH-06a' -Category 'Anti-Phishing / Spoof' -Check 'Unauthentifizierter Absender (Fragezeichen)' `
             -Scope $n -Actual (Get-SafeProperty $p 'EnableUnauthenticatedSender') -Accept @('True') `
@@ -1482,7 +1587,7 @@ if ($null -ne $phishPolicies) {
         Test-Value -Id 'APH-07' -Category 'Anti-Phishing / Spoof' -Check 'First Contact Safety Tip' `
             -Scope $n -Actual (Get-SafeProperty $p 'EnableFirstContactSafetyTips') -Accept @('True') `
             -ExpectedText 'True' `
-            -Note 'Default der Default-Policy ist False. Beide Presets setzen True, Microsoft empfiehlt es ausdruecklich.'
+            -Note 'Default der Default-Policy ist False. Beide Presets setzen True, Microsoft empfiehlt es ausdrücklich.'
 
         # --- Defender-Teil: nur bewerten, wenn die Eigenschaften vorhanden sind
         $thr = Get-SafeProperty $p 'PhishThresholdLevel'
@@ -1490,12 +1595,12 @@ if ($null -ne $phishPolicies) {
             Test-Value -Id 'APH-08' -Category 'Impersonation (MDO)' -Check 'Phishing-Schwellwert' `
                 -Scope $n -Actual $thr -Accept @('3','4') `
                 -ExpectedText '3 (MS Standard) oder 4 (MS Strict)' `
-                -Note 'Die Empfehlung von 2023 2 liegt unter dem heutigen MS-Standard. In der Default-Policy wirkt der Wert nicht.'
+                -Note 'Werte unter 3 liegen unter dem Preset Standard von Microsoft. In der Default-Policy wirkt der Wert nicht.'
         }
 
         $orgDom = Get-SafeProperty $p 'EnableOrganizationDomainsProtection'
         if ($null -ne $orgDom) {
-            Test-Value -Id 'IMP-01' -Category 'Impersonation (MDO)' -Check 'Eigene Domaenen geschuetzt' `
+            Test-Value -Id 'IMP-01' -Category 'Impersonation (MDO)' -Check 'Eigene Domänen geschützt' `
                 -Scope $n -Actual $orgDom -Accept @('True') -ExpectedText 'True'
 
             $targetUsers = @(Get-SafeProperty $p 'TargetedUsersToProtect')
@@ -1503,15 +1608,15 @@ if ($null -ne $phishPolicies) {
             if ($null -ne $targetUsers) { $cntU = $targetUsers.Count }
             $rate = 'Verbesserung empfohlen'
             if ((Get-SafeProperty $p 'EnableTargetedUserProtection') -eq $true -and $cntU -gt 0) { $rate = 'OK' }
-            Add-Finding -Id 'IMP-03' -Category 'Impersonation (MDO)' -Check 'Geschuetzte Benutzer' -Scope $n `
+            Add-Finding -Id 'IMP-03' -Category 'Impersonation (MDO)' -Check 'Geschützte Benutzer' -Scope $n `
                 -Actual ('aktiv: ' + (Get-SafeProperty $p 'EnableTargetedUserProtection') + ', Anzahl: ' + $cntU) `
-                -Expected 'aktiv, mit Geschaeftsfuehrung / Buchhaltung / Einkauf' -Rating $rate `
+                -Expected 'aktiv, mit Geschäftsführung / Buchhaltung / Einkauf' -Rating $rate `
                 -Note 'Verteidigung gegen CEO-Fraud. Format: "Anzeigename;E-Mail-Adresse". Max. 350 je Policy.'
 
             $targetDoms = @(Get-SafeProperty $p 'TargetedDomainsToProtect')
             $cntD2 = 0
             if ($null -ne $targetDoms) { $cntD2 = $targetDoms.Count }
-            Add-Finding -Id 'IMP-02' -Category 'Impersonation (MDO)' -Check 'Geschuetzte Fremd-Domaenen' -Scope $n `
+            Add-Finding -Id 'IMP-02' -Category 'Impersonation (MDO)' -Check 'Geschützte Fremd-Domänen' -Scope $n `
                 -Actual ('aktiv: ' + (Get-SafeProperty $p 'EnableTargetedDomainsProtection') + ', Anzahl: ' + $cntD2) `
                 -Expected 'Hausbank, Steuerberater, Hauptlieferanten' -Rating 'Info' -Note 'Max. 50 je Policy.'
 
@@ -1527,7 +1632,7 @@ if ($null -ne $phishPolicies) {
             Add-Finding -Id 'IMP-04' -Category 'Impersonation (MDO)' -Check 'Impersonation-Aktionen gesetzt' -Scope $n `
                 -Actual ('User: ' + $actU + ', Domain: ' + $actD + ', MbxInt: ' + $actM) `
                 -Expected 'Quarantine / Quarantine / MoveToJmf' -Rating $rate `
-                -Note 'NoAction bedeutet: Erkennung laeuft, aber es passiert nichts. Haeufigster Befund.'
+                -Note 'NoAction bedeutet: Erkennung läuft, aber es passiert nichts. Häufigster Befund.'
 
             Test-Value -Id 'IMP-05a' -Category 'Impersonation (MDO)' -Check 'Mailbox Intelligence' `
                 -Scope $n -Actual (Get-SafeProperty $p 'EnableMailboxIntelligence') -Accept @('True') -ExpectedText 'True'
@@ -1555,8 +1660,8 @@ if ($null -ne $phishPolicies) {
             $cD = 0
             if ($null -ne $exD) { $cD = $exD.Count }
             Add-Finding -Id 'IMP-07' -Category 'Impersonation (MDO)' -Check 'Impersonation-Ausnahmen' -Scope $n `
-                -Actual ('Absender: ' + $cS + ', Domaenen: ' + $cD) -Expected 'minimal und begruendet' -Rating 'Info' `
-                -Note 'Waechst im Betrieb automatisch durch False-Positive-Meldungen. Regelmaessig durchsehen.'
+                -Actual ('Absender: ' + $cS + ', Domänen: ' + $cD) -Expected 'minimal und begründet' -Rating 'Info' `
+                -Note 'Wächst im Betrieb automatisch durch False-Positive-Meldungen. Regelmäßig durchsehen.'
         }
         else {
             Add-Finding -Id 'IMP-00' -Category 'Impersonation (MDO)' `
@@ -1574,7 +1679,7 @@ if ($null -ne $emailTenant) {
     Test-Value -Id 'IMP-08' -Category 'Impersonation (MDO)' -Check 'Priority Account Protection' `
         -Actual (Get-SafeProperty $emailTenant 'EnablePriorityAccountProtection') -Accept @('True') `
         -ExpectedText 'True (Defender P2)' `
-        -Note 'VIPs zusaetzlich im M365 Admin Center als Priority Account taggen - das ersetzt TargetedUsersToProtect nicht.'
+        -Note 'VIPs zusätzlich im M365 Admin Center als Priority Account taggen - das ersetzt TargetedUsersToProtect nicht.'
 }
 
 # ===================================================================================
@@ -1598,8 +1703,8 @@ foreach ($lt in @('Sender','Url','FileHash','IP')) {
     if ($null -ne $block) { $cb = @($block).Count }
 
     Add-Finding -Id ('TABL-' + $lt) -Category 'Tenant Allow/Block List' `
-        -Check ('Eintraege vom Typ ' + $lt) -Actual ('Allow: ' + $ca + ', Block: ' + $cb) `
-        -Expected 'jeder Allow-Eintrag mit Begruendung und Ablaufdatum' -Rating 'Info'
+        -Check ('Einträge vom Typ ' + $lt) -Actual ('Allow: ' + $ca + ', Block: ' + $cb) `
+        -Expected 'jeder Allow-Eintrag mit Begründung und Ablaufdatum' -Rating 'Info'
 }
 
 $spoofItems = Invoke-SafeCommand 'Get-TenantAllowBlockListSpoofItems' { Get-TenantAllowBlockListSpoofItems }
@@ -1611,8 +1716,8 @@ if (-not (Test-QueryMissing 'Get-TenantAllowBlockListSpoofItems')) {
     $rate = 'Info'
     if ($cnt -gt 0) { $rate = 'Verbesserung empfohlen' }
     Add-Finding -Id 'TABL-03' -Category 'Tenant Allow/Block List' -Check 'Freigegebene Spoof-Absender' `
-        -Actual ($cnt.ToString() + ' Allow-Eintraege') -Expected 'nur wenn nicht anders loesbar' -Rating $rate `
-        -Note 'Spoof-Allow-Eintraege laufen NIE ab. Vorrang hat die Korrektur von SPF/DKIM beim Absender.'
+        -Actual ($cnt.ToString() + ' Allow-Einträge') -Expected 'nur wenn nicht anders lösbar' -Rating $rate `
+        -Note 'Spoof-Allow-Einträge laufen NIE ab. Vorrang hat die Korrektur von SPF/DKIM beim Absender.'
 }
 
 # ===================================================================================
@@ -1642,7 +1747,7 @@ if ($null -ne $malwarePolicies) {
         Add-Finding -Id 'AMW-01b' -Category 'Anti-Malware' -Check 'Anzahl gefilterter Dateitypen' `
             -Scope $n -Actual ($cnt.ToString() + ' Typen') -Expected 'mindestens die 54 Default-Typen' -Rating 'Info'
 
-        Test-Value -Id 'AMW-02' -Category 'Anti-Malware' -Check 'ZAP fuer Malware' `
+        Test-Value -Id 'AMW-02' -Category 'Anti-Malware' -Check 'ZAP für Malware' `
             -Scope $n -Actual (Get-SafeProperty $p 'ZapEnabled') -Accept @('True') `
             -ExpectedText 'True' -FailRating 'Kritisch'
 
@@ -1650,7 +1755,7 @@ if ($null -ne $malwarePolicies) {
             -Scope $n -Actual (Get-SafeProperty $p 'FileTypeAction') -Accept @('Reject','Quarantine') `
             -ExpectedText 'Reject (MS-Preset) oder Quarantine'
 
-        Test-Value -Id 'AMW-04' -Category 'Anti-Malware' -Check 'Quarantaene-Policy fuer Malware' `
+        Test-Value -Id 'AMW-04' -Category 'Anti-Malware' -Check 'Quarantäne-Policy für Malware' `
             -Scope $n -Actual (Get-SafeProperty $p 'QuarantineTag') -Accept @('AdminOnlyAccessPolicy') `
             -ExpectedText 'AdminOnlyAccessPolicy'
 
@@ -1673,8 +1778,8 @@ $script:RawData['SafeAttachmentPolicy'] = $safeAtt
 
 if (Test-QueryFailed 'Get-SafeAttachmentPolicy') { }
 elseif ($null -eq $safeAtt) {
-    Add-Finding -Id 'SA-00' -Category 'Safe Attachments (MDO)' -Check 'Safe Attachments verfuegbar' `
-        -Actual 'nicht verfuegbar' -Expected 'Defender P1 oder P2' -Rating 'n.a.'
+    Add-Finding -Id 'SA-00' -Category 'Safe Attachments (MDO)' -Check 'Safe Attachments verfügbar' `
+        -Actual 'nicht verfügbar' -Expected 'Defender P1 oder P2' -Rating 'n.a.'
 }
 else {
     Write-PolicyInventory -Id 'INV-SA' -Label 'Safe Attachments' -Policies $safeAtt -RuleKey 'SafeAttachment'
@@ -1687,9 +1792,9 @@ else {
 
         Test-Value -Id 'SA-01b' -Category 'Safe Attachments (MDO)' -Check 'Aktion' `
             -Scope $n -Actual (Get-SafeProperty $p 'Action') -Accept @('Block') `
-            -ExpectedText 'Block' -Note '"Replace" existiert nicht mehr. Gueltig sind Allow, Block, DynamicDelivery.'
+            -ExpectedText 'Block' -Note '"Replace" existiert nicht mehr. Gültig sind Allow, Block, DynamicDelivery.'
 
-        Test-Value -Id 'SA-01c' -Category 'Safe Attachments (MDO)' -Check 'Quarantaene-Policy' `
+        Test-Value -Id 'SA-01c' -Category 'Safe Attachments (MDO)' -Check 'Quarantäne-Policy' `
             -Scope $n -Actual (Get-SafeProperty $p 'QuarantineTag') -Accept @('AdminOnlyAccessPolicy') `
             -ExpectedText 'AdminOnlyAccessPolicy'
 
@@ -1710,9 +1815,9 @@ else {
 $atpO365 = Invoke-SafeCommand 'Get-AtpPolicyForO365' { Get-AtpPolicyForO365 }
 $script:RawData['AtpPolicyForO365'] = $atpO365
 if ($null -ne $atpO365) {
-    Test-Value -Id 'SA-03' -Category 'Safe Attachments (MDO)' -Check 'Safe Attachments fuer SPO / OneDrive / Teams' `
+    Test-Value -Id 'SA-03' -Category 'Safe Attachments (MDO)' -Check 'Safe Attachments für SPO / OneDrive / Teams' `
         -Actual (Get-SafeProperty $atpO365 'EnableATPForSPOTeamsODB') -Accept @('True') -ExpectedText 'True' `
-        -Note 'Zusaetzlich noetig: Set-SPOTenant -DisallowInfectedFileDownload $true (SharePoint Online Management Shell).'
+        -Note 'Zusätzlich nötig: Set-SPOTenant -DisallowInfectedFileDownload $true (SharePoint Online Management Shell).'
 
     Add-Finding -Id 'SA-04' -Category 'Safe Attachments (MDO)' -Check 'Safe Documents' `
         -Actual ('EnableSafeDocs: ' + (Get-SafeProperty $atpO365 'EnableSafeDocs') +
@@ -1726,8 +1831,8 @@ $script:RawData['SafeLinksPolicy'] = $safeLinks
 
 if (Test-QueryFailed 'Get-SafeLinksPolicy') { }
 elseif ($null -eq $safeLinks) {
-    Add-Finding -Id 'SL-00' -Category 'Safe Links (MDO)' -Check 'Safe Links verfuegbar' `
-        -Actual 'nicht verfuegbar' -Expected 'Defender P1 oder P2' -Rating 'n.a.'
+    Add-Finding -Id 'SL-00' -Category 'Safe Links (MDO)' -Check 'Safe Links verfügbar' `
+        -Actual 'nicht verfügbar' -Expected 'Defender P1 oder P2' -Rating 'n.a.'
 }
 else {
     Write-PolicyInventory -Id 'INV-SL' -Label 'Safe Links' -Policies $safeLinks -RuleKey 'SafeLinks'
@@ -1735,16 +1840,16 @@ else {
         $n = $p.Name
         $null = Set-PolicyContext -Policy $p -Rules $script:Rules['SafeLinks'] `
                     -PolicyProperties $script:RuleProps['SafeLinks']
-        Test-Value -Id 'SL-01a' -Category 'Safe Links (MDO)' -Check 'Safe Links fuer E-Mail' `
+        Test-Value -Id 'SL-01a' -Category 'Safe Links (MDO)' -Check 'Safe Links für E-Mail' `
             -Scope $n -Actual (Get-SafeProperty $p 'EnableSafeLinksForEmail') -Accept @('True') -ExpectedText 'True' -FailRating 'Kritisch'
-        Test-Value -Id 'SL-01b' -Category 'Safe Links (MDO)' -Check 'Safe Links fuer Teams' `
+        Test-Value -Id 'SL-01b' -Category 'Safe Links (MDO)' -Check 'Safe Links für Teams' `
             -Scope $n -Actual (Get-SafeProperty $p 'EnableSafeLinksForTeams') -Accept @('True') -ExpectedText 'True'
-        Test-Value -Id 'SL-01c' -Category 'Safe Links (MDO)' -Check 'Safe Links fuer Office-Apps' `
+        Test-Value -Id 'SL-01c' -Category 'Safe Links (MDO)' -Check 'Safe Links für Office-Apps' `
             -Scope $n -Actual (Get-SafeProperty $p 'EnableSafeLinksForOffice') -Accept @('True') -ExpectedText 'True'
         Test-Value -Id 'SL-02' -Category 'Safe Links (MDO)' -Check 'Interne Absender einbeziehen' `
             -Scope $n -Actual (Get-SafeProperty $p 'EnableForInternalSenders') -Accept @('True') -ExpectedText 'True' `
             -Note 'Wichtig gegen laterale Ausbreitung. Built-in protection setzt hier False.'
-        Test-Value -Id 'SL-03a' -Category 'Safe Links (MDO)' -Check 'Echtzeit-URL-Pruefung' `
+        Test-Value -Id 'SL-03a' -Category 'Safe Links (MDO)' -Check 'Echtzeit-URL-Prüfung' `
             -Scope $n -Actual (Get-SafeProperty $p 'ScanUrls') -Accept @('True') -ExpectedText 'True'
         Test-Value -Id 'SL-03b' -Category 'Safe Links (MDO)' -Check 'Auf Scan-Abschluss warten' `
             -Scope $n -Actual (Get-SafeProperty $p 'DeliverMessageAfterScan') -Accept @('True') -ExpectedText 'True'
@@ -1761,20 +1866,20 @@ else {
         $rate = 'OK'
         if ($cnt -gt 0) { $rate = 'Info' }
         Add-Finding -Id 'SL-06' -Category 'Safe Links (MDO)' -Check '"Do not rewrite"-Liste' -Scope $n `
-            -Actual ($cnt.ToString() + ' Eintraege') -Expected 'leer oder minimal' -Rating $rate `
-            -Note 'Diese Eintraege verhindern nur das Wrapping, NICHT die Einstufung als schaedlich. Dafuer TABL-URL-Allow.'
+            -Actual ($cnt.ToString() + ' Einträge') -Expected 'leer oder minimal' -Rating $rate `
+            -Note 'Diese Einträge verhindern nur das Wrapping, NICHT die Einstufung als schädlich. Dafür TABL-URL-Allow.'
 
         Add-Finding -Id 'SL-07' -Category 'Safe Links (MDO)' -Check 'Warnseiten-Text und Branding' -Scope $n `
             -Actual ('Branding: ' + (Get-SafeProperty $p 'EnableOrganizationBranding') +
                      ', Text: ' + (ConvertTo-DisplayValue (Get-SafeProperty $p 'CustomNotificationText'))) `
             -Expected 'produktiver Text, Branding aktiv' -Rating 'Info' `
-            -Note 'Pruefen, ob dort ein Testeintrag steht.'
+            -Note 'Prüfen, ob dort ein Testeintrag steht.'
     }
     Reset-PolicyContext
 }
 
 # ===================================================================================
-#  QUA  Quarantaene
+#  QUA  Quarantäne
 # ===================================================================================
 
 Write-Step 'QUA  Quarantäne-Policies'
@@ -1784,7 +1889,7 @@ $script:RawData['QuarantinePolicy'] = $quarPolicies
 if ($null -ne $quarPolicies) {
     $names = @()
     foreach ($q in $quarPolicies) { $names += $q.Name }
-    Add-Finding -Id 'QUA-01' -Category 'Quarantaene-Policies' -Check 'Vorhandene Quarantaene-Policies' `
+    Add-Finding -Id 'QUA-01' -Category 'Quarantäne-Policies' -Check 'Vorhandene Quarantäne-Policies' `
         -Actual $names -Expected 'AdminOnlyAccessPolicy, DefaultFullAccessPolicy, DefaultFullAccessWithNotificationPolicy' `
         -Rating 'Info' -Note 'Eine vorgefertigte "AdminOnlyAccessWithNotifyPolicy" existiert bei Microsoft nicht.'
 }
@@ -1793,15 +1898,15 @@ $globalQuar = Invoke-SafeCommand 'Get-QuarantinePolicy (Global)' { Get-Quarantin
 $script:RawData['GlobalQuarantinePolicy'] = $globalQuar
 if ($null -ne $globalQuar) {
     $freq = Get-SafeProperty $globalQuar 'EndUserSpamNotificationFrequency'
-    Test-Value -Id 'QUA-03' -Category 'Quarantaene-Policies' -Check 'Benachrichtigungsfrequenz' `
+    Test-Value -Id 'QUA-03' -Category 'Quarantäne-Policies' -Check 'Benachrichtigungsfrequenz' `
         -Actual $freq -Accept @('04:00:00') -ExpectedText '04:00:00 (alle 4 Stunden)' `
-        -Note 'Gueltig sind nur 04:00:00, 1.00:00:00 und 7.00:00:00.'
+        -Note 'Gültig sind nur 04:00:00, 1.00:00:00 und 7.00:00:00.'
 
-    Add-Finding -Id 'QUA-04' -Category 'Quarantaene-Policies' -Check 'Branding und Absenderadresse' `
+    Add-Finding -Id 'QUA-04' -Category 'Quarantäne-Policies' -Check 'Branding und Absenderadresse' `
         -Actual ('Branding: ' + (Get-SafeProperty $globalQuar 'OrganizationBrandingEnabled') +
                  ', Absender: ' + (ConvertTo-DisplayValue (Get-SafeProperty $globalQuar 'EndUserSpamNotificationCustomFromAddress'))) `
         -Expected 'Branding aktiv, eigene Absenderadresse' -Rating 'Info' `
-        -Note 'Gefaelschte Quarantaene-Benachrichtigungen sind eine der verbreitetsten Phishing-Kampagnen.'
+        -Note 'Gefälschte Quarantäne-Benachrichtigungen sind eine der verbreitetsten Phishing-Kampagnen.'
 }
 
 # ===================================================================================
@@ -1819,7 +1924,7 @@ elseif ($null -eq $secOps) {
 } else {
     Add-Finding -Id 'ADV-01' -Category 'Advanced Delivery' -Check 'SecOps-Postfach' `
         -Actual (Get-SafeProperty $secOps 'SentTo') -Expected 'dediziertes Security-Postfach' -Rating 'Info' `
-        -Note 'ACHTUNG: SecOps-Postfaecher erhalten auch Malware ungefiltert - Malware-Filter und Malware-ZAP werden uebersprungen.'
+        -Note 'ACHTUNG: SecOps-Postfächer erhalten auch Malware ungefiltert - Malware-Filter und Malware-ZAP werden übersprungen.'
 }
 
 $phishSim = Invoke-SafeCommand 'Get-PhishSimOverridePolicy' { Get-PhishSimOverridePolicy }
@@ -1828,10 +1933,10 @@ if (Test-QueryMissing 'Get-PhishSimOverridePolicy') { }
 elseif ($null -eq $phishSim) {
     Add-Finding -Id 'ADV-02' -Category 'Advanced Delivery' -Check 'Phishing-Simulation (Drittanbieter)' `
         -Actual 'nicht konfiguriert' -Expected 'nur bei laufenden Simulationen' -Rating 'Info' `
-        -Note 'Verfuegbar ab Defender P1 - KEIN E5-Feature.'
+        -Note 'Verfügbar ab Defender P1 - KEIN E5-Feature.'
 } else {
     Add-Finding -Id 'ADV-02' -Category 'Advanced Delivery' -Check 'Phishing-Simulation (Drittanbieter)' `
-        -Actual ('konfiguriert, aktiv: ' + (Get-SafeProperty $phishSim 'Enabled')) -Expected 'ueber Advanced Delivery' -Rating 'OK'
+        -Actual ('konfiguriert, aktiv: ' + (Get-SafeProperty $phishSim 'Enabled')) -Expected 'über Advanced Delivery' -Rating 'OK'
 }
 
 # ===================================================================================
@@ -1858,7 +1963,7 @@ if (-not (Test-QueryMissing 'Get-TransportRule')) {
     }
     Add-Finding -Id 'ADV-03' -Category 'Advanced Delivery' -Check 'Transportregeln mit Filter-Bypass (SCL -1)' `
         -Actual $val -Expected 'keine, bzw. dokumentiert und befristet' -Rating $rate `
-        -Note 'Haeufigster Grund, warum ein gehaerteter Tenant trotzdem Phishing durchlaesst.'
+        -Note 'Häufigster Grund, warum ein gehärteter Tenant trotzdem Phishing durchlässt.'
 
     $banner = @($rules | Where-Object { $null -ne $_.ApplyHtmlDisclaimerText -and $_.ApplyHtmlDisclaimerText -ne '' })
     foreach ($r in $banner) {
@@ -1869,7 +1974,7 @@ if (-not (Test-QueryMissing 'Get-TransportRule')) {
             -Check 'Banner-Transportregel: Fallback-Aktion' -Scope $r.Name `
             -Actual ('FallbackAction=' + $fb + ', Mode=' + $r.Mode + ', State=' + $r.State) `
             -Expected 'Ignore (niemals Wrap)' -Rating $rate `
-            -Note 'Microsoft: "Wrap" stoert die Safe-Attachments-Pruefung bei Nachrichten externer Absender. Wrap ist der Default.'
+            -Note 'Microsoft: "Wrap" stört die Safe-Attachments-Prüfung bei Nachrichten externer Absender. Wrap ist der Default.'
     }
 }
 
@@ -1888,12 +1993,12 @@ if ($null -ne $inbound) {
         Add-Finding -Id 'EF-01' -Category 'Enhanced Filtering' -Check 'Enhanced Filtering am Inbound-Connector' `
             -Scope $c.Name -Actual ('EFSkipLastIP=' + $ef + ', EFSkipIPs=' + $efCnt + ', aktiv=' + $efActive) `
             -Expected 'aktiv, WENN ein MTA vor EOP steht - sonst aus' -Rating 'Info' `
-            -Note 'Pruefkriterium: Zeigt der MX-Record direkt auf Exchange Online? Wenn nein, ist Enhanced Filtering zwingend.'
+            -Note 'Prüfkriterium: Zeigt der MX-Record direkt auf Exchange Online? Wenn nein, ist Enhanced Filtering zwingend.'
 
         $tmi = Get-SafeProperty $c 'TreatMessagesAsInternal'
         if ($tmi -eq $true) {
             Add-Finding -Id 'HYB-09' -Category 'Hybrid & On-Premises' -Check 'TreatMessagesAsInternal' `
-                -Scope $c.Name -Actual 'True' -Expected 'False, sofern nicht begruendet' -Rating 'Kritisch' `
+                -Scope $c.Name -Actual 'True' -Expected 'False, sofern nicht begründet' -Rating 'Kritisch' `
                 -Note 'Hebt die Unterscheidung intern/extern auf. External-Tag, First Contact Safety Tip und TABL-Blocks greifen dann nicht.'
         }
     }
@@ -1905,7 +2010,7 @@ if ($null -ne $outbound) {
             -Scope $c.Name -Actual ('TlsSettings=' + (ConvertTo-DisplayValue (Get-SafeProperty $c 'TlsSettings')) +
                                     ', TlsDomain=' + (ConvertTo-DisplayValue (Get-SafeProperty $c 'TlsDomain')) +
                                     ', SmtpDaneMode=' + (ConvertTo-DisplayValue (Get-SafeProperty $c 'SmtpDaneMode'))) `
-            -Expected 'DomainValidation fuer definierte Partner' -Rating 'Info'
+            -Expected 'DomainValidation für definierte Partner' -Rating 'Info'
     }
 }
 
@@ -1924,7 +2029,7 @@ if ($null -ne $dkim) {
         $status  = Get-SafeProperty $d 'Status'
         $isOnMs  = ([string]$d.Domain -like '*.onmicrosoft.com')
 
-        # Eingeschaltet allein genuegt nicht: Ohne die CNAMEs im DNS kann kein Empfaenger pruefen.
+        # Eingeschaltet allein genügt nicht: Ohne die CNAMEs im DNS kann kein Empfänger prüfen.
         $rate = 'Kritisch'
         $onText = 'nein'
         if ($enabled -eq $true) {
@@ -1940,21 +2045,21 @@ if ($null -ne $dkim) {
         Add-Finding -Id 'AUTH-04' -Category 'E-Mail-Authentifizierung' -Check 'DKIM aktiv' `
             -Scope ([string]$d.Domain) -Actual ('Aktiviert: ' + $onText + ', Status: ' + $statusText) `
             -Expected 'Aktiviert: ja, Status: Valid' -Rating $rate `
-            -Note 'Ohne Custom-Domain-DKIM haengt DMARC allein an SPF - und SPF bricht bei jeder Weiterleitung.'
+            -Note 'Ohne Custom-Domain-DKIM hängt DMARC allein an SPF - und SPF bricht bei jeder Weiterleitung.'
 
         $k1 = Get-SafeProperty $d 'Selector1KeySize'
         $k2 = Get-SafeProperty $d 'Selector2KeySize'
         if ($null -ne $k1) {
             $rate = 'Verbesserung empfohlen'
             if ([string]$k1 -eq '2048' -and [string]$k2 -eq '2048') { $rate = 'OK' }
-            Add-Finding -Id 'AUTH-05' -Category 'E-Mail-Authentifizierung' -Check 'DKIM-Schluessellaenge' `
+            Add-Finding -Id 'AUTH-05' -Category 'E-Mail-Authentifizierung' -Check 'DKIM-Schlüssellänge' `
                 -Scope ([string]$d.Domain) -Actual ('Selector1: ' + $k1 + ', Selector2: ' + $k2) `
                 -Expected '2048 (beide Selektoren)' -Rating $rate `
-                -Note 'Eigene Empfehlung, kein MS-Zitat. Set-DkimSigningConfig hat KEIN -KeySize; Umstellung nur ueber Rotate-DkimSigningConfig, und zwar zweimal.'
+                -Note 'Eigene Empfehlung, kein MS-Zitat. Set-DkimSigningConfig hat KEIN -KeySize; Umstellung nur über Rotate-DkimSigningConfig, und zwar zweimal.'
         }
     }
 }
-# Domaenen ohne DKIM-Eintrag liefert Get-DkimSigningConfig gar nicht.
+# Domänen ohne DKIM-Eintrag liefert Get-DkimSigningConfig gar nicht.
 if ($null -ne $acceptedDomains -and -not (Test-QueryMissing 'Get-DkimSigningConfig')) {
     $dkimDomains = @($dkim | Where-Object { $null -ne $_ } | ForEach-Object { [string]$_.Domain })
     foreach ($d in $acceptedDomains) {
@@ -1963,7 +2068,7 @@ if ($null -ne $acceptedDomains -and -not (Test-QueryMissing 'Get-DkimSigningConf
         Add-Finding -Id 'AUTH-04' -Category 'E-Mail-Authentifizierung' -Check 'DKIM aktiv' `
             -Scope $dn -Actual 'Aktiviert: nein, kein DKIM-Eintrag vorhanden' `
             -Expected 'Aktiviert: ja, Status: Valid' -Rating 'Kritisch' `
-            -Note 'Exchange Online signiert dann nicht mit dieser Domaene. Eintrag anlegen: New-DkimSigningConfig. Versendet die Domaene keine Mails, ist DKIM nicht noetig.'
+            -Note 'Exchange Online signiert dann nicht mit dieser Domäne. Eintrag anlegen: New-DkimSigningConfig. Versendet die Domäne keine Mails, ist DKIM nicht nötig.'
     }
 }
 
@@ -1977,11 +2082,11 @@ $val = 'keine'
 if ($cnt -gt 0) { $val = $arcSealers }
 if (-not (Test-QueryMissing 'Get-ArcConfig')) {
 Add-Finding -Id 'AUTH-08' -Category 'E-Mail-Authentifizierung' -Check 'ARC Trusted Sealers' `
-    -Actual $val -Expected 'nur tatsaechlich genutzte Dienste' -Rating 'Info' `
+    -Actual $val -Expected 'nur tatsächlich genutzte Dienste' -Rating 'Info' `
     -Note 'Jeder Trusted Sealer darf beliebige Authentifizierungsergebnisse bezeugen. Set-ArcConfig ersetzt die komplette Liste.'
 }
 
-# DNS-Pruefungen, sofern Resolve-DnsName verfuegbar ist (Windows)
+# DNS-Prüfungen, sofern Resolve-DnsName verfügbar ist (Windows)
 $hasResolve = $null -ne (Get-Command Resolve-DnsName -ErrorAction SilentlyContinue)
 if ($hasResolve -and $null -ne $acceptedDomains) {
     foreach ($d in $acceptedDomains) {
@@ -1989,48 +2094,49 @@ if ($hasResolve -and $null -ne $acceptedDomains) {
         if ($dn -like '*.onmicrosoft.com') { continue }
 
         # SPF
-        $spf = $null
-        foreach ($t in (Resolve-DnsRecord -Name $dn -Type TXT -Checks 'AUTH-01')) {
-            $strings = Get-SafeProperty $t 'Strings'
-            if ($null -ne $strings) {
-                $joined = ($strings -join '')
-                if ($joined -like 'v=spf1*') { $spf = $joined }
+        $spf = @(Get-TxtRecord -Name $dn -Pattern '^v=spf1( |$)' -Checks 'AUTH-01')
+        if (-not (Test-QueryFailed ('DNS TXT ' + $dn))) {
+            $urteil = Get-SpfVerdict -Records $spf
+            if ($null -ne $urteil) {
+                Add-Finding -Id 'AUTH-01' -Category 'E-Mail-Authentifizierung' -Check 'SPF-Record' -Scope $dn `
+                    -Actual $urteil.Actual -Expected 'genau ein Eintrag v=spf1 ... -all' -Rating $urteil.Rating -Note $urteil.Note
             }
-        }
-
-        if (Test-QueryFailed ('DNS TXT ' + $dn)) { }
-        elseif ($null -eq $spf) {
-            Add-Finding -Id 'AUTH-01' -Category 'E-Mail-Authentifizierung' -Check 'SPF-Record' -Scope $dn `
-                -Actual 'kein SPF-Record gefunden' -Expected 'v=spf1 ... -all' -Rating 'Kritisch'
-        } else {
-            $rate = 'Verbesserung empfohlen'
-            if ($spf -like '*-all*') { $rate = 'OK' }
-            Add-Finding -Id 'AUTH-01' -Category 'E-Mail-Authentifizierung' -Check 'SPF-Record' -Scope $dn `
-                -Actual $spf -Expected 'endet auf -all' -Rating $rate `
-                -Note 'Vor der Umstellung auf -all pruefen, ob alle legitimen Versandquellen enthalten sind.'
         }
 
         # DMARC
-        $dmarc = $null
-        foreach ($t in (Resolve-DnsRecord -Name ('_dmarc.' + $dn) -Type TXT -Checks 'AUTH-06')) {
-            $strings = Get-SafeProperty $t 'Strings'
-            if ($null -ne $strings) {
-                $joined = ($strings -join '')
-                if ($joined -like 'v=DMARC1*') { $dmarc = $joined }
-            }
-        }
-
+        $dmarc = @(Get-TxtRecord -Name ('_dmarc.' + $dn) -Pattern '^v\s*=\s*DMARC1\s*(;|$)' -Checks 'AUTH-06')
         if (Test-QueryFailed ('DNS TXT _dmarc.' + $dn)) { }
-        elseif ($null -eq $dmarc) {
+        elseif ($dmarc.Count -eq 0) {
             Add-Finding -Id 'AUTH-06' -Category 'E-Mail-Authentifizierung' -Check 'DMARC-Record' -Scope $dn `
                 -Actual 'kein DMARC-Record gefunden' -Expected 'mindestens p=none, Zielzustand p=reject' -Rating 'Kritisch' `
                 -Note 'Seit Mai 2025 verlangt Microsoft DMARC von Absendern mit mehr als 5.000 Nachrichten/Tag an Consumer-Adressen.'
-        } else {
-            # Nur das Tag p zaehlt: sp=reject gilt allein fuer Subdomaenen.
-            $rate = 'Verbesserung empfohlen'
-            if ($dmarc -match '(^|;)\s*p\s*=\s*reject\s*(;|$)') { $rate = 'OK' }
+        } elseif ($dmarc.Count -gt 1) {
             Add-Finding -Id 'AUTH-06' -Category 'E-Mail-Authentifizierung' -Check 'DMARC-Record' -Scope $dn `
-                -Actual $dmarc -Expected 'Zielzustand p=reject' -Rating $rate
+                -Actual ($dmarc.Count.ToString() + ' DMARC-Records: ' + (Format-RecordList $dmarc)) -Expected 'genau ein Eintrag, Zielzustand p=reject' -Rating 'Kritisch' `
+                -Note 'Bei mehreren Einträgen wenden Empfänger DMARC gar nicht an (RFC 7489, Abschnitt 6.6.3).'
+        } else {
+            # p gilt für die Domäne, sp für ihre Subdomänen. Fehlt sp, gilt dort p.
+            $pTag  = Get-DmarcTag $dmarc[0] 'p'
+            $spTag = Get-DmarcTag $dmarc[0] 'sp'
+            $rate = 'Verbesserung empfohlen'
+            $note = ''
+            if ($pTag -eq 'reject') { $rate = 'OK' }
+            # Unterhalb einer anderen Domäne ist sp wirkungslos: Empfänger lesen es nur an der Hauptdomäne.
+            $istSub = @($acceptedDomains | Where-Object { $dn -like ('*.' + [string]$_.DomainName) }).Count -gt 0
+            if ($spTag -and -not $istSub) {
+                if ($spTag -notin 'none', 'quarantine', 'reject') {
+                    $rate = 'Kritisch'
+                    $note = 'sp=' + $spTag + ' ist ungültig. Empfänger behandeln den ganzen Eintrag dann höchstens wie p=none (RFC 7489, Abschnitt 6.6.3).'
+                } elseif ($spTag -ne 'reject' -and $pTag -eq 'reject') {
+                    $rate = 'Verbesserung empfohlen'
+                    $note = 'Lücke bei Subdomänen: p=reject schützt nur ' + $dn + ' selbst. Für alle Subdomänen ohne eigenen DMARC-Eintrag gilt sp=' + $spTag +
+                            ', auch für erfundene. sp entfernen (dann gilt p) oder auf reject setzen.'
+                } elseif ($spTag -eq 'none' -and $pTag -eq 'quarantine') {
+                    $note = 'Lücke bei Subdomänen: Für Subdomänen ohne eigenen DMARC-Eintrag gilt sp=none.'
+                }
+            }
+            Add-Finding -Id 'AUTH-06' -Category 'E-Mail-Authentifizierung' -Check 'DMARC-Record' -Scope $dn `
+                -Actual $dmarc[0] -Expected 'Zielzustand p=reject, auch für Subdomänen' -Rating $rate -Note $note
         }
 
         # MX
@@ -2051,8 +2157,8 @@ if ($hasResolve -and $null -ne $acceptedDomains) {
     }
 }
 elseif (-not $hasResolve) {
-    Add-Finding -Id 'AUTH-DNS' -Category 'E-Mail-Authentifizierung' -Check 'DNS-Pruefung' `
-        -Actual 'Resolve-DnsName nicht verfuegbar' -Expected 'SPF/DMARC/MX manuell pruefen' -Rating 'Info'
+    Add-Finding -Id 'AUTH-DNS' -Category 'E-Mail-Authentifizierung' -Check 'DNS-Prüfung' `
+        -Actual 'Resolve-DnsName nicht verfügbar' -Expected 'SPF/DMARC/MX manuell prüfen' -Rating 'Info'
 }
 
 # ===================================================================================
@@ -2089,9 +2195,9 @@ if ($null -ne $casPlans) {
     if ($null -ne $imapOn) { $ci = $imapOn.Count }
     $rate = 'OK'
     if ($cp -gt 0 -or $ci -gt 0) { $rate = 'Verbesserung empfohlen' }
-    Add-Finding -Id 'HYB-06' -Category 'Hybrid & On-Premises' -Check 'POP3 / IMAP4 in den Mailbox-Plaenen' `
-        -Actual ('Plaene mit POP: ' + $cp + ', mit IMAP: ' + $ci) -Expected 'beide deaktiviert' -Rating $rate `
-        -Note 'Der Mailbox-Plan wirkt nur auf NEUE Postfaecher. Bestandspostfaecher separat pruefen.'
+    Add-Finding -Id 'HYB-06' -Category 'Hybrid & On-Premises' -Check 'POP3 / IMAP4 in den Mailbox-Plänen' `
+        -Actual ('Pläne mit POP: ' + $cp + ', mit IMAP: ' + $ci) -Expected 'beide deaktiviert' -Rating $rate `
+        -Note 'Der Mailbox-Plan wirkt nur auf NEUE Postfächer. Bestandspostfächer separat prüfen.'
 }
 
 if ($IncludeProtectionAlerts) {
@@ -2110,14 +2216,14 @@ if ($IncludeProtectionAlerts) {
                 $rate = 'OK'
                 if ($disabled -eq $true) { $rate = 'Kritisch' }
                 Add-Finding -Id 'REP-02' -Category 'Reporting & Alerting' -Check ('Alert Policy: ' + $name) `
-                    -Actual ('Disabled=' + $disabled + ', Empfaenger: ' + (ConvertTo-DisplayValue (Get-SafeProperty $a 'NotifyUser'))) `
-                    -Expected 'aktiv, Empfaenger auf dem Security-Verteiler' -Rating $rate
+                    -Actual ('Disabled=' + $disabled + ', Empfänger: ' + (ConvertTo-DisplayValue (Get-SafeProperty $a 'NotifyUser'))) `
+                    -Expected 'aktiv, Empfänger auf dem Security-Verteiler' -Rating $rate
             }
         }
     }
 }
 
-# --- Remote Domain (zweiter Weg fuer automatische Weiterleitungen) ---
+# --- Remote Domain (zweiter Weg für automatische Weiterleitungen) ---
 $remoteDomains = Invoke-SafeCommand 'Get-RemoteDomain' { Get-RemoteDomain }
 $script:RawData['RemoteDomain'] = $remoteDomains
 if ($null -ne $remoteDomains) {
@@ -2126,7 +2232,7 @@ if ($null -ne $remoteDomains) {
         Test-Value -Id 'ASO-07' -Category 'Anti-Spam outbound' -Check 'Remote Domain: automatische Weiterleitung' `
             -Scope 'Default' -Actual (Get-SafeProperty $def 'AutoForwardEnabled') -Accept @('False') `
             -ExpectedText 'False' -FailRating 'Kritisch' `
-            -Note 'Zweiter, unabhaengiger Weg neben AutoForwardingMode (ASO-04). Default in Exchange Online ist True. In Hybrid die Remote Domain fuer *.mail.onmicrosoft.com nicht umstellen.'
+            -Note 'Zweiter, unabhängiger Weg neben AutoForwardingMode (ASO-04). Default in Exchange Online ist True. In Hybrid die Remote Domain für *.mail.onmicrosoft.com nicht umstellen.'
     }
 }
 
@@ -2137,13 +2243,13 @@ if ($null -ne $acceptedDomains) {
         $rate = 'OK'
         if ($dt -eq 'InternalRelay') { $rate = 'Verbesserung empfohlen' }
         Add-Finding -Id 'HYB-10' -Category 'Hybrid & On-Premises' -Check 'Accepted-Domain-Typ (DBEB)' `
-            -Scope ([string]$d.DomainName) -Actual $dt -Expected 'Authoritative, sofern alle Empfaenger in EXO liegen' `
+            -Scope ([string]$d.DomainName) -Actual $dt -Expected 'Authoritative, sofern alle Empfänger in EXO liegen' `
             -Rating $rate `
-            -Note 'InternalRelay nimmt Post an unbekannte Empfaenger an und verschenkt damit Directory Based Edge Blocking.'
+            -Note 'InternalRelay nimmt Post an unbekannte Empfänger an und verschenkt damit Directory Based Edge Blocking.'
     }
 }
 
-# --- onmicrosoft.com als Primaeradresse ---
+# --- onmicrosoft.com als Primäradresse ---
 $onmsMailboxes = Invoke-SafeCommand 'Get-Mailbox (onmicrosoft)' {
     Get-Mailbox -ResultSize Unlimited | Where-Object { [string]$_.PrimarySmtpAddress -like '*.onmicrosoft.com' }
 }
@@ -2152,9 +2258,9 @@ if (-not (Test-QueryMissing 'Get-Mailbox (onmicrosoft)')) {
     $cnt = @($onmsMailboxes | Where-Object { $null -ne $_ }).Count
     $rate = 'OK'
     if ($cnt -gt 0) { $rate = 'Verbesserung empfohlen' }
-    Add-Finding -Id 'ASO-08' -Category 'Anti-Spam outbound' -Check 'Postfaecher mit onmicrosoft.com als Primaeradresse' `
-        -Actual ($cnt.ToString() + ' Postfaecher') -Expected '0 - alle auf eine Custom-Domaene umstellen' -Rating $rate `
-        -Note 'Microsoft drosselt den Versand aus der Default-onmicrosoft.com-Domaene. Symptom: NDR 550 5.7.236.'
+    Add-Finding -Id 'ASO-08' -Category 'Anti-Spam outbound' -Check 'Postfächer mit onmicrosoft.com als Primäradresse' `
+        -Actual ($cnt.ToString() + ' Postfächer') -Expected '0 - alle auf eine Custom-Domäne umstellen' -Rating $rate `
+        -Note 'Microsoft drosselt den Versand aus der Default-onmicrosoft.com-Domäne. Symptom: NDR 550 5.7.236.'
 }
 
 # --- Teams Protection ---
@@ -2162,15 +2268,15 @@ $teamsPolicy = Invoke-SafeCommand 'Get-TeamsProtectionPolicy' { Get-TeamsProtect
 $script:RawData['TeamsProtectionPolicy'] = $teamsPolicy
 if (Test-QueryFailed 'Get-TeamsProtectionPolicy') { }
 elseif ($null -eq $teamsPolicy) {
-    Add-Finding -Id 'TEAMS-01' -Category 'Microsoft Teams Protection' -Check 'Teams Protection verfuegbar' `
-        -Actual 'nicht verfuegbar' -Expected 'Defender for Office 365' -Rating 'n.a.'
+    Add-Finding -Id 'TEAMS-01' -Category 'Microsoft Teams Protection' -Check 'Teams Protection verfügbar' `
+        -Actual 'nicht verfügbar' -Expected 'Defender for Office 365' -Rating 'n.a.'
 } else {
-    Test-Value -Id 'TEAMS-01' -Category 'Microsoft Teams Protection' -Check 'ZAP fuer Teams-Nachrichten' `
+    Test-Value -Id 'TEAMS-01' -Category 'Microsoft Teams Protection' -Check 'ZAP für Teams-Nachrichten' `
         -Scope ([string]$teamsPolicy.Identity) -Actual (Get-SafeProperty $teamsPolicy 'ZapEnabled') -Accept @('True') `
         -ExpectedText 'True' `
-        -Note 'Default laut Cmdlet-Referenz ist False. Nicht zu verwechseln mit Safe Links fuer Teams (SL-01).'
+        -Note 'Default laut Cmdlet-Referenz ist False. Nicht zu verwechseln mit Safe Links für Teams (SL-01).'
 
-    Add-Finding -Id 'TEAMS-01b' -Category 'Microsoft Teams Protection' -Check 'Quarantaene-Policies fuer Teams' `
+    Add-Finding -Id 'TEAMS-01b' -Category 'Microsoft Teams Protection' -Check 'Quarantäne-Policies für Teams' `
         -Scope ([string]$teamsPolicy.Identity) `
         -Actual ('HC-Phish: ' + (Get-SafeProperty $teamsPolicy 'HighConfidencePhishQuarantineTag') +
                  ', Malware: ' + (Get-SafeProperty $teamsPolicy 'MalwareQuarantineTag')) `
@@ -2180,7 +2286,7 @@ elseif ($null -eq $teamsPolicy) {
 $reportSub = Invoke-SafeCommand 'Get-ReportSubmissionPolicy' { Get-ReportSubmissionPolicy }
 $script:RawData['ReportSubmissionPolicy'] = $reportSub
 if ($null -ne $reportSub) {
-    Add-Finding -Id 'REP-03' -Category 'Reporting & Alerting' -Check 'Meldeweg fuer Nutzer' `
+    Add-Finding -Id 'REP-03' -Category 'Reporting & Alerting' -Check 'Meldeweg für Nutzer' `
         -Actual ('An Microsoft: ' + (Get-SafeProperty $reportSub 'EnableReportToMicrosoft') +
                  ', eigene Adresse: ' + (Get-SafeProperty $reportSub 'ReportJunkToCustomizedAddress')) `
         -Expected 'mindestens einer der beiden Wege aktiv' -Rating 'Info'
@@ -2275,7 +2381,7 @@ if ($openRows.Count -gt 0) { [void]$sb.AppendLine('<span class="kpi k-open">Nich
 [void]$sb.AppendLine('</div>')
 
 function Get-LocationHtml {
-    <# Fundort eines Pruefpunkts: Klickpfad und Direktlinks. #>
+    <# Fundort eines Prüfpunkts: Klickpfad und Direktlinks. #>
     param([string]$Id)
     $li = Get-LinkInfo $Id
     if ($null -eq $li) { return '' }
@@ -2310,7 +2416,7 @@ function Add-HtmlTable {
             '<td><code>' + (ConvertTo-HtmlText $r.Objekt) + '</code></td>' +
             '<td><code>' + (ConvertTo-HtmlText $r.IstWert) + '</code></td>' +
             '<td>' + (ConvertTo-HtmlText $r.SollWert) + '</td>' +
-            '<td class="' + $cls + '">' + $r.Bewertung + '</td></tr>')
+            '<td class="' + $cls + '">' + (Get-RatingText $r.Bewertung) + '</td></tr>')
     }
     [void]$Builder.AppendLine('</table>')
 }
@@ -2326,7 +2432,7 @@ Add-HtmlTable -Builder $sb -Rows $impRows -Heading ('Verbesserung empfohlen (' +
 foreach ($cat in ($script:Findings | Select-Object -ExpandProperty Kategorie -Unique)) {
     # Gescheiterte Abfragen stehen schon oben in einer eigenen Tabelle.
     $rows = @($script:Findings | Where-Object { $_.Kategorie -eq $cat -and $_.Bewertung -ne 'Nicht pruefbar' })
-    Add-HtmlTable -Builder $sb -Rows $rows -Heading ('Vollstaendig: ' + $cat)
+    Add-HtmlTable -Builder $sb -Rows $rows -Heading ('Vollst&auml;ndig: ' + $cat)
 }
 
 $manual = @($script:ManualChecks)
