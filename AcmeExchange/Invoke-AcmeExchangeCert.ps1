@@ -1100,10 +1100,12 @@ function New-CertFromPfx {
     try {
         # EphemeralKeySet is not available on PS 5.1/.NET 4.x, so this touches the user key store
         # briefly; the certificate itself is installed later by Import-ExchangeCertificate.
-        $coll.Import($file.FullName, $plain, 'PersistKeySet,Exportable')
+        # Never PersistKeySet here: it leaves an exportable copy of the private key in the user profile.
+        $coll.Import($file.FullName, $plain, 'DefaultKeySet')
     } catch {
         throw "Could not open $($file.Name): $($_.Exception.Message). Wrong password, or the file is not a PFX."
     }
+    try {
     $leaf = @($coll | Where-Object { $_.HasPrivateKey }) | Sort-Object NotAfter -Descending | Select-Object -First 1
     if (-not $leaf) { throw "$($file.Name) contains no certificate with a private key." }
     if ($leaf.NotAfter -lt (Get-Date)) { throw "$($file.Name) expired on $($leaf.NotAfter.ToString('yyyy-MM-dd')) - refusing to install it." }
@@ -1137,6 +1139,10 @@ function New-CertFromPfx {
         PfxFullChain = $file.FullName
         PfxPass      = $pw          # SecureString - Get-PfxPasswordSecure takes it straight from here
         SourceFile   = $file
+    }
+    } finally {
+        # Disposing removes the temporary key from the user key store right away
+        foreach ($c in $coll) { $c.Dispose() }
     }
 }
 

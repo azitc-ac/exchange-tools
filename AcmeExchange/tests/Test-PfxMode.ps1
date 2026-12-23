@@ -55,7 +55,11 @@ function Remove-TestCertsFromStores {
                        ForEach-Object { "$store\$($_.Thumbprint)" })
         }
         if (-not $hits.Count) { return 0 }
-        foreach ($p in $hits) { Remove-Item $p -Force -ErrorAction SilentlyContinue }
+        # Without -DeleteKey the private key of every test certificate stays in the user profile.
+        foreach ($p in $hits) {
+            if ($p -like '*\My\*') { Remove-Item $p -DeleteKey -Force -ErrorAction SilentlyContinue }
+            else { Remove-Item $p -Force -ErrorAction SilentlyContinue }
+        }
     }
     # report what is still there so a test can fail loudly instead of silently testing nothing
     $left = 0
@@ -163,6 +167,13 @@ Check 'a complete chain is accepted' {
 }
 Check 'the password reaches Get-PfxPasswordSecure without Posh-ACME' {
     (Get-PfxPasswordSecure (New-CertFromPfx -Path "$homeDir\pfx\good-chain.pfx")) -is [securestring]
+}
+Check 'no private key stays behind in the user profile' {
+    $dirs = @("$env:APPDATA\Microsoft\Crypto\RSA", "$env:APPDATA\Microsoft\Crypto\Keys") | Where-Object { Test-Path $_ }
+    $list = { @(Get-ChildItem $dirs -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) }
+    $before = & $list
+    $null = New-CertFromPfx -Path "$homeDir\pfx\good-chain.pfx"
+    @(& $list | Where-Object { $_ -notin $before }).Count -eq 0
 }
 Check 'a missing intermediate is rejected' {
     # Precondition: the test CA must not be findable in any store - otherwise this would test nothing.
