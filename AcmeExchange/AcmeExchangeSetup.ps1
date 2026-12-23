@@ -104,9 +104,29 @@ $script:Strings = @{
         lServers='Server (Komma):'; lServices='Dienste:'; lHome='Arbeitsverzeichnis:'
         lSmtp='SMTP-Server:Port:'; lFrom='Absender:'; lTo='Empfänger:'; lWarn='Warnung (Tage):'
         lTaskName='Aufgabenname:'; lTaskTime='Startzeit (HH:mm):'
+        gMode='Woher kommt das Zertifikat?'; rAcme="Let's Encrypt (ACME) holen und erneuern"; rPfx='Vorhandenes PFX importieren'
+        gPfx='PFX importieren'; lPfxFile='PFX-Datei:'; lDrop='Ablageordner:'; lPfxPw='PFX-Kennwort:'; bBrowse='Durchsuchen ...'
+        cuePfxFile='leer = neueste PFX-Datei im Ablageordner'; pfxFilter='PFX-Datei (*.pfx)|*.pfx|Alle Dateien (*.*)|*.*'
+        pwStored='Kennwort ist gespeichert'; pwMissing='Noch kein Kennwort gespeichert'
+        hintPfx='Der geplante Task installiert jede neue PFX-Datei aus dem Ablageordner von selbst. Das Kennwort liegt verschlüsselt auf diesem Computer und muss zu jeder Datei passen.'
+        cKeep='Standard-SMTP-Zertifikat unverändert lassen'
+        tipKeep="Mit diesem Zertifikat verschlüsseln Exchange-Server die Mails untereinander. Dafür genügt das selbstsignierte.`nOhne Haken übernimmt jedes neue Zertifikat auch diese Aufgabe."
         cStaging='Staging (Test-Zertifikat, keine Installation)'; cSuccess='Erfolgsmail senden'
         bDiscover='Ermitteln'; bSetupAzure='1. Azure einrichten (einmalig)'; bSetupPrep='1. Vorbereiten (einmalig)'
         bRenew='2. Zertifikat holen + installieren'
+        bPfxPw='1. Kennwort speichern (einmalig)'; bPfxRun='2. PFX prüfen + installieren ...'
+        hintRunPfx='Mit "1" das Kennwort einmal verschlüsselt speichern. "2" prüft die Datei und zeigt, was sich ändert. Installiert wird erst nach deiner Bestätigung.'
+        hintTaskPfx='Empfohlen: Einmal "Task anlegen" - der Task schaut täglich in den Ablageordner und installiert eine neue PFX-Datei ohne Rückfrage.'
+        vDrop='Ablageordner als vollständiger Pfad, zum Beispiel C:\Tools\AcmeExchange\pfx'; vPfxPw='PFX-Kennwort'; vPfxPwStep='PFX-Kennwort speichern (Schritt 1)'; vPfxFile='PFX-Datei: {0} gibt es nicht'
+        logPwStore='PFX-Kennwort wird verschlüsselt gespeichert ...'; logPwDone='PFX-Kennwort gespeichert. Weiter mit "2" oder den Task anlegen.'
+        logPlan='PFX wird geprüft, noch ändert sich nichts ...'; logPfxStarted='PFX-Import in eigener Konsole gestartet.'; logPfxNo='Nicht installiert, es wurde nichts geändert.'
+        logPfxDeployed='Dieses Zertifikat zeigen schon alle Server, es gibt nichts zu tun.'; logNoPlan='Die Prüfung hat keinen Plan geliefert.'
+        logModeTask='Die Betriebsart hat sich geändert. Gibt es schon einen Task, lege ihn neu an, sonst arbeitet er in der alten Betriebsart weiter.'
+        mbPfxTitle='PFX installieren?'; mbPfxAsk='Jetzt installieren?'
+        pFile='Datei: {0}'; pSubject='Zertifikat: {0}, gültig bis {1}'; pServers='Server: {0} (je Server ein kurzer iisreset)'; pServices='Dienste: {0}'
+        pSmtpKept='Standard-SMTP-Zertifikat: bleibt unverändert'; pSmtpReplaced='Standard-SMTP-Zertifikat: wird durch das neue ersetzt'
+        pConnectors='Connectoren mit diesem Namen werden auf das neue Zertifikat umgestellt.'
+        pOldKept='Alte Zertifikate bleiben.'; pOldNone='Alte Zertifikate mit diesem Namen: keine'; pOld='Danach entfernt:'; pOldError='Alte Zertifikate mit diesem Namen werden entfernt, die Liste war nicht lesbar: {0}'
         bTestMail='Test-Mail senden'; bTaskAdd='Task anlegen'; bTaskDel='Task entfernen'
         hintRun='Für die Ersteinrichtung "1" einmal ausführen; "2" holt und installiert das Zertifikat sofort. Für den Dauerbetrieb stattdessen unten den Task anlegen.'
         hintTask='Empfohlen: Einmal "Task anlegen" - der Task verlängert und installiert das Zertifikat danach automatisch (täglich geprüft). Manuelle Läufe sind dann nicht mehr nötig.'
@@ -144,9 +164,29 @@ $script:Strings = @{
         lServers='Servers (comma):'; lServices='Services:'; lHome='Working directory:'
         lSmtp='SMTP server:port:'; lFrom='Sender:'; lTo='Recipient:'; lWarn='Warn (days):'
         lTaskName='Task name:'; lTaskTime='Start time (HH:mm):'
+        gMode='Where does the certificate come from?'; rAcme="Get and renew from Let's Encrypt (ACME)"; rPfx='Import an existing PFX'
+        gPfx='Import a PFX'; lPfxFile='PFX file:'; lDrop='Drop folder:'; lPfxPw='PFX password:'; bBrowse='Browse ...'
+        cuePfxFile='empty = newest PFX file in the drop folder'; pfxFilter='PFX file (*.pfx)|*.pfx|All files (*.*)|*.*'
+        pwStored='Password is stored'; pwMissing='No password stored yet'
+        hintPfx='The scheduled task installs every new PFX file from the drop folder by itself. The password is stored encrypted on this computer and has to fit every file.'
+        cKeep='Leave the default SMTP certificate unchanged'
+        tipKeep="Exchange servers encrypt mail between each other with this certificate. The self-signed one is enough for that.`nWithout the tick every new certificate takes over this role as well."
         cStaging='Staging (test certificate, no installation)'; cSuccess='Send success mail'
         bDiscover='Discover'; bSetupAzure='1. Set up Azure (once)'; bSetupPrep='1. Prepare (once)'
         bRenew='2. Get + install certificate'
+        bPfxPw='1. Store password (once)'; bPfxRun='2. Check + install PFX ...'
+        hintRunPfx='"1" stores the password once, encrypted. "2" checks the file and shows what will change. Nothing is installed before you confirm.'
+        hintTaskPfx='Recommended: click "Create task" once - the task looks into the drop folder every day and installs a new PFX file without asking.'
+        vDrop='Drop folder as a full path, for example C:\Tools\AcmeExchange\pfx'; vPfxPw='PFX password'; vPfxPwStep='Store the PFX password (step 1)'; vPfxFile='PFX file: {0} does not exist'
+        logPwStore='Storing the PFX password encrypted ...'; logPwDone='PFX password stored. Continue with "2" or create the task.'
+        logPlan='Checking the PFX, nothing changes yet ...'; logPfxStarted='PFX import started in its own console.'; logPfxNo='Not installed, nothing was changed.'
+        logPfxDeployed='All servers already present this certificate, there is nothing to do.'; logNoPlan='The check returned no plan.'
+        logModeTask='The mode has changed. If there is a task already, create it again, otherwise it keeps working in the old mode.'
+        mbPfxTitle='Install PFX?'; mbPfxAsk='Install now?'
+        pFile='File: {0}'; pSubject='Certificate: {0}, valid until {1}'; pServers='Servers: {0} (a short iisreset on each)'; pServices='Services: {0}'
+        pSmtpKept='Default SMTP certificate: stays unchanged'; pSmtpReplaced='Default SMTP certificate: is replaced by the new one'
+        pConnectors='Connectors that name this certificate are moved to the new one.'
+        pOldKept='Old certificates are kept.'; pOldNone='Old certificates with this name: none'; pOld='Removed afterwards:'; pOldError='Old certificates with this name are removed, the list could not be read: {0}'
         bTestMail='Send test mail'; bTaskAdd='Create task'; bTaskDel='Remove task'
         hintRun='For first-time setup run "1" once; "2" issues and installs the certificate immediately. For continuous operation create the task below instead.'
         hintTask='Recommended: click "Create task" once - it then renews and installs the certificate automatically (checked daily). Manual runs are no longer needed.'
@@ -211,7 +251,7 @@ $boldFont = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontSt
 $form = New-Object System.Windows.Forms.Form
 $form.Text = T 'title'
 $form.StartPosition = 'CenterScreen'
-$form.FormBorderStyle = 'FixedDialog'
+$form.FormBorderStyle = 'Sizable'      # height only, see the size limits below
 $form.MaximizeBox = $false
 $form.MinimizeBox = $true
 $iconPath = Join-Path $BundleRoot 'icon.ico'
@@ -238,7 +278,36 @@ $miAbout  = New-Object System.Windows.Forms.ToolStripMenuItem
 $form.MainMenuStrip = $menu
 $form.Controls.Add($menu)
 
-$topY = 28   # below the menu strip
+# Everything above the log scrolls when the screen is too low; the log stays in view at the bottom.
+$body = New-Object System.Windows.Forms.Panel
+$body.Dock = 'Fill'; $body.AutoScroll = $true
+$form.Controls.Add($body)
+
+# --------------------------------------------------------------- section: where the certificate comes from
+$grpMode = New-Group (T 'gMode') $Gx 4 $InnerW 48
+$rbAcme = New-Object System.Windows.Forms.RadioButton
+$rbAcme.Location = New-Object System.Drawing.Point(14, 19); $rbAcme.Size = New-Object System.Drawing.Size(320, 22); $rbAcme.Checked = $true
+$rbPfx = New-Object System.Windows.Forms.RadioButton
+$rbPfx.Location = New-Object System.Drawing.Point(350, 19); $rbPfx.Size = New-Object System.Drawing.Size(320, 22)
+$grpMode.Controls.Add($rbAcme); $grpMode.Controls.Add($rbPfx)
+$body.Controls.Add($grpMode)
+
+$topY = 60   # below the mode
+
+# --------------------------------------------------------------- section: PFX (in place of certificate + DNS)
+$grpPfx = New-Group (T 'gPfx') $Gx $topY $InnerW 214
+$lblPfxFile = New-Label (T 'lPfxFile') 12 24 120; $grpPfx.Controls.Add($lblPfxFile)
+$txtPfxFile = New-Text 140 24 400;                $grpPfx.Controls.Add($txtPfxFile)
+$btnPfxFile = New-Btn (T 'bBrowse') 550 23 130 24; $grpPfx.Controls.Add($btnPfxFile)
+$lblDrop = New-Label (T 'lDrop') 12 58 120;       $grpPfx.Controls.Add($lblDrop)
+$txtDrop = New-Text 140 58 400;                   $grpPfx.Controls.Add($txtDrop)
+$btnDrop = New-Btn (T 'bBrowse') 550 57 130 24;   $grpPfx.Controls.Add($btnDrop)
+$lblPfxPw = New-Label (T 'lPfxPw') 12 92 120;     $grpPfx.Controls.Add($lblPfxPw)
+$txtPfxPw = New-Text 140 92 250; $txtPfxPw.UseSystemPasswordChar = $true; $grpPfx.Controls.Add($txtPfxPw)
+$lblPwState = New-Label '' 402 92 280;            $grpPfx.Controls.Add($lblPwState)
+$lblHintPfx = New-Hint (T 'hintPfx') 12 130 ($InnerW - 24) 44; $grpPfx.Controls.Add($lblHintPfx)
+$grpPfx.Visible = $false
+$body.Controls.Add($grpPfx)
 
 # --------------------------------------------------------------- section: Certificate
 $grpCert = New-Group (T 'gCert') $Gx $topY $InnerW 88
@@ -249,7 +318,7 @@ $txtContact = New-Text 140 54 250;                $grpCert.Controls.Add($txtCont
 $chkStaging = New-Object System.Windows.Forms.CheckBox
 $chkStaging.Text = T 'cStaging'; $chkStaging.Location = New-Object System.Drawing.Point(410, 55); $chkStaging.Size = New-Object System.Drawing.Size(280, 22)
 $grpCert.Controls.Add($chkStaging)
-$form.Controls.Add($grpCert)
+$body.Controls.Add($grpCert)
 
 # --------------------------------------------------------------- section: DNS provider
 $grpDns = New-Group (T 'gDns') $Gx ($topY + 96) $InnerW 118
@@ -270,7 +339,7 @@ $lblApp   = New-Label (T 'lApp') 12 84 150;                   $grpDns.Controls.A
 $txtApp   = New-Text 170 84 280;                              $grpDns.Controls.Add($txtApp)
 $lblCred2 = New-Label 'Feld 2:' 12 84 160;                    $grpDns.Controls.Add($lblCred2)
 $txtCred2 = New-Text 180 84 480;                              $grpDns.Controls.Add($txtCred2)
-$form.Controls.Add($grpDns)
+$body.Controls.Add($grpDns)
 
 # --------------------------------------------------------------- section: Exchange
 $grpExch = New-Group (T 'gExch') $Gx ($topY + 224) $InnerW 118
@@ -281,9 +350,13 @@ $lblServices = New-Label (T 'lServices') 12 54 120; $grpExch.Controls.Add($lblSe
 $chkIIS  = New-Object System.Windows.Forms.CheckBox; $chkIIS.Text='IIS';  $chkIIS.Location=New-Object System.Drawing.Point(140,54); $chkIIS.Size=New-Object System.Drawing.Size(60,22);  $chkIIS.Checked=$true
 $chkSMTP = New-Object System.Windows.Forms.CheckBox; $chkSMTP.Text='SMTP';$chkSMTP.Location=New-Object System.Drawing.Point(210,54); $chkSMTP.Size=New-Object System.Drawing.Size(70,22); $chkSMTP.Checked=$true
 $grpExch.Controls.Add($chkIIS); $grpExch.Controls.Add($chkSMTP)
+$chkKeep = New-Object System.Windows.Forms.CheckBox; $chkKeep.Text = T 'cKeep'; $chkKeep.Location = New-Object System.Drawing.Point(300, 54); $chkKeep.Size = New-Object System.Drawing.Size(380, 22)
+$grpExch.Controls.Add($chkKeep)
+$tips = New-Object System.Windows.Forms.ToolTip; $tips.AutoPopDelay = 20000
+$chkSMTP.Add_CheckedChanged({ $chkKeep.Enabled = $chkSMTP.Checked })   # without SMTP there is nothing to leave alone
 $lblHome = New-Label (T 'lHome') 12 84 120; $grpExch.Controls.Add($lblHome)
 $txtHome = New-Text 140 84 520;             $grpExch.Controls.Add($txtHome)
-$form.Controls.Add($grpExch)
+$body.Controls.Add($grpExch)
 
 # --------------------------------------------------------------- section: Notifications (+ test mail)
 $grpNotify = New-Group (T 'gNotify') $Gx ($topY + 352) $InnerW 118
@@ -299,7 +372,7 @@ $txtWarn = New-Text 140 84 55;              $grpNotify.Controls.Add($txtWarn)
 $chkSuccess = New-Object System.Windows.Forms.CheckBox; $chkSuccess.Text = T 'cSuccess'; $chkSuccess.Location=New-Object System.Drawing.Point(210,84); $chkSuccess.Size=New-Object System.Drawing.Size(180,22); $chkSuccess.Checked=$true
 $grpNotify.Controls.Add($chkSuccess)
 $btnTestMail = New-Btn (T 'bTestMail') 510 82 170 26; $grpNotify.Controls.Add($btnTestMail)
-$form.Controls.Add($grpNotify)
+$body.Controls.Add($grpNotify)
 
 # --------------------------------------------------------------- section: Run now (manual, one-time path)
 $grpRun = New-Group (T 'gRun') $Gx ($topY + 480) $InnerW 90
@@ -307,7 +380,7 @@ $lblHintRun = New-Hint (T 'hintRun') 12 18 ($InnerW - 24) 28; $grpRun.Controls.A
 $w2 = [int](($InnerW - 24 - 8) / 2)
 $btnSetup = New-Btn (T 'bSetupAzure') 12 50 $w2 32; $btnSetup.Font = $boldFont; $grpRun.Controls.Add($btnSetup)
 $btnRenew = New-Btn (T 'bRenew') (12 + $w2 + 8) 50 $w2 32; $btnRenew.Font = $boldFont; $grpRun.Controls.Add($btnRenew)
-$form.Controls.Add($grpRun)
+$body.Controls.Add($grpRun)
 
 # --------------------------------------------------------------- section: Scheduled task (recommended)
 $grpTask = New-Group (T 'gTaskRec') $Gx ($topY + 578) $InnerW 122
@@ -322,12 +395,12 @@ $txtTaskTime = New-Text 575 52 90;                  $grpTask.Controls.Add($txtTa
 $wTask = [int](($InnerW - 24 - 8) / 2)
 $btnTaskAdd = New-Btn (T 'bTaskAdd') 12 84 $wTask 30; $btnTaskAdd.Font = $boldFont; $grpTask.Controls.Add($btnTaskAdd)
 $btnTaskDel = New-Btn (T 'bTaskDel') (12 + $wTask + 8) 84 $wTask 30; $grpTask.Controls.Add($btnTaskDel)
-$form.Controls.Add($grpTask)
+$body.Controls.Add($grpTask)
 
 # --------------------------------------------------------------- log (grows with the window)
 $logH = 150
-$logY = $topY + 708
-$grpLog = New-Group (T 'gLog') $Gx $logY $InnerW $logH   # no anchor: keep its gray margin on all sides
+$bodyH = $topY + 706
+$grpLog = New-Group (T 'gLog') $Gx 4 $InnerW $logH   # no anchor: keep its gray margin on all sides
 # RichTextBox, word wrap OFF: long lines stay on one line and a horizontal scrollbar
 # lets you scroll to their end. Scrollbars auto-hide (unlike a TextBox), so a short
 # log stays clean - the horizontal bar shows only when a line is too long, the vertical
@@ -342,11 +415,21 @@ $log.Font = New-Object System.Drawing.Font('Consolas', 8)
 $log.Location = New-Object System.Drawing.Point(12, 20)
 $log.Size = New-Object System.Drawing.Size(($InnerW - 24), ($logH - 32))
 $grpLog.Controls.Add($log)
-$form.Controls.Add($grpLog)
+$logPanel = New-Object System.Windows.Forms.Panel
+$logPanel.Dock = 'Bottom'; $logPanel.Height = $logH + 16
+$logPanel.Controls.Add($grpLog)
+$form.Controls.Add($logPanel)
+$body.BringToFront()   # docked last, so it gets the space between menu and log
 
-# fixed-size dialog: content sits inside a uniform gray margin on all four sides
-# (bottom margin = 14 px below the log group).
-$form.ClientSize = New-Object System.Drawing.Size($FormW, ($logY + $logH + 14))
+function Get-WindowHeight([int]$Needed, [int]$Available) { [math]::Max(420, [math]::Min($Needed, $Available)) }
+
+# The width leaves room for the scroll bar, so no horizontal one appears next to it.
+$bar = [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth
+$form.ClientSize = New-Object System.Drawing.Size(($FormW + $bar), ($menu.Height + $bodyH + $logPanel.Height))
+$fullHeight = $form.Height
+$form.MinimumSize = New-Object System.Drawing.Size($form.Width, 420)
+$form.MaximumSize = New-Object System.Drawing.Size($form.Width, $fullHeight)
+$form.Height = Get-WindowHeight $fullHeight ([System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Height)
 
 [void]$log.Handle   # force native handle so text appended before the form is shown is retained
 
@@ -402,9 +485,33 @@ function Set-ProviderView([string]$provider) {
     $c2 = [bool](-not $azure -and $f2); $lblCred2.Visible = $c2; $txtCred2.Visible = $c2
     if ($f1) { $lblCred1.Text = "$($f1.Label):"; $txtCred1.UseSystemPasswordChar = [bool]$f1.Secure }
     if ($f2) { $lblCred2.Text = "$($f2.Label):"; $txtCred2.UseSystemPasswordChar = [bool]$f2.Secure }
-    $btnSetup.Text = if ($azure) { T 'bSetupAzure' } else { T 'bSetupPrep' }
+    if (-not $rbPfx.Checked) { $btnSetup.Text = if ($azure) { T 'bSetupAzure' } else { T 'bSetupPrep' } }
 }
 $cboProvider.Add_SelectedIndexChanged({ Set-ProviderView $cboProvider.SelectedItem })
+
+# --------------------------------------------------------------- mode: ACME or PFX
+function Get-PfxPasswordPath {
+    # The same place the engine uses: Pfx.PasswordFile, else pfxpass.dat in the working directory.
+    $own = try { [string](Get-Content $ConfigPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json).Pfx.PasswordFile } catch { '' }
+    if ($own) { return $own }
+    return (Join-Path $(if ($txtHome.Text.Trim()) { $txtHome.Text.Trim() } else { 'C:\Tools\AcmeExchange' }) 'pfxpass.dat')
+}
+function Test-PfxPasswordStored { return [bool](Test-Path -LiteralPath (Get-PfxPasswordPath)) }
+function Update-PasswordState {
+    $stored = Test-PfxPasswordStored
+    $lblPwState.Text = if ($stored) { T 'pwStored' } else { T 'pwMissing' }
+    $lblPwState.ForeColor = if ($stored) { [System.Drawing.Color]::FromArgb(0, 110, 0) } else { [System.Drawing.Color]::Firebrick }
+}
+function Set-ModeView {
+    $pfx = $rbPfx.Checked
+    $grpPfx.Visible = $pfx; $grpCert.Visible = -not $pfx; $grpDns.Visible = -not $pfx
+    $lblHintRun.Text  = if ($pfx) { T 'hintRunPfx' }  else { T 'hintRun' }
+    $lblHintTask.Text = if ($pfx) { T 'hintTaskPfx' } else { T 'hintTask' }
+    $btnRenew.Text    = if ($pfx) { T 'bPfxRun' }     else { T 'bRenew' }
+    if ($pfx) { $btnSetup.Text = T 'bPfxPw'; Update-PasswordState } else { Set-ProviderView $cboProvider.SelectedItem }
+}
+$rbPfx.Add_CheckedChanged({ Set-ModeView })
+$txtHome.Add_Leave({ if ($rbPfx.Checked) { Update-PasswordState } })
 
 # --------------------------------------------------------------- apply language
 function Set-Language([string]$lang) {
@@ -421,10 +528,14 @@ function Set-Language([string]$lang) {
     $lblProvider.Text=T 'lProvider'; $lblSub.Text=T 'lSub'; $lblApp.Text=T 'lApp'; $lblSubHint.Text=T 'subHint'
     $lblServers.Text=T 'lServers'; $lblServices.Text=T 'lServices'; $lblHome.Text=T 'lHome'; $btnDiscover.Text=T 'bDiscover'
     $lblSmtp.Text=T 'lSmtp'; $lblFrom.Text=T 'lFrom'; $lblTo.Text=T 'lTo'; $lblWarn.Text=T 'lWarn'; $chkSuccess.Text=T 'cSuccess'; $btnTestMail.Text=T 'bTestMail'
-    $lblHintRun.Text=T 'hintRun'; $lblHintTask.Text=T 'hintTask'
+    $grpMode.Text=T 'gMode'; $rbAcme.Text=T 'rAcme'; $rbPfx.Text=T 'rPfx'
+    $grpPfx.Text=T 'gPfx'; $lblPfxFile.Text=T 'lPfxFile'; $lblDrop.Text=T 'lDrop'; $lblPfxPw.Text=T 'lPfxPw'; $lblHintPfx.Text=T 'hintPfx'
+    $btnPfxFile.Text=T 'bBrowse'; $btnDrop.Text=T 'bBrowse'
+    $chkKeep.Text=T 'cKeep'; $tips.SetToolTip($chkKeep, (T 'tipKeep'))
     $lblTaskName.Text=T 'lTaskName'; $lblTaskTime.Text=T 'lTaskTime'; $btnTaskAdd.Text=T 'bTaskAdd'; $btnTaskDel.Text=T 'bTaskDel'
-    $btnRenew.Text=T 'bRenew'
-    Set-ProviderView $cboProvider.SelectedItem   # refreshes the setup button + credential labels
+    Set-ProviderView $cboProvider.SelectedItem   # refreshes the credential labels
+    Set-ModeView                                 # texts of the run and task sections
+    Set-PfxCues
 }
 
 # --------------------------------------------------------------- config <-> form
@@ -436,6 +547,8 @@ function Set-FormFromConfig($cfg) {
     $svc = [string]$cfg.Exchange.Services
     $chkIIS.Checked   = $svc -match 'IIS'
     $chkSMTP.Checked  = $svc -match 'SMTP'
+    $chkKeep.Checked  = [bool]$cfg.Exchange.KeepDefaultSmtpCertificate   # missing in an older file: not ticked
+    $chkKeep.Enabled  = $chkSMTP.Checked
     $txtHome.Text     = [string]$cfg.Paths.Home
     $txtSmtp.Text     = [string]$cfg.Notify.SmtpServer
     $txtPort.Text     = [string]$cfg.Notify.Port
@@ -448,10 +561,16 @@ function Set-FormFromConfig($cfg) {
     $txtSub.Text      = [string]$cfg.Azure.SubscriptionId
     $txtApp.Text      = [string]$cfg.Azure.AppDisplayName
 
+    $txtDrop.Text     = [string]$cfg.Pfx.DropFolder
+    $rbPfx.Checked    = [bool]$cfg.Pfx.Enabled
+    $rbAcme.Checked   = -not $rbPfx.Checked
+
     # DNS provider + its view
     $prov = if ($cfg.Acme.PSObject.Properties['DnsProvider'] -and $cfg.Acme.DnsProvider) { [string]$cfg.Acme.DnsProvider } else { 'Azure' }
     if ($cboProvider.Items -contains $prov) { $cboProvider.SelectedItem = $prov } else { $cboProvider.SelectedItem = 'Azure' }
     Set-ProviderView $cboProvider.SelectedItem
+    Set-ModeView
+    Set-PfxCues
     # fill the non-secret credential fields from DnsPluginArgs (secrets are never stored here)
     if (-not ($cboProvider.SelectedItem -eq 'Azure') -and $cfg.Acme.PSObject.Properties['DnsPluginArgs'] -and $cfg.Acme.DnsPluginArgs) {
         $pa = $cfg.Acme.DnsPluginArgs
@@ -485,6 +604,9 @@ function Get-ConfigFromForm {
     $svc = @(); if ($chkIIS.Checked) { $svc += 'IIS' }; if ($chkSMTP.Checked) { $svc += 'SMTP' }; $svc += $otherServices
     $cfg.Exchange.Servers  = @(Split-Csv $txtServers.Text)
     $cfg.Exchange.Services = ($svc -join ',')
+    $cfg.Exchange.KeepDefaultSmtpCertificate = [bool]$chkKeep.Checked
+    $cfg.Pfx.Enabled    = [bool]$rbPfx.Checked
+    $cfg.Pfx.DropFolder = $txtDrop.Text.Trim()
     if ($txtHome.Text.Trim()) { $cfg.Paths.Home = $txtHome.Text.Trim() }
     $cfg.Notify.SmtpServer = $txtSmtp.Text.Trim()
     $p = 25; [void][int]::TryParse($txtPort.Text.Trim(), [ref]$p); $cfg.Notify.Port = $p
@@ -527,10 +649,12 @@ function Get-ProviderSecrets {
 
 function Save-GuiConfig {
     $cfg = Get-ConfigFromForm
+    $modeChanged = (Test-Path $ConfigPath) -and (Test-PfxConfig) -ne $rbPfx.Checked
     $dir = Split-Path $ConfigPath -Parent
     if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Force $dir | Out-Null }
     ($cfg | ConvertTo-Json -Depth 6) | Set-Content -Path $ConfigPath -Encoding UTF8
     Write-GuiLog ((T 'logSaved') -f $ConfigPath)
+    if ($modeChanged) { Write-GuiLog (T 'logModeTask') }
 }
 
 function Load-GuiConfig {
@@ -542,9 +666,15 @@ function Load-GuiConfig {
 }
 
 function Get-MissingInput {
-    <# Names of required fields that are empty or wrong. $For: 'Setup', 'Renew' or 'Task'. #>
-    param([string]$For, [bool]$PfxMode, [bool]$HasStoredOrder)
-    if (-not $PfxMode -or $For -ne 'Task') {
+    <# Names of required fields that are empty or wrong. $For: 'Setup', 'Renew' or 'Task'. In PFX mode
+       'Setup' stores the password and 'Renew' installs the file. #>
+    param([string]$For, [bool]$PfxMode, [bool]$HasStoredOrder, [bool]$HasStoredPassword)
+    if ($PfxMode) {
+        if ($txtDrop.Text.Trim() -and $txtDrop.Text.Trim() -notmatch '^([A-Za-z]:\\|\\\\[^\\]+\\)') { T 'vDrop' }
+        if ($For -eq 'Setup') { if (-not $txtPfxPw.Text.Length) { T 'vPfxPw' } }
+        elseif (-not $HasStoredPassword -or $txtPfxPw.Text.Length) { T 'vPfxPwStep' }
+        if ($For -eq 'Renew' -and $txtPfxFile.Text.Trim() -and -not (Test-Path -LiteralPath $txtPfxFile.Text.Trim() -PathType Leaf)) { (T 'vPfxFile') -f $txtPfxFile.Text.Trim() }
+    } else {
         if (-not @(Split-Csv $txtDomains.Text).Count) { T 'vDomains' }
         if ($txtContact.Text.Trim() -notmatch '^[^@\s]+@[^@\s]+$') { T 'vContact' }
     }
@@ -552,7 +682,7 @@ function Get-MissingInput {
     if (-not $chkIIS.Checked -and -not $chkSMTP.Checked) { T 'vServices' }
     if ($For -eq 'Task' -and $txtTaskTime.Text.Trim() -notmatch '^([01]?\d|2[0-3]):[0-5]\d$') { T 'vTime' }
     # The credentials are needed once; after the first certificate Posh-ACME keeps them.
-    if ($For -eq 'Renew' -and -not $HasStoredOrder) {
+    if (-not $PfxMode -and $For -eq 'Renew' -and -not $HasStoredOrder) {
         $boxes = @($txtCred1, $txtCred2)
         for ($i = 0; $i -lt @($script:CurFields).Count; $i++) {
             if (-not $boxes[$i].Text.Trim()) { (T 'vCred') -f $script:CurFields[$i].Label }
@@ -573,7 +703,7 @@ function Test-PfxConfig {
 }
 
 function Confirm-Input([string]$For) {
-    $missing = @(Get-MissingInput -For $For -PfxMode (Test-PfxConfig) -HasStoredOrder (Test-StoredOrder))
+    $missing = @(Get-MissingInput -For $For -PfxMode $rbPfx.Checked -HasStoredOrder (Test-StoredOrder) -HasStoredPassword (Test-PfxPasswordStored))
     if (-not $missing.Count) { return $true }
     $text = (T 'vIntro') + "`n`n- " + ($missing -join "`n- ")
     [void][System.Windows.Forms.MessageBox]::Show($text, (T 'vTitle'), 'OK', 'Warning')
@@ -593,17 +723,21 @@ function Start-Engine([string[]]$engineArgs) {
 # log WITHOUT blocking the UI: the child writes to temp files, and the WinForms timer
 # above tails them on the UI thread, so the window stays responsive and lines appear
 # as they arrive (instead of the window freezing and dumping everything at the end).
+function Get-ConsoleEncoding { [System.Text.Encoding]::GetEncoding([cultureinfo]::InstalledUICulture.TextInfo.OEMCodePage) }
 function Read-CaptureStream([string]$PathKey, [string]$PosKey) {
     $path = $script:Cap[$PathKey]
     if (-not $path -or -not (Test-Path $path)) { return }
     try {
         $fs = [System.IO.File]::Open($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
         [void]$fs.Seek([long]$script:Cap[$PosKey], [System.IO.SeekOrigin]::Begin)
-        $sr = New-Object System.IO.StreamReader($fs)
+        $sr = New-Object System.IO.StreamReader($fs, (Get-ConsoleEncoding))
         $text = $sr.ReadToEnd()
         $script:Cap[$PosKey] = $fs.Position
         $sr.Dispose(); $fs.Dispose()
-        if ($text) { ($text -split "`r?`n") | Where-Object { $_.Trim() } | ForEach-Object { Write-GuiLog $_ } }
+        if (-not $text) { return }
+        $script:Cap.Text += $text
+        # The plan is data for the confirmation, not for reading.
+        ($text -split "`r?`n") | Where-Object { $_.Trim() -and $_ -notlike 'PLAN:*' } | ForEach-Object { Write-GuiLog $_ }
     } catch { }
 }
 function Drain-Capture {
@@ -619,18 +753,76 @@ function Drain-Capture {
         elseif ($script:Cap.DoneMsg) { Write-GuiLog $script:Cap.DoneMsg }
         foreach ($k in 'Out', 'Err') { $p = $script:Cap[$k]; if ($p -and (Test-Path $p)) { Remove-Item $p -Force -ErrorAction SilentlyContinue } }
         $script:Cap.Proc = $null
+        $next = $script:Cap.OnDone; $script:Cap.OnDone = $null
+        if ($code -eq 0 -and $next) { try { & $next $script:Cap.Text } catch { Write-GuiLog ((T 'err') -f $_.Exception.Message) } }
     }
 }
-function Start-EngineCapture([string[]]$engineArgs, [string]$DoneMsg) {
+function Start-EngineCapture([string[]]$engineArgs, [string]$DoneMsg, [scriptblock]$OnDone) {
     if ($script:Cap.Proc -and -not $script:Cap.Proc.HasExited) { Write-GuiLog (T 'logBusy'); return }
     $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$EnginePath`"") + $engineArgs + @('-ConfigPath', "`"$ConfigPath`"")
     $out = Join-Path $env:TEMP ("acme-out-{0}.log" -f [guid]::NewGuid())
     $err = Join-Path $env:TEMP ("acme-err-{0}.log" -f [guid]::NewGuid())
     $script:Cap.Out = $out; $script:Cap.Err = $err; $script:Cap.OutPos = 0; $script:Cap.ErrPos = 0; $script:Cap.DoneMsg = $DoneMsg
+    $script:Cap.Text = ''; $script:Cap.OnDone = $OnDone
     $script:Cap.Proc = Start-Process powershell.exe -ArgumentList ($psArgs -join ' ') -WindowStyle Minimized -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
     # Reading the handle keeps it open; without that Windows PowerShell 5.1 returns no ExitCode later.
     $null = $script:Cap.Proc.Handle
     $logTimer.Start()
+}
+
+# --------------------------------------------------------------- PFX: store the password, show the plan, install
+function Save-PfxPassword {
+    <# The engine stores the password. It gets it in an environment variable, encrypted for this user:
+       neither the command line nor a file nor the log ever holds the text. #>
+    if ($script:Cap.Proc -and -not $script:Cap.Proc.HasExited) { Write-GuiLog (T 'logBusy'); return }
+    Write-GuiLog (T 'logPwStore')
+    $secure = New-Object System.Security.SecureString
+    foreach ($c in $txtPfxPw.Text.ToCharArray()) { $secure.AppendChar($c) }
+    try {
+        $env:ACME_PFX_PASSWORD = ConvertFrom-SecureString $secure
+        Start-EngineCapture @('-SetPfxPassword', '-NonInteractive') (T 'logPwDone') { $txtPfxPw.Clear(); Update-PasswordState }
+    } finally { $env:ACME_PFX_PASSWORD = $null; $secure.Dispose() }
+}
+
+function Get-PlanFromOutput([string]$Text) {
+    $line = @($Text -split "`r?`n" | Where-Object { $_ -like 'PLAN:*' })
+    if (-not $line.Count) { throw (T 'logNoPlan') }
+    return ($line[-1].Substring(5) | ConvertFrom-Json)
+}
+
+function Format-PfxPlan($Plan) {
+    (T 'pFile') -f $Plan.File
+    (T 'pSubject') -f $Plan.Subject, $Plan.NotAfter
+    (T 'pServers') -f (@($Plan.Servers) -join ', ')
+    (T 'pServices') -f $Plan.Services
+    if ($Plan.DefaultSmtp -eq 'kept') { T 'pSmtpKept' } elseif ($Plan.DefaultSmtp -eq 'replaced') { T 'pSmtpReplaced' }
+    if ($Plan.UpdateConnectors) { T 'pConnectors' }
+    $old = @($Plan.Old | Where-Object { $_ })
+    if (-not $Plan.RemoveOld) { T 'pOldKept' }
+    elseif ($Plan.OldError) { (T 'pOldError') -f $Plan.OldError }
+    elseif ($old.Count) { T 'pOld'; $old | ForEach-Object { "   $_" } }
+    else { T 'pOldNone' }
+}
+
+function Confirm-PfxPlan([string]$Text) {
+    # No is the default: an accidental Enter installs nothing.
+    [System.Windows.Forms.MessageBox]::Show($Text, (T 'mbPfxTitle'), 'YesNo', 'Warning', 'Button2') -eq 'Yes'
+}
+
+function Complete-PfxPlan([string]$Output) {
+    $plan = Get-PlanFromOutput $Output
+    if ($plan.Deployed) { Write-GuiLog (T 'logPfxDeployed'); return }
+    if (-not (Confirm-PfxPlan (((Format-PfxPlan $plan) -join "`n") + "`n`n" + (T 'mbPfxAsk')))) { Write-GuiLog (T 'logPfxNo'); return }
+    # Exactly the file that was checked, even if a newer one arrives in the drop folder meanwhile.
+    Start-Engine @('-ImportPfx', '-PfxPath', "`"$($plan.File)`"")
+    Write-GuiLog (T 'logPfxStarted')
+}
+
+function Start-PfxImport {
+    Write-GuiLog (T 'logPlan')
+    $a = @('-ImportPfx', '-PlanOnly', '-NonInteractive')
+    if ($txtPfxFile.Text.Trim()) { $a += @('-PfxPath', "`"$($txtPfxFile.Text.Trim())`"") }
+    Start-EngineCapture $a '' { param($output) Complete-PfxPlan $output }
 }
 
 function Invoke-Status { Write-GuiLog (T 'logStatus'); Start-EngineCapture @('-Status') }
@@ -691,11 +883,25 @@ $btnDiscover.Add_Click({
     } catch { Write-GuiLog ((T 'err') -f $_.Exception.Message) }
 })
 
+$btnPfxFile.Add_Click({
+    $dlg = New-Object System.Windows.Forms.OpenFileDialog
+    $dlg.Filter = T 'pfxFilter'; $dlg.CheckFileExists = $true
+    if ($dlg.ShowDialog($form) -eq 'OK') { $txtPfxFile.Text = $dlg.FileName }
+    $dlg.Dispose()
+})
+$btnDrop.Add_Click({
+    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+    if ($txtDrop.Text.Trim()) { $dlg.SelectedPath = $txtDrop.Text.Trim() }
+    if ($dlg.ShowDialog($form) -eq 'OK') { $txtDrop.Text = $dlg.SelectedPath }
+    $dlg.Dispose()
+})
+
 # Run now - Step 1: prepare Azure only (no certificate, no server change). Needs the device-code sign-in.
 $btnSetup.Add_Click({
     try {
         if (-not (Confirm-Input 'Setup')) { return }
         Save-GuiConfig
+        if ($rbPfx.Checked) { Save-PfxPassword; return }
         $r = [System.Windows.Forms.MessageBox]::Show((T 'mbSetupBody') + (T 'mbSetupTail'), (T 'mbSetupTitle'), 'YesNo', 'Question')
         if ($r -ne 'Yes') { return }
         $script:CfgWatchMtime = if (Test-Path $ConfigPath) { (Get-Item $ConfigPath).LastWriteTime } else { [datetime]'1970-01-01' }
@@ -710,6 +916,7 @@ $btnRenew.Add_Click({
     try {
         if (-not (Confirm-Input 'Renew')) { return }
         Save-GuiConfig
+        if ($rbPfx.Checked) { Start-PfxImport; return }
         $srv = (Split-Csv $txtServers.Text) -join ', '
         if ($chkStaging.Checked) { $detail = (T 'mbRenewStaging') -f $srv; $icon = 'Question' }
         else                     { $detail = (T 'mbRenewProd')    -f $srv; $icon = 'Warning' }
@@ -756,6 +963,11 @@ function Update-AppCue {
     $first = if ($d.Count) { $d[0] -replace '^\*\.', '' } else { 'contoso.com' }
     Set-Cue $txtApp "ACME-DNS-$first"
 }
+function Set-PfxCues {
+    Set-Cue $txtPfxFile (T 'cuePfxFile')
+    Set-Cue $txtDrop (Join-Path $(if ($txtHome.Text.Trim()) { $txtHome.Text.Trim() } else { 'C:\Tools\AcmeExchange' }) 'pfx')
+}
+$txtHome.Add_TextChanged({ Set-PfxCues })
 function Set-InitialCues {
     Set-Cue $txtContact 'acme@contoso.com'
     Set-Cue $txtDomains '*.contoso.com, contoso.com'
@@ -780,6 +992,9 @@ Write-GuiLog ((T 'logConfig') -f $ConfigPath)
 
 if ($SelfTest) {
     Write-Host 'GUI self-test: form built OK'
+    if ($env:ACMEGUI_HEIGHT) { $form.Height = Get-WindowHeight $fullHeight ([int]$env:ACMEGUI_HEIGHT) }   # dev-only: a low screen
+    $form.PerformLayout()
+    Write-Host ("Layout: height={0} log={1} of {2} scroll={3}" -f $form.Height, $logPanel.Bottom, $form.ClientSize.Height, ($body.DisplayRectangle.Height -gt $body.ClientSize.Height))
     if ($env:ACMEGUI_SHOT) {
         try {
             if ($env:ACMEGUI_FILLLOG) {

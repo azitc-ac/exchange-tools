@@ -54,8 +54,10 @@ function Invoke-SetupWizard { Write-Host 'CALL Setup' }
 function Invoke-Teardown { Write-Host 'CALL Teardown' }
 function Show-Status { Write-Host 'CALL Status' }
 function Invoke-PfxImport { Write-Host "CALL PfxImport skip=$($script:SkipInstall)" }
-function Set-PfxPasswordFile { param($Password) Write-Host 'CALL Password' }
-function New-CertFromPfx { param($Path) [pscustomobject]@{ Thumbprint = 'PFX1'; Subject = 'CN=mail.contoso.example' } }
+function Set-PfxPasswordFile { param($Password) Write-Host "CALL Password $(if ($Password) { (New-Object Management.Automation.PSCredential('x', $Password)).GetNetworkCredential().Password.Length } else { 'none' }) left=$([bool]$env:ACME_PFX_PASSWORD)" }
+function New-CertFromPfx { param($Path) if ($env:ACMETEST_BADPFX) { throw 'Wrong password' }
+    [pscustomobject]@{ Thumbprint = 'PFX1'; Subject = 'CN=mail.contoso.example'; NotAfter = [datetime]'2031-02-03'; PfxFile = 'C:\pfx\Müller.pfx' } }
+function Test-CertDeployed { param($Thumbprint) $false }
 function Send-Notification { param($Subject, $Body, $Level) Write-Host "CALL Mail $Subject" }
 function Write-EventLogEntry { param($Message, $Type, $Id) }
 function New-ScheduledTaskAction { param($Execute, $Argument) Write-Host "TASK $Argument" }
@@ -128,6 +130,22 @@ try {
     Run @() "4|$pfx|y"
     Check 'menu, PFX, yes: import' ($out -match 'CALL PfxImport')
 
+    # --- the way the GUI uses: plan first, password without a command line
+    Run @('-ImportPfx', '-PlanOnly', '-NonInteractive')
+    $plan = try { [regex]::Match($out, '(?m)^PLAN:(.*)$').Groups[1].Value | ConvertFrom-Json } catch { $null }
+    Check '-PlanOnly: names file, servers and what gets removed, installs nothing' ($plan.File -like 'C:\pfx\M*.pfx' -and @($plan.Servers) -contains 'EX01' -and "$($plan.Old)" -match 'OLD1' -and
+        $plan.NotAfter -eq '2031-02-03' -and $plan.Deployed -eq $false -and $plan.DefaultSmtp -eq 'replaced' -and $code -eq 0 -and $out -cnotmatch 'CALL|TASK|QUESTION')
+    $env:ACMETEST_BADPFX = '1'
+    Run @('-ImportPfx', '-PlanOnly', '-NonInteractive')
+    Check '-PlanOnly with a bad PFX: exit code 1, no error mail' ($code -eq 1 -and $out -match 'Wrong password' -and $out -cnotmatch 'CALL')
+    $env:ACMETEST_BADPFX = $null
+    $secure = New-Object Security.SecureString; foreach ($c in 'abcde'.ToCharArray()) { $secure.AppendChar($c) }
+    $env:ACME_PFX_PASSWORD = ConvertFrom-SecureString $secure
+    Run @('-SetPfxPassword', '-NonInteractive')
+    $env:ACME_PFX_PASSWORD = $null
+    Check 'password from the GUI arrives and is taken out of the environment' ($code -eq 0 -and $out -match 'CALL Password 5 left=False' -and $out -notmatch 'abcde')
+    Check 'storing the password creates the drop folder' (Test-Path "$work\pfx")
+
     # --- staging never reaches a server
     Run @() '2'
     Check 'menu, rehearsal: staging, not installed' ($out -match 'CALL Submit staging=True' -and $out -notmatch 'CALL Install')
@@ -151,7 +169,7 @@ try {
     Check 'no config, Enter: exit, nothing written' ($code -eq 0 -and $out -match 'Nothing was changed' -and -not (Test-Path $cfgPath))
 } finally {
     Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
-    $env:ACMETEST_ANSWERS = $null; $env:ACMETEST_OPERATOR = $null
+    $env:ACMETEST_ANSWERS = $null; $env:ACMETEST_OPERATOR = $null; $env:ACMETEST_BADPFX = $null; $env:ACME_PFX_PASSWORD = $null
 }
 
 # --- setup and paths, from the functions alone

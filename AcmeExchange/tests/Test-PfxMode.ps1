@@ -118,6 +118,7 @@ function Write-Log { param($Message, $Level = 'INFO') Write-Host "      $Message
 # stubs for everything that needs a real Exchange organisation
 $script:Calls = @{ Install = 0; Expiry = 0; Mail = 0 }
 $script:Deployed = $false
+$script:DefaultSmtpNotes = @{}
 $script:LastMailSubject = ''
 function Test-CertDeployed { param([string]$Thumbprint) return $script:Deployed }
 function Install-Certificate {
@@ -204,9 +205,11 @@ Check 'Get-MainDomain derives from the remembered subject' {
     $script:Config.Pfx.Subject = 'CN=acmepfxtest.example.net'
     (Get-MainDomain) -eq 'acmepfxtest.example.net'
 }
-Check 'Acme.Domains still wins when set' {
+Check 'domains left over from ACME: the imported certificate wins, except for -Renew' {
     $script:Config.Acme.Domains = @('mail.example.net')
-    $r = (Get-MainDomain) -eq 'mail.example.net'; $script:Config.Acme.Domains = @(); $r
+    $pfx = Get-MainDomain; $Renew = $true; $acme = Get-MainDomain; $Renew = $false
+    $script:Config.Acme.Domains = @()
+    $pfx -eq 'acmepfxtest.example.net' -and $acme -eq 'mail.example.net'
 }
 Check 'Get-MainDomainOrNull returns null instead of throwing' {
     $s = $script:Config.Pfx.Subject; $script:Config.Pfx.Subject = ''

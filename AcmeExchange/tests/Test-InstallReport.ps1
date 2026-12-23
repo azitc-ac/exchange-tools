@@ -34,6 +34,7 @@ $script:Logged = $null
 function Write-EventLogEntry { param([string]$Message, $Type, $Id) $script:Logged = $Message }
 function Send-Notification { param($Subject, $Body, $Level) }
 function Write-Log { param($Message, $Level) }
+$script:DefaultSmtpNotes = @{}
 $script:Config = [pscustomobject]@{ Notify = [pscustomobject]@{ SendSuccessMail = $true }; Exchange = [pscustomobject]@{ Services = 'IIS,SMTP' } }
 
 function New-Result($Connectors, $Removed, $Fallback) {

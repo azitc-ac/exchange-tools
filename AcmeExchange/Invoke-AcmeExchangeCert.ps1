@@ -29,6 +29,8 @@
                   Unattended: the password comes from -SetPfxPassword, never from a prompt.
                   Idempotent - a certificate already presented by every server is not reinstalled.
 
+                  With -PlanOnly it checks the file and shows what would change, nothing else.
+
     -SetPfxPassword  Store the PFX password once, DPAPI-encrypted for this machine, so the SYSTEM
                   task can read it. Interactive prompt, or -PfxPassword <securestring>.
 
@@ -61,6 +63,7 @@ param(
     [Parameter(ParameterSetName = 'Teardown')]    [switch]$Teardown,
     [Parameter(ParameterSetName = 'ImportPfx')]   [switch]$ImportPfx,
     [Parameter(ParameterSetName = 'ImportPfx')]   [string]$PfxPath,
+    [Parameter(ParameterSetName = 'ImportPfx')]   [switch]$PlanOnly,
     [Parameter(ParameterSetName = 'SetPfxPassword', Mandatory = $true)] [switch]$SetPfxPassword,
     [Parameter(ParameterSetName = 'SetPfxPassword')] [securestring]$PfxPassword,
     [switch]$Staging,
@@ -229,6 +232,7 @@ $script:LogFile         = $null
 $script:Config          = $null
 $script:MailPrefix      = '[ACME Exchange]'
 $script:UsedFallback    = @()
+$script:DefaultSmtpNotes = @{}     # per server, for the mail (only with KeepDefaultSmtpCertificate)
 $script:ExchangeLoaded  = $false
 $script:BundleRoot      = $null   # set by the GUI/exe launcher; else the script's own folder is used
 $script:NonInteractive  = [bool]$NonInteractive   # when set, Read-* helpers return their defaults (GUI-driven)
@@ -312,6 +316,9 @@ function Get-DefaultConfig {
             RemoveOldCertificate  = $true
             LoopbackBinding       = $true
             RestartTransportIfStale = $true
+            # $true: a new certificate gets SMTP, but the default SMTP certificate (internal transport
+            # certificate, TLS between the Exchange servers) stays the one it is.
+            KeepDefaultSmtpCertificate = $false
         }
         Notify   = [ordered]@{
             SmtpServer           = 'localhost'
@@ -758,6 +765,11 @@ function Test-PfxMode {
 function Get-MainDomain {
     # ACME mode: the first configured domain. PFX mode: the subject of the last imported certificate
     # (remembered in config), so -Status and the expiry check work without touching the PFX file.
+    # It comes first there: domains left over from ACME may name another certificate. An explicit
+    # -Renew always means the configured domain, also when a PFX has been imported since.
+    if ((Test-PfxMode) -and -not $Renew -and -not $ForceRenew -and $script:Config.PSObject.Properties['Pfx'] -and $script:Config.Pfx.Subject) {
+        return ($script:Config.Pfx.Subject -replace '^CN=', '')
+    }
     $domains = @()
     if ($script:Config.PSObject.Properties['Acme'] -and $script:Config.Acme.PSObject.Properties['Domains']) {
         $domains = @($script:Config.Acme.Domains | Where-Object { $_ })
@@ -830,7 +842,7 @@ function Install-CertificateOnServer {
     $provider = Get-KeyProviderInfo -Server $Server -Thumbprint $Thumbprint
     Write-Log "[$($Server.Name)] Key provider: $provider" INFO
 
-    # 2. Enable (and keep the server's own certificate as internal transport certificate)
+    # 2. Enable
     Enable-CertificateServices -Server $Server -Thumbprint $Thumbprint
 
     # 3. Loopback binding 127.0.0.1:443 (only if such a binding exists)
@@ -853,17 +865,115 @@ function Install-CertificateOnServer {
     return (Test-HttpsPresented -Server $Server -Thumbprint $Thumbprint)
 }
 
+function Test-KeepDefaultSmtp {
+    # A config.json without the entry keeps the behaviour it was written for.
+    $ex = $script:Config.Exchange
+    return [bool]($ex.PSObject.Properties['KeepDefaultSmtpCertificate'] -and $ex.KeepDefaultSmtpCertificate -and "$($ex.Services)" -match 'SMTP')
+}
+
+function Get-DomainControllerName {
+    # One domain controller for writing and reading back; another one may not have replicated yet.
+    try { return [string]([ADSI]'LDAP://RootDSE').dnsHostName } catch { return '' }
+}
+
+function Get-InternalTransportCertificate {
+    <# The default SMTP certificate of a server from AD (msExchServerInternalTLSCert); Exchange caches
+       it per session. $null when none is set, an object with Error when it cannot be read. #>
+    param([string]$ServerName, [string]$DomainController)
+    try {
+        $prefix = if ($DomainController) { "LDAP://$DomainController/" } else { 'LDAP://' }
+        $cfg = ([ADSI]"${prefix}RootDSE").configurationNamingContext.ToString()
+        $searcher = New-Object DirectoryServices.DirectorySearcher([ADSI]"$prefix$cfg", "(&(objectClass=msExchExchangeServer)(cn=$ServerName))")
+        [void]$searcher.PropertiesToLoad.Add('msexchserverinternaltlscert')
+        $hit = $searcher.FindOne()
+        if (-not $hit) { throw "Exchange server object '$ServerName' not found in AD." }
+        $raw = $hit.Properties['msexchserverinternaltlscert']
+        if (-not $raw -or $raw.Count -eq 0) { return $null }
+        $c = New-Object Security.Cryptography.X509Certificates.X509Certificate2(, [byte[]]$raw[0])
+        return [pscustomobject]@{ Thumbprint = $c.Thumbprint; NotAfter = $c.NotAfter; IsSelfSigned = ($c.Subject -eq $c.Issuer); Error = $null }
+    } catch { return [pscustomobject]@{ Thumbprint = ''; NotAfter = $null; IsSelfSigned = $false; Error = $_.Exception.Message } }
+}
+
+function Get-KeptTransportThumbprint {
+    <# Thumbprint that has to stay the default SMTP certificate of this server; empty when the setting
+       is off or none is set. Throws when it cannot be read. #>
+    param([string]$ServerName)
+    if (-not (Test-KeepDefaultSmtp)) { return '' }
+    $c = Get-InternalTransportCertificate -ServerName $ServerName
+    if (-not $c) { return '' }
+    if ($c.Error) { throw "The default SMTP certificate of $ServerName could not be read: $($c.Error)" }
+    return $c.Thumbprint
+}
+
+function Enable-SmtpWithoutDefault {
+    <#
+      Enables SMTP without -Force in a runspace that has no user interface. Exchange adds SMTP and the
+      right to read the key first and only then asks whether to overwrite the default SMTP certificate.
+      Nobody can answer there, so the question ends in an error and the default stays - also when the
+      script itself runs in a console. Returns that error as text; the caller checks the result.
+    #>
+    param([string]$ServerName, [string]$Thumbprint, [string]$DomainController)
+    $ps = [powershell]::Create()
+    try {
+        [void]$ps.AddScript({
+            param($ServerName, $Thumbprint, $DomainController)
+            $ErrorActionPreference = 'Stop'
+            Add-PSSnapin Microsoft.Exchange.Management.PowerShell.SnapIn -ErrorAction Stop
+            $p = @{ Server = $ServerName; Thumbprint = $Thumbprint; Services = 'SMTP' }
+            if ($DomainController) { $p.DomainController = $DomainController }
+            Enable-ExchangeCertificate @p -WarningAction SilentlyContinue -ErrorAction Stop
+        }.ToString()).AddArgument($ServerName).AddArgument($Thumbprint).AddArgument($DomainController)
+        try { [void]$ps.Invoke() } catch { return $_.Exception.GetBaseException().Message }
+        if ($ps.Streams.Error.Count) { return $ps.Streams.Error[0].ToString() }
+        return ''
+    } finally { $ps.Dispose() }
+}
+
 function Enable-CertificateServices {
     <#
       Enable-ExchangeCertificate -Services ... -Force. With SMTP, -Force also makes the certificate the
-      internal transport certificate (server-to-server TLS) - that is the Exchange default behaviour
-      and is intentionally left as is. Event 12017 ("internal transport certificate will expire soon")
-      is therefore expected with short-lived certificates; the renewal job keeps it from expiring.
+      internal transport certificate (server-to-server TLS). Event 12017 ("internal transport
+      certificate will expire soon") is therefore expected with short-lived certificates; the renewal
+      job keeps it from expiring. With Exchange.KeepDefaultSmtpCertificate that role stays where it is.
     #>
     param([pscustomobject]$Server, [string]$Thumbprint)
     $ex = $script:Config.Exchange
-    Enable-ExchangeCertificate -Server $Server.Name -Thumbprint $Thumbprint -Services $ex.Services -Force -WarningAction SilentlyContinue -ErrorAction Stop
+    if (-not (Test-KeepDefaultSmtp)) {
+        Enable-ExchangeCertificate -Server $Server.Name -Thumbprint $Thumbprint -Services $ex.Services -Force -WarningAction SilentlyContinue -ErrorAction Stop
+        Write-Log "[$($Server.Name)] Enable-ExchangeCertificate -Services $($ex.Services) done." OK
+        return
+    }
+
+    $dc     = Get-DomainControllerName
+    $before = Get-InternalTransportCertificate -ServerName $Server.Name -DomainController $dc
+    $other  = @("$($ex.Services)" -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -ne 'SMTP' }) -join ','
+    if ($other) { Enable-ExchangeCertificate -Server $Server.Name -Thumbprint $Thumbprint -Services $other -Force -WarningAction SilentlyContinue -ErrorAction Stop }
+    $answer = Enable-SmtpWithoutDefault -ServerName $Server.Name -Thumbprint $Thumbprint -DomainController $dc
+    # The error of the unanswered question is expected, so only the result counts.
+    $cert = @(Get-ExchangeCertificate -Server $Server.Name -ErrorAction Stop) | Where-Object { $_.Thumbprint -eq $Thumbprint }
+    if (-not $cert -or "$($cert.Services)" -notmatch 'SMTP') { throw "SMTP could not be enabled for $Thumbprint. Exchange reported: $answer" }
     Write-Log "[$($Server.Name)] Enable-ExchangeCertificate -Services $($ex.Services) done." OK
+
+    $after = Get-InternalTransportCertificate -ServerName $Server.Name -DomainController $dc
+    $level = 'OK'
+    if (-not $before) { $note = 'none was set before; nothing to keep' }
+    elseif ($before.Error) { $level = 'WARN'; $note = "could not be read, so it is not confirmed that it stayed: $($before.Error)" }
+    elseif ($after -and $after.Error) { $level = 'WARN'; $note = "could not be read back, so it is not confirmed that it stayed: $($after.Error)" }
+    elseif ($after -and $after.Thumbprint -eq $before.Thumbprint) { $note = "unchanged ($($before.Thumbprint), valid until $($before.NotAfter.ToString('yyyy-MM-dd')))" }
+    else {
+        $problem = ''
+        try { Enable-ExchangeCertificate -Server $Server.Name -Thumbprint $before.Thumbprint -Services SMTP -Force -WarningAction SilentlyContinue -ErrorAction Stop }
+        catch { $problem = $_.Exception.Message }
+        if ($problem) { $level = 'ERROR'; $note = "was changed and could not be set back to $($before.Thumbprint): $problem" }
+        else { $level = 'WARN'; $note = "was changed by Exchange and has been set back to $($before.Thumbprint)" }
+    }
+    # A default that expires is not renewed by anyone while this setting is on.
+    if ($before -and -not $before.Error -and (-not $before.IsSelfSigned -or $before.NotAfter -lt (Get-Date).AddDays(60))) {
+        if ($level -eq 'OK') { $level = 'WARN' }
+        $note += '. It is not a long-lived self-signed certificate: move this role with Repair-ExchangeSmtpCertificate.ps1 -RestoreSelfSignedDefault (ExchangeCertFix) before it expires'
+    }
+    Write-Log "[$($Server.Name)] Default SMTP certificate: $note." $level
+    $script:DefaultSmtpNotes[$Server.Name] = $note
 }
 
 function Get-KeyProviderInfo {
@@ -944,6 +1054,12 @@ function Confirm-SmtpPresented {
     if ($script:Config.Exchange.Services -notmatch 'SMTP') { return }
     foreach ($s in $Servers) {
         $fqdn = $s.Fqdn
+        $kept = try { Get-KeptTransportThumbprint -ServerName $s.Name } catch { '' }
+        if ($kept -and $kept -ne $Thumbprint -and (Test-StartTls -HostName $fqdn -Port 25) -ieq $kept) {
+            # Connectors without TlsCertificateName may keep presenting the default; a restart changes nothing.
+            Write-Log "[$($s.Name)] SMTP :25 presents the default SMTP certificate, which the configuration leaves unchanged. Connectors that name the new certificate use the new one." INFO
+            continue
+        }
         $fn = ${function:Test-StartTls}   # see Test-HttpsPresented: captured, not looked up by name
         $probe = { & $fn -HostName $fqdn -Port 25 }.GetNewClosure()
         $ok = Wait-ForThumbprint -Expected $Thumbprint -Probe $probe -Attempts 3 -DelaySeconds 5
@@ -1034,9 +1150,14 @@ function Remove-SupersededCertificates {
     $candidates = @()
     try {
         foreach ($s in $Servers) {
+            $kept = Get-KeptTransportThumbprint -ServerName $s.Name
             $old = @(Get-ExchangeCertificate -Server $s.Name -ErrorAction Stop | Where-Object {
                 $_.Subject -eq $subject -and $_.Thumbprint -ne $NewCert.Thumbprint -and $_.Issuer -ne $_.Subject
             })
+            if ($kept -and @($old | Where-Object { $_.Thumbprint -eq $kept }).Count) {
+                Write-Log "[$($s.Name)] $kept is not removed: it is the default SMTP certificate, which the configuration leaves unchanged." WARN
+                $old = @($old | Where-Object { $_.Thumbprint -ne $kept })
+            }
             foreach ($o in $old) { $candidates += [pscustomobject]@{ Server = $s; Cert = $o } }
         }
     } catch {
@@ -1236,6 +1357,24 @@ function Protect-PfxPath {
     } catch { Write-Log "Could not harden ACL on ${Path}: $($_.Exception.Message)" WARN }
 }
 
+function New-DropFolder {
+    $s = Get-PfxSettings
+    if (Test-Path $s.DropFolder) { return }
+    New-Item -ItemType Directory -Path $s.DropFolder -Force | Out-Null
+    Protect-PfxPath -Path $s.DropFolder
+    Write-Log "Drop folder for PFX files created: $($s.DropFolder)" OK
+}
+
+function Receive-PfxPassword {
+    <# The GUI hands the password over in an environment variable, encrypted for the signed-in user
+       (ConvertFrom-SecureString). A command line would show up in the process list and in auditing. #>
+    $value = $env:ACME_PFX_PASSWORD
+    $env:ACME_PFX_PASSWORD = $null
+    if (-not $value) { return $null }
+    try { return (ConvertTo-SecureString -String $value -ErrorAction Stop) }
+    catch { throw 'The password handed over by the GUI could not be decrypted. Run -SetPfxPassword as the user who started the GUI.' }
+}
+
 function Resolve-PfxFile {
     <# Explicit -PfxPath wins; otherwise the newest *.pfx in the drop folder. #>
     param([string]$Path)
@@ -1245,8 +1384,7 @@ function Resolve-PfxFile {
     }
     $s = Get-PfxSettings
     if (-not (Test-Path $s.DropFolder)) {
-        New-Item -ItemType Directory -Path $s.DropFolder -Force | Out-Null
-        Protect-PfxPath -Path $s.DropFolder
+        New-DropFolder
         throw "Drop folder $($s.DropFolder) was empty (just created). Put the PFX there and run again."
     }
     $f = Get-ChildItem $s.DropFolder -Filter *.pfx -File -ErrorAction SilentlyContinue |
@@ -1385,6 +1523,16 @@ function Move-ImportedPfx {
     Write-Log "PFX moved out of the drop folder: $dest" OK
 }
 
+function Show-PfxPlan {
+    <# Checks the PFX and prints the plan as one line of JSON for the GUI. Installs nothing. #>
+    $cert = New-CertFromPfx -Path $PfxPath
+    $plan = Get-InstallPlanData -Subject $cert.Subject -NewThumbprint $cert.Thumbprint
+    $plan.File     = $cert.PfxFile
+    $plan.NotAfter = $cert.NotAfter.ToString('yyyy-MM-dd')
+    $plan.Deployed = [bool](Test-CertDeployed $cert.Thumbprint)
+    Write-Host "PLAN:$([pscustomobject]$plan | ConvertTo-Json -Compress)"
+}
+
 function Invoke-PfxImport {
     <# Same deployment pipeline as -Renew, but the certificate comes from a file instead of ACME. #>
     $cert = New-CertFromPfx -Path $PfxPath
@@ -1438,7 +1586,7 @@ Issuer:      $($Result.Issuer)
 Thumbprint:  $($Result.Thumbprint)
 Valid until: $($Result.NotAfter)
 Servers:     $($Result.Servers -join ', ')
-Services:    $($script:Config.Exchange.Services)
+Services:    $($script:Config.Exchange.Services)$(foreach ($n in $script:DefaultSmtpNotes.Keys) { "`r`nDefault SMTP certificate on ${n}: $($script:DefaultSmtpNotes[$n])" })
 
 Connectors updated: $(if ($conn.Count) { "`r`n  " + ($conn -join "`r`n  ") } else { 'none' })
 Old certificates removed: $(if ($rem.Count) { "`r`n  " + ($rem -join "`r`n  ") } else { 'none' })
@@ -1474,6 +1622,9 @@ function Get-BoundCertificateStatus {
             $c = $store | Where-Object { $_.Thumbprint -ieq $tp } | Select-Object -First 1
             if ($c) { $days += [math]::Floor(($c.NotAfter - (Get-Date)).TotalDays) } else { $days += -1 }
         }
+        # With the default SMTP certificate left alone, :25 may rightly present that one.
+        $kept = try { Get-KeptTransportThumbprint -ServerName $srv.Name } catch { '' }
+        $smtpOk = $smtpTp -and ($smtpTp -ieq $httpsTp -or ($kept -and $smtpTp -ieq $kept))
         $rows += [pscustomobject]@{
             Server    = $srv.Name
             Https     = if ($httpsTp) { $httpsTp } else { 'FAIL' }
@@ -1481,7 +1632,7 @@ function Get-BoundCertificateStatus {
             DaysLeft  = ($days | Measure-Object -Minimum).Minimum
             IISFlag   = if ($flag) { $flag.Thumbprint } else { '-' }
             FlagExp   = if ($flag) { $flag.NotAfter.ToString('yyyy-MM-dd') } else { '-' }
-            Consistent = ($httpsTp -and $flag -and $httpsTp -ieq $flag.Thumbprint -and $smtpTp -ieq $httpsTp)
+            Consistent = ($httpsTp -and $flag -and $httpsTp -ieq $flag.Thumbprint -and $smtpOk)
         }
     }
     return $rows
@@ -1712,6 +1863,7 @@ function Show-Status {
     }
     Write-Host ''
     Write-Host 'Presented certificates (probe) vs. Exchange IIS flag (metadata):'
+    if (Test-KeepDefaultSmtp) { Write-Host 'Default SMTP certificate: left unchanged at each renewal (Exchange.KeepDefaultSmtpCertificate); :25 may present it.' }
     Get-BoundCertificateStatus | Format-Table Server, Https, Smtp, DaysLeft, IISFlag, FlagExp, Consistent -AutoSize -Wrap | Out-String | Write-Host
     Connect-ExchangeManagement
     if ($md) {
@@ -2004,6 +2156,10 @@ function Step-ExchangeParams {
     $Cfg.Exchange.Servers = Read-List 'Servers to install the certificate on (this server is handled first)' $def
     foreach ($s in $Cfg.Exchange.Servers) { if ($all -notcontains $s.ToUpper()) { throw "'$s' is not a mailbox server in this organization." } }
     $Cfg.Exchange.Services = Read-Default 'Exchange services (IIS,SMTP recommended; also IMAP,POP)' $Cfg.Exchange.Services
+    if ($Cfg.Exchange.Services -match 'SMTP') {
+        Write-Host '  Exchange servers encrypt mail between each other with the default SMTP certificate. The self-signed one is enough for that.'
+        $Cfg.Exchange.KeepDefaultSmtpCertificate = Read-YesNo 'Leave the default SMTP certificate unchanged? (No: the new certificate takes over this role)' ([bool]$Cfg.Exchange.KeepDefaultSmtpCertificate)
+    }
     $Cfg.Exchange.PrivateKeyExportable = Read-YesNo 'Mark private key exportable (allows repair/export later)?' ([bool]$Cfg.Exchange.PrivateKeyExportable)
     $Cfg.Exchange.UpdateConnectors = Read-YesNo 'Update TlsCertificateName on send/receive connectors that reference this subject?' ([bool]$Cfg.Exchange.UpdateConnectors)
     $Cfg.Exchange.RemoveOldCertificate = Read-YesNo 'Remove superseded certificates with the same subject after successful install?' ([bool]$Cfg.Exchange.RemoveOldCertificate)
@@ -2313,26 +2469,43 @@ function Resolve-RunMode {
     throw 'No mode given, nothing was done. Pass one of: -Status, -Renew, -ForceRenew, -ImportPfx, -InstallTask, -Setup, -TestMail, -RemoveTask, -SetPfxPassword, -Teardown.'
 }
 
-function Get-InstallPlan {
-    <# What an installation will change, as text lines. Read-only. #>
+function Get-InstallPlanData {
+    <# What an installation will change. Read-only. The menu shows it as text, the GUI in its own words. #>
     param([string]$Subject, [string]$NewThumbprint)
     $ex = $script:Config.Exchange
-    "Certificate : $Subject"
-    "Servers     : $(@($ex.Servers) -join ', ')"
-    "Services    : $($ex.Services) (also becomes the internal transport certificate when SMTP is included)"
+    $old = @(); $problem = ''
+    if ($ex.RemoveOldCertificate) {
+        try {
+            Connect-ExchangeManagement
+            foreach ($n in $ex.Servers) {
+                $kept = Get-KeptTransportThumbprint -ServerName $n
+                $old += @(Get-ExchangeCertificate -Server $n -ErrorAction Stop | Where-Object {
+                    $_.Subject -eq $Subject -and $_.Issuer -ne $_.Subject -and $_.Thumbprint -ne $NewThumbprint -and $_.Thumbprint -ne $kept
+                } | ForEach-Object { "$n $($_.Thumbprint) (until $($_.NotAfter.ToString('yyyy-MM-dd')))" })
+            }
+        } catch { $problem = $_.Exception.Message }
+    }
+    [ordered]@{
+        Subject = $Subject; Servers = @($ex.Servers); Services = [string]$ex.Services
+        DefaultSmtp = $(if (Test-KeepDefaultSmtp) { 'kept' } elseif ("$($ex.Services)" -match 'SMTP') { 'replaced' } else { 'none' })
+        UpdateConnectors = [bool]$ex.UpdateConnectors; RemoveOld = [bool]$ex.RemoveOldCertificate; Old = @($old); OldError = $problem
+    }
+}
+
+function Get-InstallPlan {
+    param([string]$Subject, [string]$NewThumbprint)
+    $p = Get-InstallPlanData -Subject $Subject -NewThumbprint $NewThumbprint
+    "Certificate : $($p.Subject)"
+    "Servers     : $($p.Servers -join ', ')"
+    "Services    : $($p.Services)"
+    if ($p.DefaultSmtp -eq 'kept') { 'Default SMTP: stays the certificate it is' }
+    if ($p.DefaultSmtp -eq 'replaced') { 'Default SMTP: the new certificate becomes the internal transport certificate' }
     'Interruption: a short iisreset on each server'
-    if ($ex.UpdateConnectors) { 'Connectors  : TlsCertificateName is moved to the new certificate where it names this subject' }
-    if (-not $ex.RemoveOldCertificate) { 'Old ones    : kept'; return }
-    try {
-        Connect-ExchangeManagement
-        $old = @()
-        foreach ($n in $ex.Servers) {
-            $old += @(Get-ExchangeCertificate -Server $n -ErrorAction Stop | Where-Object {
-                $_.Subject -eq $Subject -and $_.Issuer -ne $_.Subject -and $_.Thumbprint -ne $NewThumbprint
-            } | ForEach-Object { "$n $($_.Thumbprint) (until $($_.NotAfter.ToString('yyyy-MM-dd')))" })
-        }
-        if ($old.Count) { 'Removed after a successful installation:'; $old | ForEach-Object { "   $_" } } else { 'Old ones    : none with this subject' }
-    } catch { "Old ones    : certificates with the same subject are removed, the list could not be read: $($_.Exception.Message)" }
+    if ($p.UpdateConnectors) { 'Connectors  : TlsCertificateName is moved to the new certificate where it names this subject' }
+    if (-not $p.RemoveOld) { 'Old ones    : kept' }
+    elseif ($p.OldError) { "Old ones    : certificates with the same subject are removed, the list could not be read: $($p.OldError)" }
+    elseif ($p.Old.Count) { 'Removed after a successful installation:'; $p.Old | ForEach-Object { "   $_" } }
+    else { 'Old ones    : none with this subject' }
 }
 
 function Confirm-Install {
@@ -2476,15 +2649,19 @@ try {
             'TestMail'       { Send-Notification -Subject 'Test notification' -Body "Manual test from $(Get-LocalServerName)." -Level Info }
             'InstallTask'    { Register-RenewalTask }
             'RemoveTask'     { Unregister-RenewalTask }
-            'SetPfxPassword' { Set-PfxPasswordFile -Password $PfxPassword }
-            'ImportPfx'      { Invoke-PfxImport }
+            'SetPfxPassword' {
+                if (-not $PfxPassword) { $PfxPassword = Receive-PfxPassword }
+                Set-PfxPasswordFile -Password $PfxPassword
+                New-DropFolder
+            }
+            'ImportPfx'      { if ($PlanOnly) { Show-PfxPlan } else { Invoke-PfxImport } }
             'Renew'          { Invoke-Renewal }
         }
     }
 } catch {
     $msg = "$($_.Exception.Message)`r`n`r`nAt: $($_.InvocationInfo.PositionMessage)"
     Write-Log $msg ERROR
-    if ($script:Config -and $runMode -in @('Renew', 'ImportPfx')) {
+    if ($script:Config -and $runMode -in @('Renew', 'ImportPfx') -and -not $PlanOnly) {
         Write-EventLogEntry -Message $msg -Type Error -Id 9001
         Send-Notification -Subject "ERROR during certificate renewal on $(Get-LocalServerName)" -Body $msg -Level Error
     }

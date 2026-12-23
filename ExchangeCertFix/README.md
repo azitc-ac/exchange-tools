@@ -77,7 +77,8 @@ Back End gebundene) – auch wenn sonst nichts zu beheben ist.
 
 > **Zusammen mit AcmeExchange:** [AcmeExchange](../AcmeExchange/) macht sein Zertifikat bei jeder
 > Erneuerung wieder zum Standard (`Enable-ExchangeCertificate -Force`). Wer hier auf das selbstsignierte
-> zurückstellt, muss das nach der nächsten Erneuerung mit `-RestoreSelfSignedDefault` wiederholen.
+> zurückstellt, setzt dort „Standard-SMTP-Zertifikat unverändert lassen“
+> (`Exchange.KeepDefaultSmtpCertificate`), dann bleibt es dabei.
 
 **Nach 5 Jahren:** Microsoft erneuert per `Get-ExchangeCertificate <Thumbprint> |
 New-ExchangeCertificate -Force -PrivateKeyExportable $true`. Der Klon übernimmt aber die Dienste

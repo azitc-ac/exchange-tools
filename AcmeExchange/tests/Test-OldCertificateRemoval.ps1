@@ -21,7 +21,7 @@ function Check([string]$Name, $Ok) {
     if ($Ok) { $script:pass++; Write-Output "  OK   $Name" } else { $script:fail++; Write-Output "  FEHL $Name" }
 }
 $ast = [Management.Automation.Language.Parser]::ParseFile($Engine, [ref]$null, [ref]$null)
-foreach ($fn in 'Update-ConnectorCertificates', 'Remove-SupersededCertificates') {
+foreach ($fn in 'Update-ConnectorCertificates', 'Remove-SupersededCertificates', 'Test-KeepDefaultSmtp', 'Get-KeptTransportThumbprint') {
     $def = $ast.Find({ param($a) $a -is [Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq $fn }, $true)
     . ([scriptblock]::Create($def.Extent.Text))
 }

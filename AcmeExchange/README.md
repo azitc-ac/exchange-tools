@@ -18,13 +18,19 @@ WinForms front-end for the engine. The menu bar has **File** (load / save config
 
 The window is grouped into sections (English UI labels):
 
+- **Where does the certificate come from?** - **Let's Encrypt (ACME)** or **Import an existing PFX**.
+  The choice decides which of the following sections you see and what the scheduled task does.
+  After changing it, create the task again.
+- **Import a PFX** (PFX mode only) - PFX file (empty = the newest one in the drop folder), drop folder
+  and the PFX password. See [In the GUI](#in-the-gui).
 - **Certificate (ACME)** - Domains (comma-separated), Contact e-mail, and **Staging** (test
   certificate, no installation).
 - **DNS provider** - pick the provider. **Azure** shows the Subscription ID (leave empty to
   auto-detect from the zone) and the App display name; the other providers show their API
   credential fields (e.g. a Cloudflare token). Secret fields are never written to `config.json`.
 - **Exchange** - Servers (comma-separated) with **Discover** (fills the list from
-  `Get-ExchangeServer`), Services (IIS / SMTP), Working directory.
+  `Get-ExchangeServer`), Services (IIS / SMTP), **Leave the default SMTP certificate unchanged**
+  (see [Default SMTP certificate](#default-smtp-certificate)), Working directory.
 - **Notifications** - SMTP server:port, Sender, Recipient(s) (comma-separated), warn days,
   **Send success mail**, and **Send test mail**.
 - **Run now (manual)** - **1. Set up Azure (once)** (labelled **1. Prepare (once)** for non-Azure
@@ -35,10 +41,11 @@ The window is grouped into sections (English UI labels):
   This is the intended steady state: create the task once and it renews + installs automatically;
   the manual buttons above are only for the first run or ad-hoc runs.
 - **Log** - streams engine output live without freezing the window. If an action fails, the last line
-  says so with the exit code.
+  says so with the exit code. On a low screen (small RDP session) the sections above scroll and the
+  log stays in view; the window height can be changed.
 
 Saving changes only what the window shows. Settings made elsewhere (for example
-`RemoveOldCertificate`, `UpdateConnectors`, IMAP/POP services or the PFX mode) keep their value.
+`RemoveOldCertificate`, `UpdateConnectors` or IMAP/POP services) keep their value.
 
 A fresh clone shows grey example placeholders as fill-in help; real defaults (`localhost:25`,
 14 warn days, IIS + SMTP, the task name and `03:00`) are already filled in.
@@ -70,7 +77,7 @@ The engine is one script with these modes:
 | `-Setup`       | Interactive, re-runnable wizard - **preparation only**. For **Azure**: creates an Entra app registration with a **certificate credential (no secret)** and a least-privilege **DNS TXT Contributor** role scoped to your DNS zone(s); for the other providers it only prepares Exchange and config. Collects Exchange and mail settings and writes `config.json`. It does **not** issue a certificate or register the task - that is `-Renew` (GUI: "2. Get + install certificate") and `-InstallTask`. |
 | `-Renew`       | Runs daily as SYSTEM. Renews when due (Posh-ACME `Submit-Renewal`), installs on all configured Exchange servers, verifies with real TLS handshakes, updates connector `TlsCertificateName`, removes the superseded certificate, sends a success mail. Otherwise checks expiry and warns. |
 | `-ForceRenew`  | Force a new certificate now (also re-installs everywhere). |
-| `-ImportPfx`   | **Install a PFX issued elsewhere - no ACME, no DNS, no Azure.** Takes `-PfxPath`, or the newest `*.pfx` in the drop folder, and runs the exact same deployment pipeline as `-Renew`. Unattended: the password comes from `-SetPfxPassword`. See [Importing a PFX instead of using ACME](#importing-a-pfx-instead-of-using-acme). |
+| `-ImportPfx`   | **Install a PFX issued elsewhere - no ACME, no DNS, no Azure.** Takes `-PfxPath`, or the newest `*.pfx` in the drop folder, and runs the exact same deployment pipeline as `-Renew`. With `-PlanOnly` it only checks the file and prints what would change (one line of JSON after `PLAN:`). Unattended: the password comes from `-SetPfxPassword`. See [Importing a PFX instead of using ACME](#importing-a-pfx-instead-of-using-acme). |
 | `-SetPfxPassword` | Store the PFX password once, DPAPI-encrypted for this machine, so the SYSTEM task can read it without a prompt. |
 | `-Status`      | Presented certificates per server (probe) vs. Exchange metadata, connectors, order state, task state. |
 | `-TestMail`    | Send a test notification. |
@@ -108,7 +115,17 @@ uses - import, enable, loopback binding, `iisreset`, TLS verification, connector
 `TlsCertificateName`, removal of the superseded certificate, backup, notification mail. Nothing
 about Azure, DNS or Posh-ACME is touched.
 
-### One-time setup
+### In the GUI
+
+1. Choose **Import an existing PFX**, fill in servers and services, type the password and press
+   **1. Store password (once)**. The password is stored encrypted for this computer. It is never
+   written to the log and never appears on a command line.
+2. Pick a file or put it into the drop folder and press **2. Check + install PFX**. The file is checked
+   first. Then you see certificate, servers, services and the certificates that will be removed, and
+   confirm. No is the default; until then nothing has changed.
+3. **Create task**: from then on every new PFX in the drop folder is installed without asking.
+
+### One-time setup on the command line
 
 ```powershell
 # 1. store the PFX password for this machine (once; the SYSTEM task reads it back)
@@ -240,10 +257,8 @@ Submit-Renewal                      (Posh-ACME renews only inside the renewal wi
         -> this is the step that grants NETWORK SERVICE read access to the private key
            (Transport runs as Network Service; "could not load the certificate ..." otherwise)
         -> -Force also makes the certificate the internal transport certificate (Exchange
-           default behaviour, left as is). Expect event 12017 "internal transport certificate
+           default behaviour; see "Default SMTP certificate" to switch it off). Expect event 12017 "internal transport certificate
            will expire soon" with 90-day certificates; the renewal job keeps it from expiring.
-           Using the self-signed certificate for that role instead (ExchangeCertFix,
-           -RestoreSelfSignedDefault) lasts only until the next renewal, then repeat it.
      3. manual 127.0.0.1:443 http.sys binding updated if one exists
      4. iisreset X /noforce                                   (remote via RPC)
      5. verify: SslStream against :443 and STARTTLS against :25 must present the new thumbprint
@@ -259,6 +274,28 @@ Submit-Renewal                      (Posh-ACME renews only inside the renewal wi
    backup PFX (last N kept), event log 9000, success mail
 any failure -> event log 9001, error mail, old certificate stays bound, exit 1
 ```
+
+### Default SMTP certificate
+
+Exchange servers encrypt mail between each other with the default SMTP certificate (internal transport
+certificate). By default each new certificate takes over this role. Microsoft considers the self-signed
+one sufficient: *"Typically, you don't need to replace the default certificate with a certificate from a
+commercial CA for the purpose of encrypting internal SMTP traffic."*
+([Enable-ExchangeCertificate](https://learn.microsoft.com/powershell/module/exchangepowershell/enable-exchangecertificate))
+
+Set `Exchange.KeepDefaultSmtpCertificate` to `true` in `config.json`, tick **Leave the default SMTP
+certificate unchanged** in the GUI, or answer Yes in `-Setup`, and `-Renew` and `-ImportPfx` leave that
+role alone. Without the entry, also in older config files, the behaviour is unchanged. With it:
+
+- The new certificate still gets SMTP and the right to read its key. Exchange is asked **without**
+  `-Force` in a place where nobody can answer its question about overwriting, so the default stays.
+- The default is read from AD before and after. Should it have changed anyway, it is set back.
+- An old certificate that still is the default is not removed.
+- Connectors without a `TlsCertificateName` may keep presenting the default on port 25. That is not
+  reported as an error. Hybrid connectors name their certificate and use the new one.
+- Nobody renews the default for you. If it is not a long-lived self-signed one, log and mail say so. Move
+  the role once with `Repair-ExchangeSmtpCertificate.ps1 -RestoreSelfSignedDefault`
+  ([ExchangeCertFix](../ExchangeCertFix/)).
 
 ### Why the connector step matters
 

@@ -59,7 +59,8 @@ try {
 } finally { $form.Close(); $form.Dispose() }
 
 # saving keeps everything the form does not show, and required fields are checked first
-foreach ($fn in 'New-Config', 'Split-Csv', 'Get-ConfigFromForm', 'Get-MissingInput', 'Drain-Capture', 'Read-CaptureStream', 'Start-EngineCapture') {
+foreach ($fn in 'New-Config', 'Split-Csv', 'Get-ConfigFromForm', 'Get-MissingInput', 'Drain-Capture', 'Read-CaptureStream', 'Start-EngineCapture',
+              'Get-ConsoleEncoding', 'Save-PfxPassword', 'Get-PlanFromOutput', 'Format-PfxPlan', 'Complete-PfxPlan', 'Start-PfxImport', 'Get-WindowHeight') {
     . ([scriptblock]::Create($ast.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq $fn }, $false).Extent.Text))
 }
 function T([string]$key) { if ($key -in 'vCred', 'cfgUnreadable', 'logFailed') { "$key {0}" } else { $key } }
@@ -72,6 +73,7 @@ $txtSmtp = Box 'localhost'; $txtPort = Box '25'; $txtFrom = Box ''; $txtTo = Box
 $txtTaskName = Box 'Task'; $txtTaskTime = Box '03:00'; $txtCred1 = Box ''; $txtCred2 = Box ''
 $chkIIS = Tick $true; $chkSMTP = Tick $true; $chkSuccess = Tick $true; $chkStaging = Tick $false
 $cboProvider = [pscustomobject]@{ SelectedItem = 'Azure' }
+$chkKeep = Tick $false; $rbPfx = Tick $true; $txtDrop = Box ''; $txtPfxFile = Box ''; $txtPfxPw = Box ''
 $ConfigPath = Join-Path ([IO.Path]::GetTempPath()) ("acme-gui-{0}.json" -f [guid]::NewGuid())
 try {
     @{ Acme = @{ Server = 'LE_STAGE'; KeyLength = '4096'; Domains = @('x') }; Azure = @{ AppId = 'app'; AuthCertWarnDays = 30; DnsZoneIds = @('zone') }
@@ -81,6 +83,11 @@ try {
     $c = Get-ConfigFromForm
     Check 'saving keeps the switches of the installation' (-not $c.Exchange.RemoveOldCertificate -and -not $c.Exchange.UpdateConnectors -and -not $c.Exchange.PrivateKeyExportable)
     Check 'saving keeps the PFX mode and its text' ($c.Pfx.Enabled -and $c.Pfx.Subject -eq 'CN=Müller')
+    Check 'a config without the switch for the default SMTP certificate: off' ($c.Exchange.KeepDefaultSmtpCertificate -eq $false)
+    $chkKeep.Checked = $true; $rbPfx.Checked = $false; $txtDrop.Text = ' D:\pfx '
+    $d = Get-ConfigFromForm
+    Check 'switch, mode and drop folder are stored' ($d.Exchange.KeepDefaultSmtpCertificate -eq $true -and $d.Pfx.Enabled -eq $false -and $d.Pfx.DropFolder -eq 'D:\pfx')
+    $chkKeep.Checked = $false; $rbPfx.Checked = $true; $txtDrop.Text = ''
     Check 'saving keeps the other settings' ($c.Notify.UseSsl -and $c.Paths.BackupKeep -eq 9 -and $c.Acme.KeyLength -eq '4096' -and $c.Azure.AppId -eq 'app' -and $c.Azure.AuthCertWarnDays -eq 30 -and $c.Own.Note -eq 1)
     Check 'services the form does not show stay' ($c.Exchange.Services -eq 'IIS,SMTP,IMAP')
     Check 'the form wins for what it shows' ((@($c.Acme.Domains) -join ',') -eq 'mail.contoso.example' -and (@($c.Exchange.Servers) -join ',') -eq 'EX01')
@@ -97,6 +104,21 @@ try {
     $script:CurFields = @((Get-DnsProviders)['Cloudflare'].Fields)
     Check 'missing credentials are named until an order exists' ((@(Get-MissingInput 'Renew' $false $false) -match 'vCred').Count -eq 1 -and -not (@(Get-MissingInput 'Renew' $false $true) -match 'vCred').Count)
 
+    $script:CurFields = @(); $txtServers.Text = 'EX01'; $txtTaskTime.Text = '03:00'; $txtDomains.Text = ''; $txtContact.Text = ''
+    Check 'PFX mode: storing needs a password, installing a stored one' ((@(Get-MissingInput 'Setup' $true $false $false) -join ',') -eq 'vPfxPw' -and
+        (@(Get-MissingInput 'Renew' $true $false $false) -join ',') -eq 'vPfxPwStep' -and -not @(Get-MissingInput 'Renew' $true $false $true).Count)
+    $txtPfxPw.Text = 'x'
+    Check 'PFX mode: a typed password has to be stored first' ((@(Get-MissingInput 'Renew' $true $false $true) -join ',') -eq 'vPfxPwStep')
+    $txtPfxPw.Text = ''; $txtDrop.Text = 'pfx'
+    Check 'PFX mode: a relative drop folder is refused' ((@(Get-MissingInput 'Task' $true $false $true) -join ',') -eq 'vDrop')
+    $txtDrop.Text = ''
+
+    # Child processes run without a window of their own; their command lines are written down.
+    $script:started = @()
+    function Start-Process { param($FilePath, $ArgumentList, $WindowStyle, [switch]$PassThru, $RedirectStandardOutput, $RedirectStandardError)
+        $script:started += "$ArgumentList"
+        Microsoft.PowerShell.Management\Start-Process $FilePath -ArgumentList $ArgumentList -NoNewWindow -PassThru -RedirectStandardOutput $RedirectStandardOutput -RedirectStandardError $RedirectStandardError }
+
     # the result line follows the exit code of the engine
     $logTimer = New-Object System.Windows.Forms.Timer
     $engine = $EnginePath; $EnginePath = [IO.Path]::ChangeExtension($ConfigPath, 'ps1')
@@ -107,7 +129,52 @@ try {
         [void]$script:Cap.Proc.WaitForExit(30000); Drain-Capture
         Check "exit code $n is reported as $(if ($n) { 'failed' } else { 'done' })" (($script:lines -join ',') -eq $(if ($n) { "logFailed $n" } else { 'done' }))
     }
+
+    # PFX: password, plan, confirmation
+    function Update-PasswordState { $script:state++ }
+    function Start-Engine($engineArgs) { $script:installed += "$engineArgs" }
+    function Confirm-PfxPlan($Text) { $script:asked += $Text; $script:yes }
+    function Wait-Capture { [void]$script:Cap.Proc.WaitForExit(30000); Drain-Capture }
+    [IO.File]::WriteAllText($EnginePath, 'param([switch]$SetPfxPassword, [switch]$NonInteractive, $ConfigPath) $s = ConvertTo-SecureString $env:ACME_PFX_PASSWORD; "length $($s.Length)"')
+    $script:lines = @(); $script:started = @(); $script:state = 0; $script:Cap = @{ Proc = $null }
+    $txtPfxPw = New-Object System.Windows.Forms.TextBox; $txtPfxPw.Text = 'geheim-77'
+    Save-PfxPassword
+    $handed = $env:ACME_PFX_PASSWORD
+    Wait-Capture
+    Check 'the password reaches the engine' ($script:lines -contains 'length 9' -and $script:lines -contains 'logPwDone')
+    Check 'the password is neither on the command line nor in the log nor left in the environment' (
+        $script:started.Count -eq 1 -and "$($script:started) $($script:lines)" -notmatch 'geheim' -and -not $handed)
+    Check 'after storing: box empty, state refreshed' ($txtPfxPw.Text -eq '' -and $script:state -eq 1)
+
+    $json = '{"Subject":"CN=mail.contoso.example","Servers":["EX01"],"Services":"IIS,SMTP","DefaultSmtp":"kept","UpdateConnectors":true,"RemoveOld":true,"Old":["EX01 OLD1"],"OldError":"","File":"C:\\pfx\\a b.pfx","NotAfter":"2031-02-03","Deployed":false}'
+    foreach ($case in @(@($false, 0), @($true, 1))) {
+        [IO.File]::WriteAllText($EnginePath, "param([switch]`$ImportPfx, [switch]`$PlanOnly, [switch]`$NonInteractive, `$PfxPath, `$ConfigPath) Write-Host 'checking'; Write-Host 'PLAN:$json'")
+        $script:lines = @(); $script:asked = @(); $script:installed = @(); $script:yes = $case[0]
+        Start-PfxImport; Wait-Capture
+        Check "plan answered with $(if ($case[0]) { 'Yes' } else { 'No' }): $($case[1]) installation(s)" ($script:asked.Count -eq 1 -and $script:installed.Count -eq $case[1])
+    }
+    Check 'the plan names certificate, server and what is removed' ($script:asked[0] -match 'pSmtpKept' -and $script:asked[0] -match 'EX01 OLD1')
+    Check 'exactly the checked file is installed' ($script:installed[0] -eq '-ImportPfx -PfxPath "C:\pfx\a b.pfx"')
+    Check 'the raw plan stays out of the log' (-not @($script:lines -match 'PLAN:').Count -and $script:lines -contains 'checking')
+    $script:asked = @(); $script:installed = @(); Complete-PfxPlan ('PLAN:' + $json.Replace('"Deployed":false', '"Deployed":true'))
+    Check 'already presented by all servers: no question, no installation' (-not $script:asked.Count -and -not $script:installed.Count)
+    [IO.File]::WriteAllText($EnginePath, 'param([switch]$ImportPfx, [switch]$PlanOnly, [switch]$NonInteractive, $ConfigPath) exit 1')
+    Start-PfxImport; Wait-Capture
+    Check 'the check fails: no question, no installation' (-not $script:asked.Count -and -not $script:installed.Count)
+    Remove-Item function:Start-Process
     Remove-Item $EnginePath; $EnginePath = $engine
+
+    # low screen: the window fits and the log stays in view
+    $confirm = $ast.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq 'Confirm-PfxPlan' }, $false).Extent.Text
+    Check 'No is the default of the confirmation' ($confirm -match "'Button2'")
+    foreach ($h in 600, 5000) {
+        $env:ACMEGUI_HEIGHT = $h
+        $layout = (& powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $Setup -SelfTest -ConfigPath "$ConfigPath.none" -EnginePath $engine 2>&1 | Out-String)
+        $m = [regex]::Match($layout, 'Layout: height=(\d+) log=(\d+) of (\d+) scroll=(\w+)')
+        $okay = $m.Success -and [int]$m.Groups[1].Value -le $h -and [int]$m.Groups[2].Value -le [int]$m.Groups[3].Value -and $m.Groups[4].Value -eq "$($h -eq 600)"
+        Check "screen height ${h}: window fits, log in view, scrolling only when needed ($($m.Value))" $okay
+    }
+    $env:ACMEGUI_HEIGHT = $null
 } finally { Remove-Item $ConfigPath -Force -ErrorAction SilentlyContinue }
 
 Write-Output "  $script:pass passed, $script:fail failed"
