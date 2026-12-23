@@ -54,33 +54,52 @@ Check 'Delete mit Häkchen: mit NDR' ($win.Tag -and $win.Tag.WithNdr -eq $true)
 $win = New-DeleteAllDialog -Queue 'q' -Count 1; $t = Get-Teile $win; $t.Ndr.IsChecked = $false; Invoke-Klick $t.Loeschen
 Check 'Delete ohne Häkchen: ohne NDR' ($win.Tag -and $win.Tag.WithNdr -eq $false)
 
+$t = Get-Teile (New-DeleteAllDialog -Queue (1..12 | ForEach-Object { "EX01\$_" }) -Count 99)
+Check 'mehrere Warteschlangen: Anzahl, zehn Namen und Rest' ($t.Text -match 'these 12 queues' -and $t.Text -match 'EX01\\10' -and $t.Text -notmatch 'EX01\\11' -and $t.Text -match '2 more')
+
 # Löschblock mit nachgebildeten Cmdlets
+foreach ($f in 'Invoke-ForEachItem') {
+    $def = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq $f }, $true)
+    . ([scriptblock]::Create($def.Extent.Text))
+}
+function Show-ItemError { param($Verb, $Total, $Failed, $Kind) $script:gemeldet = @($Failed) }
+$lauf = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.AssignmentStatementAst] -and $a.Left.Extent.Text -eq '$runOnQueues' }, $true).Right.Extent.Text
+$runOnQueues = [scriptblock]::Create($lauf.Substring(1, $lauf.Length - 2))
 $zuweisung = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.AssignmentStatementAst] -and $a.Left.Extent.Text -eq '$doDeleteAllMessages' }, $true)
 $text = $zuweisung.Right.Extent.Text
 $block = [scriptblock]::Create($text.Substring(1, $text.Length - 2))
-function Show-DeleteAllDialog { param($Queue, $Count, $Owner) $script:wahl }
-function Get-Message { param($Queue, $ResultSize) $n = if ("$ResultSize" -eq 'Unlimited') { 1500 } else { 1000 }; 1..$n }
+# Während der Dialog offen ist, ändert die automatische Aktualisierung die Auswahl.
+function Show-DeleteAllDialog { param($Queue, $Count, $Owner) $script:gefragt = "$($Queue -join '|') $Count"; $dataGrid.SelectedItems = @([pscustomobject]@{ Identity = 'EX01\fremd'; MessageCount = 1 }); $script:wahl }
+function Get-Message { [CmdletBinding()] param($Queue, $ResultSize) $script:queues += $Queue; $n = if ("$ResultSize" -eq 'Unlimited') { 1500 } else { 1000 }; 1..$n }
 function Remove-Message {
-    param([Parameter(ValueFromPipeline)]$Nachricht, $WithNDR, [switch]$Confirm)
-    process { $script:geloescht++; $script:ndr = $WithNDR }
+    [CmdletBinding()] param([Parameter(ValueFromPipeline)]$Nachricht, $WithNDR, [switch]$Confirm)
+    process { if ($Nachricht -eq $script:klemmt) { Write-Error 'nicht gefunden'; return }; $script:geloescht++; $script:ndr = $WithNDR }
 }
-$dataGrid = [pscustomobject]@{ SelectedItem = [pscustomobject]@{ Identity = 'EX01\7'; MessageCount = 1500 } }
+$auswahl = @([pscustomobject]@{ Identity = 'EX01\7'; MessageCount = 1500 }, [pscustomobject]@{ Identity = 'EX01\8'; MessageCount = 20 })
+$dataGrid = [pscustomobject]@{ SelectedItems = $auswahl }
+$selectedQueues = { $dataGrid.SelectedItems | ForEach-Object { $_.Identity } }
 $combo = [pscustomobject]@{ SelectedItem = 'EX01'; Text = '' }
 $txtStatus = [pscustomobject]@{ Text = '' }
 $window = $null
 $loadQueues = { }
 
+$script:queues = @(); $script:klemmt = 0
 $script:geloescht = 0; $script:wahl = $null; & $block
 Check 'ohne Wahl wird nichts gelöscht' ($script:geloescht -eq 0)
-$script:geloescht = 0; $script:wahl = @{ WithNdr = $false }; & $block
-Check 'alle Nachrichten, auch über 1000' ($script:geloescht -eq 1500)
+$dataGrid.SelectedItems = $auswahl; $script:geloescht = 0; $script:wahl = @{ WithNdr = $false }; & $block
+Check 'Dialog nennt alle markierten Warteschlangen und die Summe' ($script:gefragt -eq 'EX01\7|EX01\8 1520')
+Check 'geleert wird, was im Dialog stand' (($script:queues -join '|') -eq 'EX01\7|EX01\8')
+Check 'alle Nachrichten, auch über 1000' ($script:geloescht -eq 3000)
 Check 'NDR-Angabe kommt an' ($script:ndr -eq $false)
+
+$dataGrid.SelectedItems = $auswahl; $script:klemmt = 5; $script:geloescht = 0; & $block
+Check 'eine klemmt: übrige gelöscht, Fehler je Warteschlange gemeldet' ($script:geloescht -eq 2998 -and $script:gemeldet.Count -eq 2 -and $script:gemeldet[0] -match 'EX01\\7.*1 message.*nicht gefunden')
 
 $jaNein = @($baum.FindAll({ param($a) $a -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $a.Value -eq 'YesNoCancel' }, $true))
 Check 'kein Dialog mit Ja/Nein/Abbrechen' ($jaNein.Count -eq 0)
 
 if ($Bild) {
-    $win = New-DeleteAllDialog -Queue 'EX01\Submission' -Count 42
+    $win = New-DeleteAllDialog -Queue 'EX01\Submission', 'EX01\7', 'EX02\Unreachable' -Count 42
     $win.WindowStartupLocation = 'Manual'; $win.Left = -5000; $win.Show(); $win.UpdateLayout()
     $flaeche = $win.Content
     $breite = [int]($flaeche.ActualWidth + 32); $hoehe = [int]($flaeche.ActualHeight + 32)

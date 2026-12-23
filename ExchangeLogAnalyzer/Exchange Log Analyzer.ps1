@@ -147,6 +147,33 @@ public class AnalyzerCore
         }
     }
 
+    // Exchange setzt ein Feld in Anfuehrungszeichen, sobald es ein Komma enthaelt, und verdoppelt
+    // Anfuehrungszeichen darin. Fehlt das schliessende Zeichen, zaehlt jedes Komma.
+    public static string[] SplitCsv(string line)
+    {
+        if (line.IndexOf('"') < 0) return line.Split(',');
+        var felder = new List<string>();
+        var sb = new System.Text.StringBuilder();
+        bool inQuotes = false, start = true;
+        for (int i = 0; i < line.Length; i++)
+        {
+            char c = line[i];
+            if (inQuotes)
+            {
+                if (c != '"') sb.Append(c);
+                else if (i + 1 < line.Length && line[i + 1] == '"') { sb.Append('"'); i++; }
+                else inQuotes = false;
+            }
+            else if (c == ',') { felder.Add(sb.ToString()); sb.Clear(); start = true; continue; }
+            else if (c == '"' && start) inQuotes = true;
+            else sb.Append(c);
+            start = false;
+        }
+        if (inQuotes) return line.Split(',');
+        felder.Add(sb.ToString());
+        return felder.ToArray();
+    }
+
     // ------------------------------------------------------------------ SMTP Receive
     public static SmtpViews ParseSmtpFile(string path, string connectorFilter, string dateFrom, string dateTo)
     { return ParseSmtpFile(path, connectorFilter, dateFrom, dateTo, null); }
@@ -192,7 +219,7 @@ public class AnalyzerCore
                 if (line.IndexOf("EHLO", StringComparison.OrdinalIgnoreCase) < 0 &&
                     line.IndexOf("HELO", StringComparison.OrdinalIgnoreCase) < 0) continue;
 
-                var parts = line.Split(',');
+                var parts = SplitCsv(line);
                 int need = Math.Max(iConn, Math.Max(iRemote, iData));
                 if (parts.Length <= need) continue;
 
@@ -254,8 +281,8 @@ public class AnalyzerCore
     }
 
     // ------------------------------------------------------------------ Message Tracking
-    //  Felder vor message-subject (Index 18) lassen sich direkt ansprechen. Alles ab dort
-    //  verschiebt sich, weil ein Betreff Kommas enthalten darf: off = parts.Length - totalF.
+    //  SplitCsv haelt Kommas innerhalb eines Feldes zusammen. off faengt nur noch Zeilen ab,
+    //  in denen ein Betreff mit Komma ohne Anfuehrungszeichen steht: off = parts.Length - totalF.
     public static TrackViews ParseTrackFile(string path, string dateFrom, string dateTo)
     { return ParseTrackFile(path, dateFrom, dateTo, null); }
     public static TrackViews ParseTrackFile(string path, string dateFrom, string dateTo, ParseRun run)
@@ -293,7 +320,7 @@ public class AnalyzerCore
                     continue;
                 }
 
-                var parts = line.Split(',');
+                var parts = SplitCsv(line);
                 if (parts.Length <= iEv) continue;
                 int off = Math.Max(0, parts.Length - totalF);
 
@@ -332,7 +359,6 @@ public class AnalyzerCore
                     if (parts.Length > ri)
                     {
                         string raw = parts[ri];
-                        if (raw.Length > 1 && raw[0] == '"') raw = raw.Substring(1, raw.Length - 2);
                         foreach (var a in raw.Split(';'))
                         {
                             string addr = a.Trim();
@@ -347,7 +373,6 @@ public class AnalyzerCore
                     if (parts.Length > si)
                     {
                         string addr = parts[si].Trim();
-                        if (addr.Length > 1 && addr[0] == '"') addr = addr.Substring(1, addr.Length - 2);
                         if (addr.Length > 0) Bump(v.Sender, addr, 1, 0, 1);
                     }
                 }

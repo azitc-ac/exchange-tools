@@ -42,7 +42,7 @@ function Get-TargetMailboxName {
 
 # Get all Level-1 folders (direct children of root)
 Write-Host "`nFetching Level-1 public folders..." -ForegroundColor Green
-$level1Folders = @(Get-PublicFolder -Recurse |
+$level1Folders = @(Get-PublicFolder -Recurse -ResultSize Unlimited -ErrorAction Stop |
     Where-Object { $_.ParentPath -eq "\" } |
     Select-Object Name, ParentPath)
 
@@ -85,7 +85,7 @@ foreach ($folder in $level1Folders) {
 
     # Check subfolders
     try {
-        $subfolders = @(Get-PublicFolder -Identity $sourcePath -Recurse -ErrorAction Stop |
+        $subfolders = @(Get-PublicFolder -Identity $sourcePath -Recurse -ResultSize Unlimited -ErrorAction Stop |
             Where-Object { $_.ParentPath -like "$sourcePath*" -and $_.ParentPath -ne $sourcePath })
 
         foreach ($subfolder in $subfolders) {
@@ -142,6 +142,7 @@ Write-Host ""
 
 $successCount = 0
 $failCount = 0
+$incompleteCount = 0
 
 # Batch migrate each Level-1 folder
 foreach ($folder in $level1Folders) {
@@ -173,8 +174,15 @@ foreach ($folder in $level1Folders) {
 
     # Call migration script
     try {
-        & $migrationScript @params
-        $successCount++
+        $outcome = & $migrationScript @params -PassThru | Where-Object { $_.Status } | Select-Object -Last 1
+        if ($outcome.Status -in 'OK', 'Preview') { $successCount++ }
+        else {
+            $incompleteCount++
+            $reason = if ($outcome.Status -eq 'Incomplete') {
+                "{0} item(s) failed, {1} oversized, {2} folder(s) with errors" -f $outcome.ItemsFailed, $outcome.ItemsOversized, $outcome.FoldersFailed
+            } else { 'cancelled or no result' }
+            Write-Host ("Incomplete: {0}: {1}" -f $sourcePath, $reason) -ForegroundColor Yellow
+        }
     } catch {
         Write-Host ("Error migrating {0}: {1}" -f $sourcePath, $_.Exception.Message) -ForegroundColor Red
         $failCount++
@@ -189,10 +197,11 @@ Write-Host ("=" * 80) -ForegroundColor Green
 Write-Host "Batch Migration Summary" -ForegroundColor Green
 Write-Host ("=" * 80) -ForegroundColor Green
 Write-Host ("  Successful   : {0}" -f $successCount) -ForegroundColor $(if ($successCount -eq $level1Folders.Count) { 'Green' } else { 'Yellow' })
+Write-Host ("  Incomplete   : {0}" -f $incompleteCount) -ForegroundColor $(if ($incompleteCount -gt 0) { 'Yellow' } else { 'Green' })
 Write-Host ("  Failed       : {0}" -f $failCount) -ForegroundColor $(if ($failCount -gt 0) { 'Red' } else { 'Green' })
 Write-Host ("  Total        : {0}" -f $level1Folders.Count)
 Write-Host ""
 
-if ($failCount -gt 0) {
+if ($failCount -gt 0 -or $incompleteCount -gt 0) {
     exit 1
 }

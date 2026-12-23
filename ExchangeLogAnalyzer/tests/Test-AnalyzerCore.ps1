@@ -18,10 +18,12 @@
 .EXAMPLE
     powershell.exe -STA -ExecutionPolicy Bypass -File .\tests\Test-AnalyzerCore.ps1
 #>
+[CmdletBinding()]
+param([string]$Skript)
 $ErrorActionPreference = 'Stop'
 
 $root   = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path $MyInvocation.MyCommand.Path -Parent }
-$script = Join-Path (Split-Path $root -Parent) 'Exchange Log Analyzer.ps1'
+$script = if ($Skript) { $Skript } else { Join-Path (Split-Path $root -Parent) 'Exchange Log Analyzer.ps1' }
 if (-not (Test-Path $script)) { throw "Skript nicht gefunden: $script" }
 
 # ohne Fenster laden
@@ -64,6 +66,18 @@ $trackLines = @(
 )
 [IO.File]::WriteAllLines($trackFile, $trackLines, (New-Object Text.UTF8Encoding $false))
 
+# Kommas VOR dem Betreff: im source-context (Feld 5) und im recipient-status (Feld 13)
+$kommaFile = Join-Path $dir 'MSGTRK20260903-1.LOG'
+$vorBetreff = (New-TrackLine '2026-09-03T08:00:00.000Z' 'EX01' 'RECEIVE' 'e@x.test' 4000 '"Betreff, mit ""Zitat"""' 's3@x.test').
+    Replace(',SMTP,Default', ',"08DD;2026-09-03T08:00:00.000Z;0, ClientSubmitTime:",Default').Replace('250 2.1.5', '"250 2.1.5, queued"')
+$ohneZeichen = New-TrackLine '2026-09-04T08:00:00.000Z' 'EX01' 'RECEIVE' 'f@x.test' 700 'Alt, ohne Zeichen' 's4@x.test'
+[IO.File]::WriteAllLines($kommaFile, @($trackLines[0], $trackLines[1], $vorBetreff, $ohneZeichen), (New-Object Text.UTF8Encoding $false))
+$smtpKomma = Join-Path $dir 'RECV20260903-1.LOG'
+[IO.File]::WriteAllLines($smtpKomma, @(
+    '#Fields: date-time,connector-id,session-id,sequence-number,local-endpoint,remote-endpoint,event,data,context'
+    '2026-09-03T08:00:00.000Z,"EX01\Relay, intern",08DD,1,192.0.2.5:25,198.51.100.77:51000,<,EHLO mail.partner.test,'
+), (New-Object Text.UTF8Encoding $false))
+
 # ── Testdaten: SMTP Receive ──────────────────────────────────────────────────────
 $smtpFile = Join-Path $dir 'RECV20260901-1.LOG'
 $smtpLines = @(
@@ -90,6 +104,15 @@ $iisLines = @(
 [IO.File]::WriteAllLines($iisFile, $iisLines, (New-Object Text.UTF8Encoding $false))
 
 # ══ Message Tracking ═════════════════════════════════════════════════════════════
+'--- Kommas innerhalb eines Feldes ---'
+$k = [AnalyzerCore]::ParseTrackFile($kommaFile, '', '')
+Test-Wert 'Komma vor dem Betreff: Empfaenger'       'e@x.test,f@x.test' ((@($k.Recipient.Keys) | Sort-Object) -join ',')
+Test-Wert 'Komma vor dem Betreff: Absender'         's3@x.test,s4@x.test' ((@($k.Sender.Keys) | Sort-Object) -join ',')
+Test-Wert 'Komma vor dem Betreff: Groesse'          4000 $k.Day['2026-09-03'][3]
+Test-Wert 'Komma ohne Anfuehrungszeichen: Groesse'  700  $k.Day['2026-09-04'][3]
+$conn = [AnalyzerCore]::ParseSmtpFile($smtpKomma, 'Relay, intern', '', '')
+Test-Wert 'SMTP: Connectorname mit Komma'           '198.51.100.77' (@($conn.Hits.Keys) -join ',')
+
 '--- Message Tracking: alle vier Sichten aus einem Lauf ---'
 $srv = @(Invoke-MessageTrackingQuery -Files @($trackFile) -UI $ui -Mode 'Server' -DateFrom '' -DateTo '')
 $EX01 = $srv | Where-Object { $_.Servername -eq 'EX01' }

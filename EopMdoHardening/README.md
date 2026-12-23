@@ -321,8 +321,13 @@ Eine Schutzrichtlinie in EOP besteht immer aus **zwei** Objekten: der *Policy* m
 | `Regel deaktiviert` | Policy sichtbar, wirkt aber auf niemanden | nein, nur Info |
 | `ohne Regel` | im Defender-Portal unsichtbar, wirkt auf niemanden | nein, nur Info |
 | `Preset - nicht editierbar` | von Microsoft verwaltet | nein, nur Info |
+| `Wirksamkeit nicht pruefbar` | die Regelabfrage lief nicht | ja, vorsorglich |
 
 Eine Richtlinie, die auf niemanden angewendet wird, kann keinen Mangel darstellen — ihre Werte gegen die Baseline zu prüfen erzeugt nur Rauschen. Das Audit weist solche Objekte im Abschnitt `INV-*` mit ihrem Status aus und bewertet sie als *Info*. Prüfpunkt `PRE-05` greift das auf: verwaiste und stillgelegte Policies gehören reaktiviert, gelöscht oder als bewusst stillgelegt dokumentiert.
+
+## Wenn eine Abfrage scheitert
+
+Scheitert eine Abfrage, etwa an einer Zeitüberschreitung oder fehlenden Rechten, steht sie im Bericht als *Nicht pruefbar* mit dem Grund und den Prüfpunkten, zu denen es deshalb keine Aussage gibt. Diese Tabelle steht oben im Report. Fehlt das Cmdlet ganz, ist die Bewertung *n.a.*. Das Hardening meldet einen Lesefehler als Fehler und überspringt den Abschnitt.
 
 ## Was die Skripte bewusst nicht anfassen
 

@@ -551,7 +551,7 @@ if (-not (Test-SectionSkipped 'Teams')) {
     Write-Section 'TEAMS  Microsoft Teams Protection'
 
     if (-not (Test-CommandAvailable 'Set-TeamsProtectionPolicy')) {
-        Write-Log '   Uebersprungen: Set-TeamsProtectionPolicy nicht verfuegbar (keine Defender-Lizenz).' 'DarkGray'
+        Write-Log '   Uebersprungen: Set-TeamsProtectionPolicy nicht verfuegbar (Defender-Lizenz oder Rolle fehlt).' 'DarkGray'
     }
     else {
         Invoke-Change -Id 'TEAMS-01' -Description 'ZAP fuer Teams-Nachrichten und Admin-Quarantaene' `
@@ -611,14 +611,20 @@ if (-not (Test-SectionSkipped 'Impersonation')) {
 
     $p = $AntiPhishPolicy
     $policyObj = $null
-    try { $policyObj = Get-AntiPhishPolicy -Identity $p -ErrorAction Stop } catch { }
+    $readError = ''
+    try { $policyObj = Get-AntiPhishPolicy -Identity $p -ErrorAction Stop } catch { $readError = $_.Exception.Message }
 
     $hasDefender = $false
     if ($null -ne $policyObj) {
         if ($null -ne $policyObj.PSObject.Properties['PhishThresholdLevel']) { $hasDefender = $true }
     }
 
-    if (-not $hasDefender) {
+    if ($readError) {
+        Write-Log ('   FEHLER: Anti-Phishing-Policy "' + $p + '" nicht lesbar: ' + $readError) 'Red'
+        Write-Log '   Der Abschnitt wurde nicht bearbeitet. Name (-AntiPhishPolicy), Rolle und Verbindung pruefen.' 'Red'
+        $script:Failed++
+    }
+    elseif (-not $hasDefender) {
         Write-Log '   Keine Defender-Eigenschaften in der Policy gefunden - Abschnitt uebersprungen.' 'DarkGray'
         Write-Log '   Impersonation-Schutz und Phishing-Schwellwert erfordern Defender for Office 365 P1 oder P2.' 'DarkGray'
     }
@@ -729,7 +735,7 @@ if (-not (Test-SectionSkipped 'SafeLinks')) {
         Write-Log '   Vorhandene Policies anzeigen: Get-SafeLinksPolicy | Format-Table Name' 'DarkGray'
     }
     elseif (-not (Test-CommandAvailable 'Set-SafeLinksPolicy')) {
-        Write-Log '   Uebersprungen: Set-SafeLinksPolicy nicht verfuegbar (keine Defender-Lizenz).' 'DarkGray'
+        Write-Log '   Uebersprungen: Set-SafeLinksPolicy nicht verfuegbar (Defender-Lizenz oder Rolle fehlt).' 'DarkGray'
     }
     else {
         $p = $SafeLinksPolicy
@@ -759,7 +765,7 @@ if (-not (Test-SectionSkipped 'SafeAttachments')) {
     Write-Section 'SA  Safe Attachments (Defender P1+)'
 
     if (-not (Test-CommandAvailable 'Set-SafeAttachmentPolicy')) {
-        Write-Log '   Uebersprungen: Set-SafeAttachmentPolicy nicht verfuegbar (keine Defender-Lizenz).' 'DarkGray'
+        Write-Log '   Uebersprungen: Set-SafeAttachmentPolicy nicht verfuegbar (Defender-Lizenz oder Rolle fehlt).' 'DarkGray'
     }
     else {
         if (-not [string]::IsNullOrWhiteSpace($SafeAttachmentPolicy)) {
@@ -835,6 +841,7 @@ if ($Execute) {
     Write-Log (' Fehler    : ' + $script:Failed)  $(if ($script:Failed -gt 0) { 'Red' } else { 'Green' })
 } else {
     Write-Log (' Geplante Aenderungen: ' + $script:Planned.Count) 'Yellow'
+    if ($script:Failed -gt 0) { Write-Log (' Fehler beim Lesen   : ' + $script:Failed + ' - die Vorschau ist unvollstaendig') 'Red' }
     Write-Log ' Es wurde NICHTS geaendert. Zur Umsetzung mit -Execute erneut ausfuehren.' 'Yellow'
 }
 Write-Log (' Protokoll : ' + $LogFile) 'White'

@@ -21,7 +21,8 @@ Das Skript prüft beim Start, ob `Get-Queue` verfügbar ist, und bricht sonst mi
 - Server wird über `Get-ExchangeServer` vorbelegt und ist wählbar; fällt das aus, lässt sich der
   Name eintippen
 - Automatische Aktualisierung in wählbarem Abstand (Vorgabe 30 s)
-- Anhalten, Fortsetzen, sofortiger Zustellversuch (`Suspend-`, `Resume-`, `Retry-Queue`)
+- Anhalten, Fortsetzen, sofortiger Zustellversuch (`Suspend-`, `Resume-`, `Retry-Queue`), auch für
+  mehrere markierte Warteschlangen auf einmal
 
 **Nachrichten**
 
@@ -33,9 +34,12 @@ Das Skript prüft beim Start, ob `Get-Queue` verfügbar ist, und bricht sonst mi
   Exchange-Remote-PowerShell (HTTP, Kerberos)
 - Löschen einzelner Nachrichten, und Leeren der ganzen Warteschlange
 
+Schlägt eine Aktion bei einzelnen Einträgen fehl, läuft sie für die übrigen weiter; danach nennt ein
+Fenster die betroffenen Einträge mit Grund.
+
 ## Hinweis zum Löschen
 
-Beim Leeren einer Warteschlange zeigt ein Dialog die Warteschlange und die Anzahl der Nachrichten.
+Beim Leeren zeigt ein Dialog die markierten Warteschlangen und die Anzahl der Nachrichten.
 Ein Häkchen legt fest, ob die Absender einen Unzustellbarkeitsbericht (NDR) bekommen; gelöscht wird
 nur mit **Delete**. Für einzeln ausgewählte Nachrichten gibt es zwei Befehle, mit und ohne NDR.
 Ohne NDR erfährt der Absender nichts von der Löschung.

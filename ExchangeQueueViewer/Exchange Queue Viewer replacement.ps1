@@ -138,7 +138,7 @@ function Export-QueueMessage {
 function New-DeleteAllDialog {
     # Eigener Dialog, damit Löschen und NDR getrennte Entscheidungen sind.
     # Gelöscht wird nur nach Klick auf "Delete"; das Ergebnis steht dann in Tag, sonst $null.
-    param([string]$Queue, $Count)
+    param([string[]]$Queue, $Count)
     $win = New-Object Windows.Window
     $win.Title = 'Delete All Messages'
     $win.SizeToContent = 'WidthAndHeight'; $win.MinWidth = 420; $win.MaxWidth = 640
@@ -148,10 +148,14 @@ function New-DeleteAllDialog {
     $panel = New-Object Windows.Controls.StackPanel
     $panel.Margin = '16'
     $frage = New-Object Windows.Controls.TextBlock
-    $frage.Text = "Delete all messages in this queue? ($Count at the last refresh)"
+    $ziel = if ($Queue.Count -eq 1) { 'this queue' } else { "these $($Queue.Count) queues" }
+    $frage.Text = "Delete all messages in $ziel`? ($Count at the last refresh)"
     $frage.TextWrapping = 'Wrap'
     $name = New-Object Windows.Controls.TextBlock
-    $name.Text = $Queue; $name.FontWeight = 'SemiBold'; $name.TextWrapping = 'Wrap'; $name.Margin = '0,8,0,12'
+    # Höchstens zehn Namen, sonst wächst der Dialog über den Bildschirm hinaus.
+    $zeilen = @($Queue | Select-Object -First 10)
+    if ($Queue.Count -gt 10) { $zeilen += "... and $($Queue.Count - 10) more" }
+    $name.Text = $zeilen -join "`n"; $name.FontWeight = 'SemiBold'; $name.TextWrapping = 'Wrap'; $name.Margin = '0,8,0,12'
     $ndr = New-Object Windows.Controls.CheckBox
     $ndr.Content = 'Send a non-delivery report (NDR) to the senders'; $ndr.IsChecked = $true
     $hinweis = New-Object Windows.Controls.TextBlock
@@ -175,11 +179,30 @@ function New-DeleteAllDialog {
 
 function Show-DeleteAllDialog {
     # Rückgabe: @{ WithNdr = $true/$false } oder $null, wenn nicht gelöscht werden soll.
-    param([string]$Queue, $Count, $Owner)
+    param([string[]]$Queue, $Count, $Owner)
     $win = New-DeleteAllDialog -Queue $Queue -Count $Count
     if ($Owner) { $win.Owner = $Owner }
     [void]$win.ShowDialog()
     return $win.Tag
+}
+
+function Invoke-ForEachItem {
+    # Führt die Aktion je Eintrag aus. Rückgabe: je Fehlschlag eine Zeile mit Eintrag und Grund.
+    param([string[]]$Identity, [scriptblock]$Action)
+    foreach ($id in $Identity) {
+        try { $null = & $Action $id } catch { "$id`: $($_.Exception.Message)" }
+    }
+}
+
+function Show-ItemError {
+    # Meldet Fehlschläge gesammelt in einem Fenster, statt je Eintrag eines zu öffnen.
+    param([string]$Verb, [int]$Total, [string[]]$Failed, [string]$Kind)
+    if (-not $Failed.Count) { return }
+    $zeilen = @($Failed | Select-Object -First 10)
+    if ($Failed.Count -gt 10) { $zeilen += "... and $($Failed.Count - 10) more" }
+    [System.Windows.MessageBox]::Show(
+        "$Verb`: $($Failed.Count) error(s) for $Total $Kind(s).`n`n$($zeilen -join "`n")",
+        "$Verb incomplete", 'OK', 'Warning') | Out-Null
 }
 
 function Open-QueueViewerDialog {
@@ -436,9 +459,9 @@ function Open-QueueViewerDialog {
             & $flushUI
             $localFQDN = "$($env:COMPUTERNAME).$((Get-WmiObject Win32_ComputerSystem).Domain)"
             if ($server -and ($server -eq $env:COMPUTERNAME -or $server -eq $localFQDN)) {
-                $qs = Get-Queue
+                $qs = Get-Queue -ResultSize Unlimited -ErrorAction Stop
             } else {
-                $qs = Get-Queue -Server $server
+                $qs = Get-Queue -Server $server -ResultSize Unlimited -ErrorAction Stop
             }
 
             $txtStatus.Text = "Processing data..."
@@ -498,48 +521,28 @@ function Open-QueueViewerDialog {
     # ===========================
     # Queue Action Handlers (shared by toolbar buttons + context menu)
     # ===========================
-    $doSuspendQueue = {
-        $item = $dataGrid.SelectedItem
-        if ($null -eq $item) { return }
-        $id = $item.Identity.ToString()
-        try {
-            Suspend-Queue -Identity $id -Confirm:$false
-            $txtStatus.Text = "Queue suspended: $id"
-            $server = if ($combo.SelectedItem) { $combo.SelectedItem } else { $combo.Text }
-            & $loadQueues $server
-        }
-        catch { [System.Windows.MessageBox]::Show("Error: $($_.Exception.Message)", "Error", 'OK', 'Error') | Out-Null }
+    # Runs one action on every given queue, then shows the current state. The caller passes the
+    # names: auto-refresh can change the selection while a dialog is open.
+    $runOnQueues = {
+        param([string]$Verb, [string]$Done, [string[]]$Ids, [scriptblock]$Action)
+        if (-not $Ids.Count) { return }
+        $errors = @(Invoke-ForEachItem -Identity $Ids -Action $Action)
+        $server = if ($combo.SelectedItem) { $combo.SelectedItem } else { $combo.Text }
+        & $loadQueues $server
+        $txtStatus.Text = "$Done $($Ids.Count - $errors.Count) of $($Ids.Count) queue(s)  |  $($txtStatus.Text)"
+        Show-ItemError -Verb $Verb -Total $Ids.Count -Failed $errors -Kind 'queue'
     }
+    $selectedQueues = { $dataGrid.SelectedItems | ForEach-Object { $_.Identity.ToString() } }
+
+    $doSuspendQueue = { & $runOnQueues 'Suspend' 'Suspended' @(& $selectedQueues) { param($id) Suspend-Queue -Identity $id -Confirm:$false -ErrorAction Stop } }
     $miSuspend.Add_Click({ & $doSuspendQueue })
     $btnSuspendQueue.Add_Click({ & $doSuspendQueue })
 
-    $doResumeQueue = {
-        $item = $dataGrid.SelectedItem
-        if ($null -eq $item) { return }
-        $id = $item.Identity.ToString()
-        try {
-            Resume-Queue -Identity $id -Confirm:$false
-            $txtStatus.Text = "Queue resumed: $id"
-            $server = if ($combo.SelectedItem) { $combo.SelectedItem } else { $combo.Text }
-            & $loadQueues $server
-        }
-        catch { [System.Windows.MessageBox]::Show("Error: $($_.Exception.Message)", "Error", 'OK', 'Error') | Out-Null }
-    }
+    $doResumeQueue = { & $runOnQueues 'Resume' 'Resumed' @(& $selectedQueues) { param($id) Resume-Queue -Identity $id -Confirm:$false -ErrorAction Stop } }
     $miResume.Add_Click({ & $doResumeQueue })
     $btnResumeQueue.Add_Click({ & $doResumeQueue })
 
-    $doRetryQueue = {
-        $item = $dataGrid.SelectedItem
-        if ($null -eq $item) { return }
-        $id = $item.Identity.ToString()
-        try {
-            Retry-Queue -Identity $id -Resubmit $false -Confirm:$false
-            $txtStatus.Text = "Queue retry triggered: $id"
-            $server = if ($combo.SelectedItem) { $combo.SelectedItem } else { $combo.Text }
-            & $loadQueues $server
-        }
-        catch { [System.Windows.MessageBox]::Show("Error: $($_.Exception.Message)", "Error", 'OK', 'Error') | Out-Null }
-    }
+    $doRetryQueue = { & $runOnQueues 'Retry' 'Retry triggered for' @(& $selectedQueues) { param($id) Retry-Queue -Identity $id -Resubmit $false -Confirm:$false -ErrorAction Stop } }
     $miRetry.Add_Click({ & $doRetryQueue })
     $btnRetryQueue.Add_Click({ & $doRetryQueue })
 
@@ -550,7 +553,7 @@ function Open-QueueViewerDialog {
         $queueId = $row.Identity.ToString()
 
         try {
-            $messages = @(Get-Message -Queue $queueId |
+            $messages = @(Get-Message -Queue $queueId -ResultSize Unlimited -ErrorAction Stop |
                 Select-Object Identity, Subject, FromAddress, Status, Size, MessageLatency, LastError, DateReceived)
 
             $msgWin = New-Object Windows.Window
@@ -622,7 +625,7 @@ function Open-QueueViewerDialog {
             [Windows.Controls.Grid]::SetRow($msgGrid, 1)
 
             $reloadMessages = {
-                $updated = @(Get-Message -Queue $queueId |
+                $updated = @(Get-Message -Queue $queueId -ResultSize Unlimited -ErrorAction Stop |
                     Select-Object Identity, Subject, FromAddress, Status, Size, MessageLatency, LastError, DateReceived)
                 $msgGrid.ItemsSource = $updated
                 $msgWin.Title = "Messages in $queueId  ($($updated.Count))"
@@ -754,44 +757,34 @@ function Open-QueueViewerDialog {
 
             $btnViewDetails.Add_Click({ & $doViewDetails })
 
-            $btnSuspendMsg.Add_Click({
-                foreach ($msg in @($msgGrid.SelectedItems)) {
-                    try { Suspend-Message -Identity $msg.Identity.ToString() -Confirm:$false } catch {}
-                }
-                & $reloadMessages
-            })
-            $btnResumeMsg.Add_Click({
-                foreach ($msg in @($msgGrid.SelectedItems)) {
-                    try { Resume-Message -Identity $msg.Identity.ToString() -Confirm:$false } catch {}
-                }
-                & $reloadMessages
-            })
-            $btnDeleteNdr.Add_Click({
-                $sel = @($msgGrid.SelectedItems)
-                if ($sel.Count -eq 0) { return }
-                $r = [System.Windows.MessageBox]::Show(
-                    "Delete $($sel.Count) message(s) with NDR?",
-                    "Delete Messages", 'YesNo', 'Warning')
-                if ($r -eq 'Yes') {
-                    foreach ($msg in $sel) {
-                        try { Remove-Message -Identity $msg.Identity.ToString() -WithNDR $true -Confirm:$false } catch {}
-                    }
-                    & $reloadMessages
-                }
-            })
-            $btnDeleteNoNdr.Add_Click({
-                $sel = @($msgGrid.SelectedItems)
-                if ($sel.Count -eq 0) { return }
-                $r = [System.Windows.MessageBox]::Show(
-                    "Delete $($sel.Count) message(s) without NDR?",
-                    "Delete Messages", 'YesNo', 'Warning')
-                if ($r -eq 'Yes') {
-                    foreach ($msg in $sel) {
-                        try { Remove-Message -Identity $msg.Identity.ToString() -WithNDR $false -Confirm:$false } catch {}
-                    }
-                    & $reloadMessages
-                }
-            })
+            # Runs one action on every selected message, then reloads the list.
+            $runOnMessages = {
+                param([string]$Verb, [scriptblock]$Action)
+                $ids = @($msgGrid.SelectedItems | ForEach-Object { $_.Identity.ToString() })
+                if (-not $ids.Count) { return }
+                $errors = @(Invoke-ForEachItem -Identity $ids -Action $Action)
+                try { & $reloadMessages }
+                catch { $errors += "The list could not be reloaded: $($_.Exception.Message)" }
+                Show-ItemError -Verb $Verb -Total $ids.Count -Failed $errors -Kind 'message'
+            }
+            $confirmDelete = {
+                param([string]$Ndr)
+                $n = $msgGrid.SelectedItems.Count
+                if ($n -eq 0) { return $false }
+                return ([System.Windows.MessageBox]::Show("Delete $n message(s) $Ndr NDR?", "Delete Messages", 'YesNo', 'Warning') -eq 'Yes')
+            }
+            $doSuspendMsg = { & $runOnMessages 'Suspend' { param($id) Suspend-Message -Identity $id -Confirm:$false -ErrorAction Stop } }
+            $doResumeMsg  = { & $runOnMessages 'Resume'  { param($id) Resume-Message -Identity $id -Confirm:$false -ErrorAction Stop } }
+            $doDeleteNdr  = {
+                if (& $confirmDelete 'with') { & $runOnMessages 'Delete' { param($id) Remove-Message -Identity $id -WithNDR $true -Confirm:$false -ErrorAction Stop } }
+            }
+            $doDeleteNoNdr = {
+                if (& $confirmDelete 'without') { & $runOnMessages 'Delete' { param($id) Remove-Message -Identity $id -WithNDR $false -Confirm:$false -ErrorAction Stop } }
+            }
+            $btnSuspendMsg.Add_Click({ & $doSuspendMsg })
+            $btnResumeMsg.Add_Click({ & $doResumeMsg })
+            $btnDeleteNdr.Add_Click({ & $doDeleteNdr })
+            $btnDeleteNoNdr.Add_Click({ & $doDeleteNoNdr })
             $btnExportCsv.Add_Click({
                 $dlg = New-Object Microsoft.Win32.SaveFileDialog
                 $dlg.Filter = "CSV Files|*.csv"
@@ -819,44 +812,10 @@ function Open-QueueViewerDialog {
 
             $miMsgViewDetails.Add_Click({ & $doViewDetails })
 
-            $miMsgSuspend.Add_Click({
-                foreach ($msg in @($msgGrid.SelectedItems)) {
-                    try { Suspend-Message -Identity $msg.Identity.ToString() -Confirm:$false } catch {}
-                }
-                & $reloadMessages
-            })
-            $miMsgResume.Add_Click({
-                foreach ($msg in @($msgGrid.SelectedItems)) {
-                    try { Resume-Message -Identity $msg.Identity.ToString() -Confirm:$false } catch {}
-                }
-                & $reloadMessages
-            })
-            $miMsgDelNdr.Add_Click({
-                $sel = @($msgGrid.SelectedItems)
-                if ($sel.Count -eq 0) { return }
-                $r = [System.Windows.MessageBox]::Show(
-                    "Delete $($sel.Count) message(s) with NDR?",
-                    "Delete Messages", 'YesNo', 'Warning')
-                if ($r -eq 'Yes') {
-                    foreach ($msg in $sel) {
-                        try { Remove-Message -Identity $msg.Identity.ToString() -WithNDR $true -Confirm:$false } catch {}
-                    }
-                    & $reloadMessages
-                }
-            })
-            $miMsgDelNoNdr.Add_Click({
-                $sel = @($msgGrid.SelectedItems)
-                if ($sel.Count -eq 0) { return }
-                $r = [System.Windows.MessageBox]::Show(
-                    "Delete $($sel.Count) message(s) without NDR?",
-                    "Delete Messages", 'YesNo', 'Warning')
-                if ($r -eq 'Yes') {
-                    foreach ($msg in $sel) {
-                        try { Remove-Message -Identity $msg.Identity.ToString() -WithNDR $false -Confirm:$false } catch {}
-                    }
-                    & $reloadMessages
-                }
-            })
+            $miMsgSuspend.Add_Click({ & $doSuspendMsg })
+            $miMsgResume.Add_Click({ & $doResumeMsg })
+            $miMsgDelNdr.Add_Click({ & $doDeleteNdr })
+            $miMsgDelNoNdr.Add_Click({ & $doDeleteNoNdr })
 
             $msgWin.Content = $msgRoot
             $msgWin.ShowDialog() | Out-Null
@@ -871,19 +830,21 @@ function Open-QueueViewerDialog {
 
     # "Delete All Messages" on the queue: only the Delete button deletes
     $doDeleteAllMessages = {
-        $item = $dataGrid.SelectedItem
-        if ($null -eq $item) { return }
-        $id = $item.Identity.ToString()
-        $wahl = Show-DeleteAllDialog -Queue $id -Count $item.MessageCount -Owner $window
+        $rows = @($dataGrid.SelectedItems)
+        if (-not $rows.Count) { return }
+        $names = @($rows | ForEach-Object { $_.Identity.ToString() })
+        $sum = ($rows | Measure-Object -Property MessageCount -Sum).Sum
+        $wahl = Show-DeleteAllDialog -Queue $names -Count $sum -Owner $window
         if (-not $wahl) { return }
-        try {
-            # Ohne -ResultSize liefert Get-Message höchstens 1000 Nachrichten.
-            Get-Message -Queue $id -ResultSize Unlimited | Remove-Message -WithNDR $wahl.WithNdr -Confirm:$false
-            $txtStatus.Text = "Messages deleted from: $id"
-            $server = if ($combo.SelectedItem) { $combo.SelectedItem } else { $combo.Text }
-            & $loadQueues $server
+        & $runOnQueues 'Empty' 'Emptied' $names {
+            param($id)
+            # Ohne -ResultSize liefert Get-Message höchstens 1000 Nachrichten. Scheitert eine, etwa weil
+            # sie gerade zugestellt wurde, werden die übrigen trotzdem gelöscht.
+            $offen = @(Get-Message -Queue $id -ResultSize Unlimited -ErrorAction Stop |
+                Remove-Message -WithNDR $wahl.WithNdr -Confirm:$false -ErrorAction Continue 2>&1 |
+                Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })
+            if ($offen.Count) { throw "$($offen.Count) message(s) not deleted, first error: $($offen[0].Exception.Message)" }
         }
-        catch { [System.Windows.MessageBox]::Show("Error: $($_.Exception.Message)", "Error", 'OK', 'Error') | Out-Null }
     }
     $miDelete.Add_Click({ & $doDeleteAllMessages })
     $btnDeleteAllMsgs.Add_Click({ & $doDeleteAllMessages })
@@ -938,7 +899,7 @@ function Open-QueueViewerDialog {
             $txtStatus.Text = "Querying Exchange servers..."
             & $flushUI
             try {
-                $servers = @(Get-ExchangeServer |
+                $servers = @(Get-ExchangeServer -ErrorAction Stop |
                     Where-Object { $_.IsHubTransportServer -or $_.IsMailboxServer } |
                     Sort-Object Name |
                     Select-Object -ExpandProperty Name)
@@ -956,7 +917,7 @@ function Open-QueueViewerDialog {
                 }
             }
             catch {
-                $txtStatus.Text = "Get-ExchangeServer failed - enter server name manually and click Connect"
+                $txtStatus.Text = "Get-ExchangeServer failed ($($_.Exception.Message)) - enter server name manually and click Connect"
             }
         })
         $initTimer.Start()

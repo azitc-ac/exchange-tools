@@ -148,11 +148,12 @@ run stops with an error before the next folder is touched.
 | DoNotCopyItems | switch | false | Folder structure only |
 | CopyOnly | switch | false | Skip permissions |
 | CutoverMailflow | switch | false | Disable PF, assign addresses |
-| PermissionMode | string | FullMailbox | FullMailbox or FolderACL |
+| PermissionMode | string | FullMailbox | `FullMailbox`: FullAccess for everyone who has Owner, PublishingEditor or Editor (or the same single rights) on **every** migrated folder; all others keep their rights per folder. `FolderACL`: rights per folder for everyone |
 | Url | string | https://COMPUTERNAME/EWS/Exchange.asmx | Explicit EWS endpoint (defaults to local server) |
 | AutodiscoverUrl | string | (auto-derive) | Explicit Autodiscover URL |
 | AdditionalAdminSam | string | (none) | Additional Owner |
 | MaxItemSize | long | 10MB | Items larger than this are skipped (logged as oversized) and do not abort the run |
+| PassThru | switch | false | Return an object with the outcome (`Status`: OK, Incomplete, Preview or Cancelled, and the counters) |
 | SkipCertificateCheck | switch | false | Accept an invalid (e.g. self-signed) server certificate – for the Exchange host only, see [Certificate validation](#certificate-validation) |
 
 ## Certificate validation
@@ -179,8 +180,8 @@ when the script ends, also after an error.
 Large or corrupt items can cause EWS `Copy()` to fail with **"Fehler beim Verschiebungs- oder Kopiervorgang"** ("Error during the move or copy operation"). To prevent these from aborting the run, the script pre-checks each item's size:
 
 - Items larger than `-MaxItemSize` (default **10 MB**) are **skipped** and counted as *oversized* (not as failures).
-- Skipped items are recorded in the dedup log with status `Oversized`, so subsequent runs don't re-attempt them.
-- Items that still fail to copy (e.g. genuinely corrupt) are logged with status `Failed` and listed in `PFMig_<timestamp>_failed.csv` for review.
+- The next run checks them again, so a higher `-MaxItemSize` takes effect.
+- Items that still fail to copy (e.g. genuinely corrupt) are listed in `PFMig_<timestamp>_failed.csv` and tried again by the next run.
 
 **Raise or lower the threshold** as needed:
 ```powershell
@@ -201,7 +202,15 @@ Import-Csv .\PFMig_<timestamp>_failed.csv   | Format-Table Subject, ErrorMessage
 - **Report:** `PFMig_<timestamp>_report.csv` – status per folder
 - **Oversized Report:** `PFMig_<timestamp>_oversized.csv` – items skipped for exceeding `MaxItemSize`
 - **Failed Report:** `PFMig_<timestamp>_failed.csv` – items that could not be copied, with error message
-- **Dedup Log:** `<mailbox-smtp>.csv` – prevents re-copying items (incl. oversized/failed)
+- **Copy log:** `PFMig_copied_<mailbox-guid>.csv` in the script folder – the items already copied. Keep it until the
+  migration is finished, otherwise the next run copies everything again. Logs of version 1.1.0 and older
+  (`<mailbox-smtp>.csv`) are still read. They can contain failed items without a mark; to retry those, delete their
+  rows using the UIDs in `PFMig_<timestamp>_failed.csv`
+
+## Permissions on parent folders
+
+Outlook only shows a folder when all folders above it are visible. The script therefore gives `Default` the right
+`FolderVisible` on the parent folders if it has no visible role there. Everyone sees the folder names, not the items.
 
 ## Troubleshooting
 
@@ -256,7 +265,7 @@ If this fails with `401 Unauthorized`, the RBAC role assignment hasn't propagate
 ### No items copied
 1. Check source permissions
 2. Verify source folder not empty: `Get-PublicFolder <path> -ResultSize Unlimited | Get-PublicFolderItem`
-3. Check dedup log: `<target-mailbox-smtp>.csv`
+3. Check the copy log: `PFMig_copied_<mailbox-guid>.csv`
 
 ### "Fehler beim Verschiebungs- oder Kopiervorgang" (Error during move/copy)
 Usually caused by items that are too large or corrupt for EWS `Copy()`.

@@ -46,6 +46,15 @@ function Out-Both {
     [void]$script:Buffer.AppendLine($Text)
 }
 function Section([string]$T) { Out-Both ''; Out-Both ("=== $T ===") 'Cyan' }
+function Get-NewestLog {
+    # Neueste Protokolle, älteste zuerst. Der Name entscheidet (…2026122302-1.LOG): Bei offenen Dateien
+    # hinkt die Zeit im Verzeichnis hinterher.
+    param([object[]]$Files, [int]$Count = 1)
+    $Files | Where-Object { $_ } | Sort-Object `
+        @{ Expression = { if ($_.Name -match '(\d{8,10})-(\d+)\.log$') { $Matches[1].PadRight(10, '0') } else { '' } } },
+        @{ Expression = { if ($_.Name -match '(\d{8,10})-(\d+)\.log$') { [int]$Matches[2] } else { 0 } } },
+        LastWriteTime | Select-Object -Last $Count
+}
 function Dump($Object) {
     if ($null -eq $Object) { Out-Both '  (nichts)'; return }
     $text = ($Object | Format-Table -AutoSize -Wrap | Out-String).TrimEnd()
@@ -227,7 +236,7 @@ try {
         $unc = "$($p.Path)" -replace '^([A-Za-z]):', "\\$Server\`$1`$"
         Out-Both ("  --- {0}: {1}" -f $p.Name, $p.Path)
         try {
-            $newest = Get-ChildItem $unc -Filter *.log -ErrorAction Stop | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            $newest = Get-NewestLog @(Get-ChildItem $unc -Filter *.log -ErrorAction Stop)
             if (-not $newest) { Out-Both '      (keine Protokolldatei)'; continue }
             Out-Both ("      neueste Datei: {0} ({1:yyyy-MM-dd HH:mm})" -f $newest.Name, $newest.LastWriteTime)
             $tail = Get-Content $newest.FullName -Tail $LogTailLines -ErrorAction Stop

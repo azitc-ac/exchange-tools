@@ -23,7 +23,9 @@ param(
     [string]$AdditionalAdminSam,
     [long]$MaxItemSize = 10MB,  # Skip items larger than this (10MB default)
     # Accept an invalid (e.g. self-signed) certificate, but only for the Exchange host.
-    [switch]$SkipCertificateCheck
+    [switch]$SkipCertificateCheck,
+    # Return an object with the outcome (used by the batch script)
+    [switch]$PassThru
 )
 
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
@@ -69,7 +71,7 @@ try {
 if (-not $PublicFolderPath) {
     # Materialize list completely (prevents timing/lazy loading issues)
     $pfList = @(
-        Get-PublicFolder -Recurse |
+        Get-PublicFolder -Recurse -ResultSize Unlimited -ErrorAction Stop |
         Where-Object { $_.ParentPath } |
         Select-Object Name, ParentPath
     )
@@ -77,7 +79,7 @@ if (-not $PublicFolderPath) {
     # Capture selection explicitly
     $selection = $pfList | Out-GridView -PassThru -Title "Select the source PF structure"
 
-    if (-not $selection) { Write-Host "Cancelled."; return }
+    if (-not $selection) { Write-Host "Cancelled."; if ($PassThru) { [pscustomobject]@{ Status = 'Cancelled' } }; return }
 
     # If multiple were selected → use first one
     if ($selection -is [System.Array]) {
@@ -117,22 +119,22 @@ if (-not $PublicFolderPath) {
             # (see Get-TargetOU). Selection is persisted to this config file.
             $ouConfig = Join-Path $PSScriptRoot 'PFMig.OU.config'
             $ouDn = Get-TargetOU -ConfigPath $ouConfig
-            if (-not $ouDn) { Write-Host "Cancelled."; return }
+            if (-not $ouDn) { Write-Host "Cancelled."; if ($PassThru) { [pscustomobject]@{ Status = 'Cancelled' } }; return }
         }
         else {
             $ouDn = $OUforMBX
         }
         if ($PSCmdlet.ShouldProcess(("Mailbox '{0}'" -f $TargetMailboxName),("Create in OU '{0}'" -f $ouDn))) {
             #New-Mailbox -Name $TargetMailboxName -OrganizationalUnit $ouDn -Shared -Database "DB01" | Out-Null
-            New-Mailbox -Name $TargetMailboxName -OrganizationalUnit $ouDn -Shared | Out-Null
+            New-Mailbox -Name $TargetMailboxName -OrganizationalUnit $ouDn -Shared -ErrorAction Stop | Out-Null
+        } else {
+            Write-Host ("The target mailbox '{0}' does not exist and is not created now. The run ends here; folders and items can only be previewed once it exists." -f $TargetMailboxName) -ForegroundColor Yellow
+            if ($PassThru) { [pscustomobject]@{ Status = 'Preview' } }
+            return
         }
 
         # wait until resolvable
-        do {
-            Write-Host "Mailbox creation started, checking progress in 10 seconds..."
-            Start-Sleep 10
-            $mbx = Get-Mailbox -Identity $TargetMailboxName -ErrorAction SilentlyContinue
-        } while (-not $mbx)
+        $mbx = Wait-TargetMailbox -Name $TargetMailboxName
 
         # admin FullAccess (no automapping)
         if ($PSCmdlet.ShouldProcess(("Mailbox '{0}'" -f $TargetMailboxName),"Grant FullAccess to current admin")) {
@@ -178,7 +180,7 @@ if (-not $PublicFolderPath) {
     }
 
     # PF folders to process
-    $folders = Get-PublicFolder $PublicFolderPath -Recurse | Where-Object { $_.ParentPath }
+    $folders = @(Get-PublicFolder $PublicFolderPath -Recurse -ResultSize Unlimited -ErrorAction Stop | Where-Object { $_.ParentPath })
     Write-Verbose (($folders | Format-Table | Out-String))
 
     Write-Host ""
@@ -246,6 +248,37 @@ if (-not $PublicFolderPath) {
     # Cutover: every address is written here before its folder is mail-disabled
     $addressBackup = Join-Path $PSScriptRoot ("PFMig_{0:yyyyMMdd_HHmmss}_addresses.csv" -f $start)
 
+    # Copy log: named after the mailbox GUID, because the cutover changes the address.
+    # Older versions named it after the address; those files are still read.
+    $copyLog = Join-Path $PSScriptRoot ("PFMig_copied_{0}.csv" -f $mbx.Guid)
+    $oldCopyLogs = @(@($targetSmtp) + @($mbx.EmailAddresses | ForEach-Object { "$_" } | Where-Object { $_ -like 'smtp:*' } | ForEach-Object { $_.Substring(5) }) |
+        Sort-Object -Unique | ForEach-Object { Join-Path $PSScriptRoot ("{0}.csv" -f ($_ -replace '[^a-zA-Z0-9._-]','_')) })
+
+    # Read all folder permissions first: FullAccess depends on the rights on every folder
+    $folderPerms = @{}
+    $fullAccessUsers = @()
+    $permsComplete = $true
+    foreach ($f in $folders) {
+        $path = (($f.ParentPath + "\" + $f.Name).Replace("\\","\"))
+        try { $folderPerms[$path] = @(Get-PublicFolderClientPermission -Identity $path -ErrorAction Stop) }
+        catch {
+            $permsComplete = $false; $folderPerms[$path] = @()
+            Write-Warning ("Permissions of '{0}' cannot be read and are not transferred: {1}" -f $path, $_.Exception.Message)
+        }
+    }
+    if ($PermissionMode -eq 'FullMailbox') {
+        if ($permsComplete) { $fullAccessUsers = @(Get-FullAccessUser @($folderPerms.Values)) }
+        else { Write-Warning 'FullAccess is not granted to anyone because the permissions are incomplete. Folder permissions are used instead.' }
+        foreach ($who in $fullAccessUsers) {
+            if ($CopyOnly) { Write-Verbose "CopyOnly: would grant FullAccess to '$who'"; continue }
+            if ($PSCmdlet.ShouldProcess(("Mailbox '{0}'" -f $TargetMailboxName),("Grant FullAccess to '{0}'" -f $who))) {
+                Add-MailboxPermission -Identity $TargetMailboxName -AccessRights FullAccess -User $who -WarningAction SilentlyContinue | Out-Null
+            }
+        }
+    }
+    $traversal = New-Object System.Collections.Generic.List[string]
+    $traversal.Add('\')
+
     # Collect pf addresses during loop
     [System.Collections.ArrayList]$pfAddresses = @()
     $primarySmtp = $null
@@ -268,7 +301,7 @@ if (-not $PublicFolderPath) {
         }
 
 
-        # Create parent folder chain and set traversal permissions
+        # Create parent folder chain; it is made visible after the last folder
         $parentPath = $f.ParentPath
 
         if ($parentPath -and $parentPath -ne '\') {
@@ -276,45 +309,17 @@ if (-not $PublicFolderPath) {
             # when Where-Object returns single element. Example: '\Folder1\Folder1.2' → @('Folder1','Folder1.2')
             [string[]]$segments = $parentPath.Trim('\').Split('\') | Where-Object { $_ -ne '' } | ForEach-Object { [string]$_ }
 
-            $parentAgg      = $null     # kumulierter Pfad: '\Folder1', dann '\Folder1\Folder1.2'
-            $parentForCreate = '\'      # Start-Eltern ist der Root
-
+            $parentAgg = ''     # cumulated path: '\Folder1', then '\Folder1\Folder1.2'
             foreach ($seg in $segments) {
-                # 1) Create parent folder (idempotent) via targetService (no PF routing)
-                # Capture return: reports if NEW created (no pipeline leak)
-                $cfParent = Create-Folder -MailboxName $targetSmtp -Service $targetService -NewFolderName $seg -ParentFolder $parentForCreate
-
-                # 2) Ensure traversal (Default = Reviewer) on current parent
-                $pathForCmd = ('{0}:{1}' -f $targetAlias, $parentForCreate)
-                if ($PSCmdlet.ShouldProcess(("Folder '{0}'" -f $pathForCmd), "Ensure Default Reviewer (traversal)")) {
-                    try {
-                        Set-MailboxFolderPermission -Identity $pathForCmd -User "Default" -AccessRights Reviewer -ErrorAction Stop -WarningAction SilentlyContinue | Out-Null
-                    } catch {
-                        # bereits gesetzt / nicht anwendbar -> ignorieren
-                    }
-                }
-
-                # 3) Update aggregated parent path: new parent is just-created folder
-                if ([string]::IsNullOrEmpty($parentAgg)) {
-                    $parentAgg = "\" + $seg
-                } else {
-                    $parentAgg = $parentAgg + "\" + $seg
-                }
-                $parentForCreate = $parentAgg
+                # Create parent folder (idempotent) via targetService (no PF routing)
+                $cfParent = Create-Folder -MailboxName $targetSmtp -Service $targetService -NewFolderName $seg -ParentFolder $(if ($parentAgg) { $parentAgg } else { '\' })
+                $parentAgg = $parentAgg + "\" + $seg
+                if (-not $traversal.Contains($parentAgg)) { $traversal.Add($parentAgg) }
 
                 # Track newly created parent folders for final summary
                 if ($cfParent -and $cfParent.Created -and -not $createdParents.Contains($parentAgg)) {
                     $createdParents.Add($parentAgg)
                 }
-            }
-        }
-        else {
-            # Top-level case: no parent chain, only traversal on root (harmless if already set)
-            $pathForCmd = ('{0}:{1}' -f $targetAlias, '\')
-            if ($PSCmdlet.ShouldProcess(("Folder '{0}'" -f $pathForCmd), "Ensure Default Reviewer (root traversal)")) {
-                try {
-                    Set-MailboxFolderPermission -Identity $pathForCmd -User "Default" -AccessRights Reviewer -ErrorAction Stop -WarningAction SilentlyContinue | Out-Null
-                } catch { }
             }
         }
 
@@ -330,6 +335,8 @@ if (-not $PublicFolderPath) {
             -FolderClass $class `
             -AutodiscoverUrl $AutodiscoverUrl `
             -DoNotCopyItems:$DoNotCopyItems `
+            -CopyLogPath $copyLog `
+            -OldCopyLogPath $oldCopyLogs `
             -MaxItemSize $MaxItemSize
         # Defensive: nur echte Ergebnisobjekte aufnehmen (falls eine EWS-Methode wider
         # Erwarten doch einmal etwas in den Output-Stream leakt).
@@ -379,8 +386,7 @@ if (-not $PublicFolderPath) {
 
         # Folder permissions
         Write-Verbose "Migrating / Copying folder permissions..."
-        $perms = Get-PublicFolderClientPermission -Identity $fullPath
-        foreach ($perm in $perms) {
+        foreach ($perm in $folderPerms[$fullPath]) {
             $user = $perm.User
             $rights = $perm.AccessRights
 
@@ -395,33 +401,13 @@ if (-not $PublicFolderPath) {
                     }
                 }
             } else {
-                if ($PermissionMode -eq 'FullMailbox') {
-                    # Einfach: FullAccess aufs Postfach
-                    $who = $null
-                    try {
-                        $who = $user.ADRecipient.WindowsEmailAddress.Address
-                    } catch {
-                        $who = $user
-                    }
-                    if ($who) {
-                        if ($PSCmdlet.ShouldProcess(("Mailbox '{0}'" -f $TargetMailboxName),("Grant FullAccess to '{0}'" -f $who))) {
-                            if ($CopyOnly) {
-                                Add-MailboxPermission -Identity $TargetMailboxName -AccessRights FullAccess -User $who -WhatIf
-                            } else {
-                                Add-MailboxPermission -Identity $TargetMailboxName -AccessRights FullAccess -User $who -WarningAction SilentlyContinue | Out-Null
-                            }
-                        }
-                    }
-                } else {
-                    # Precise: ACL on target folder
-                    $pathForCmd = ('{0}:{1}' -f $targetAlias, $fullPath)
-                    if ($PSCmdlet.ShouldProcess(("Folder '{0}'" -f $pathForCmd),("Add folder permission for '{0}'" -f $user))) {
-                        try {
-                            Add-MailboxFolderPermission -Identity $pathForCmd -User $user -AccessRights $rights -ErrorAction Stop -WarningAction SilentlyContinue | Out-Null
-                        } catch {
-                            Write-Warning $_.Exception.Message
-                        }
-                    }
+                # Named entries: whoever got FullAccess needs no folder permission
+                if ($CopyOnly) { continue }
+                $who = Get-PermissionAddress $user
+                if ($who -and $fullAccessUsers -contains $who) { continue }
+                $pathForCmd = ('{0}:{1}' -f $targetAlias, $fullPath)
+                if ($PSCmdlet.ShouldProcess(("Folder '{0}'" -f $pathForCmd),("Add folder permission for '{0}'" -f $user))) {
+                    Grant-FolderRight -Identity $pathForCmd -User $user -AccessRights $rights
                 }
             }
         }
@@ -450,6 +436,9 @@ if (-not $PublicFolderPath) {
             }
         }
     } # foreach folder
+
+    # Parent folders: after all permissions are set, so that nothing overwrites it again
+    foreach ($path in $traversal) { Enable-FolderTraversal -Identity ('{0}:{1}' -f $targetAlias, $path) }
 
     # The addresses are already on the mailbox (Move-MailFolderAddress); only the primary one is left
     if ($CutoverMailflow) {
@@ -594,6 +583,15 @@ if (-not $PublicFolderPath) {
     $dur = $end - $start
     Write-Host ("  Dauer              : {0:00}:{1:00}:{2:00}" -f $dur.Hours,$dur.Minutes,$dur.Seconds)
     Write-Host "Fertig." -ForegroundColor Green
+    if ($PassThru) {
+        [pscustomobject]@{
+            Status         = $(if ($sumFailed -or $sumOversized -or $failedFolders.Count) { 'Incomplete' } else { 'OK' })
+            ItemsCopied    = $sumCopied
+            ItemsFailed    = $sumFailed
+            ItemsOversized = $sumOversized
+            FoldersFailed  = $failedFolders.Count
+        }
+    }
 }
 catch {
     # The first EWS call - wherever it happens - surfaces a certificate problem.

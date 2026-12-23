@@ -301,6 +301,7 @@ $script:Prefixes = @(
     @{ Key = 'VER'; Area = 'Wirksamkeitsnachweis'; Desc = 'Belegen, dass der Schutz greift - Quarantaene, Header, Explorer' }
     @{ Key = 'GOV'; Area = 'Governance und Datenschutz'; Desc = 'DSGVO und Mitbestimmung rund um Quarantaene-Einsicht' }
     @{ Key = 'P2'; Area = 'Defender Plan 2'; Desc = 'Nur mit MDO P2: automatisierte Untersuchung (AIR)' }
+    @{ Key = 'QRY'; Area = 'Nicht gepruefte Punkte'; Desc = 'Eine Abfrage ist gescheitert oder das Cmdlet fehlt; der Hinweis nennt die Pruefpunkte ohne Aussage' }
 )
 
 # Deep-Links, die Microsoft nicht selbst dokumentiert (aus der Praxis uebernommen).
@@ -342,6 +343,7 @@ function Add-Finding {
           Verbesserung empfohlen Abweichung ohne akutes Risiko
           Kritisch               Schutzwirkung fehlt oder ist wirkungslos
           n.a.                   Feature nicht verfuegbar / nicht lizenziert
+          Nicht pruefbar         Abfrage gescheitert, keine Aussage moeglich
           Info                   reine Bestandsaufnahme, keine Bewertung
     #>
     param(
@@ -351,13 +353,13 @@ function Add-Finding {
         [string]$Scope = '',
         $Actual,
         [string]$Expected = '',
-        [ValidateSet('OK','Verbesserung empfohlen','Kritisch','n.a.','Info')]
+        [ValidateSet('OK','Verbesserung empfohlen','Kritisch','n.a.','Info','Nicht pruefbar')]
         [string]$Rating = 'Info',
         [string]$Note = ''
     )
 
     # Policies ohne wirksame Regel werden nicht bemaengelt, nur berichtet.
-    if (-not $script:CurrentPolicyActive -and $Rating -ne 'n.a.') {
+    if (-not $script:CurrentPolicyActive -and $Rating -notin 'n.a.', 'Nicht pruefbar') {
         $Rating = 'Info'
         if (-not [string]::IsNullOrWhiteSpace($script:CurrentPolicyStatus)) {
             $Note = '[' + $script:CurrentPolicyStatus + '] ' + $Note
@@ -385,6 +387,7 @@ function Add-Finding {
         'Verbesserung empfohlen' { $color = 'Yellow' }
         'Kritisch'               { $color = 'Red' }
         'n.a.'                   { $color = 'DarkGray' }
+        'Nicht pruefbar'         { $color = 'Magenta' }
     }
     $line = '{0,-9} {1,-24} {2}' -f $Id, $Rating, $Check
     Write-Host $line -ForegroundColor $color
@@ -431,22 +434,110 @@ function Get-SafeProperty {
     return $p.Value
 }
 
+# Abfragen ohne Ergebnis, weil sie nicht liefen: Name -> 'Fehler' oder 'Fehlt'.
+# Ein leeres Ergebnis steht hier nicht, das ist eine gueltige Auskunft.
+$script:QueryState = @{}
+
+# Welche Pruefpunkte an einer Abfrage haengen. Ohne die Abfrage gibt es dazu keine Aussage.
+$script:QueryChecks = @{
+    'Get-AcceptedDomain'                   = 'INFO-01, HYB-10, AUTH-01, AUTH-06, EF-00'
+    'Get-HostedContentFilterRule'          = 'INV-ASI und Wirksamkeit der Anti-Spam-Policies'
+    'Get-AntiPhishRule'                    = 'INV-APH und Wirksamkeit der Anti-Phishing-Policies'
+    'Get-MalwareFilterRule'                = 'INV-AMW und Wirksamkeit der Anti-Malware-Policies'
+    'Get-SafeLinksRule'                    = 'INV-SL und Wirksamkeit der Safe-Links-Policies'
+    'Get-SafeAttachmentRule'               = 'INV-SA und Wirksamkeit der Safe-Attachments-Policies'
+    'Get-HostedOutboundSpamFilterRule'     = 'INV-ASO und Wirksamkeit der ausgehenden Policies'
+    'Get-EOPProtectionPolicyRule'          = 'PRE-01'
+    'Get-ATPProtectionPolicyRule'          = 'PRE-01b'
+    'Get-ATPBuiltInProtectionRule'         = 'PRE-02'
+    'Get-HostedContentFilterPolicy'        = 'alle ASI und ASF'
+    'Get-HostedConnectionFilterPolicy'     = 'CF-01 bis CF-03'
+    'Get-HostedOutboundSpamFilterPolicy'   = 'ASO-01 bis ASO-06'
+    'Get-AntiPhishPolicy'                  = 'alle APH, IMP-01 bis IMP-07'
+    'Get-EmailTenantSettings'              = 'IMP-08'
+    'Get-TenantAllowBlockListSpoofItems'   = 'TABL-03'
+    'Get-MalwareFilterPolicy'              = 'alle AMW'
+    'Get-SafeAttachmentPolicy'             = 'SA-01, SA-02'
+    'Get-AtpPolicyForO365'                 = 'SA-03, SA-04'
+    'Get-SafeLinksPolicy'                  = 'alle SL'
+    'Get-QuarantinePolicy'                 = 'QUA-01'
+    'Get-QuarantinePolicy (Global)'        = 'QUA-03, QUA-04'
+    'Get-SecOpsOverridePolicy'             = 'ADV-01'
+    'Get-PhishSimOverridePolicy'           = 'ADV-02'
+    'Get-TransportRule'                    = 'ADV-03, EXT-03'
+    'Get-InboundConnector'                 = 'EF-01, HYB-09'
+    'Get-OutboundConnector'                = 'HYB-08'
+    'Get-DkimSigningConfig'                = 'AUTH-04, AUTH-05'
+    'Get-ArcConfig'                        = 'AUTH-08'
+    'Get-ExternalInOutlook'                = 'EXT-01'
+    'Get-TransportConfig'                  = 'HYB-05'
+    'Get-CASMailboxPlan'                   = 'HYB-06'
+    'Get-ProtectionAlert'                  = 'REP-02'
+    'Get-RemoteDomain'                     = 'ASO-07'
+    'Get-Mailbox (onmicrosoft)'            = 'ASO-08'
+    'Get-TeamsProtectionPolicy'            = 'TEAMS-01'
+    'Get-ReportSubmissionPolicy'           = 'REP-03'
+}
+
+function Add-QueryFinding {
+    <# Haelt im Bericht fest, dass eine Abfrage nicht lief und was deshalb ungeprueft ist. #>
+    param([string]$Name, [string]$Checks, [string]$Reason, [switch]$CommandMissing)
+    $rating = 'Nicht pruefbar'
+    $note   = 'Die Abfrage ist gescheitert. Ohne Aussage bleiben: ' + $Checks + '. Ursache beheben und das Audit wiederholen.'
+    if ($CommandMissing) {
+        $rating = 'n.a.'
+        $note   = 'In dieser Sitzung gibt es das Cmdlet nicht - Lizenz oder Rolle fehlt, oder es gehoert zu einer anderen Verbindung. Ohne Aussage bleiben: ' + $Checks + '.'
+    }
+    Add-Finding -Id 'QRY' -Category 'Nicht gepruefte Punkte' -Check ('Abfrage ' + $Name) `
+        -Actual $Reason -Expected 'Abfrage laeuft' -Rating $rating -Note $note
+}
+
+function Test-QueryFailed  { param([string]$Name) return ($script:QueryState[$Name] -eq 'Fehler') }
+function Test-QueryMissing { param([string]$Name) return $script:QueryState.ContainsKey($Name) }
+
 function Invoke-SafeCommand {
     <#
-        Fuehrt ein lesendes Cmdlet aus und faengt Fehler ab, damit fehlende Lizenzen
-        oder Berechtigungen den gesamten Lauf nicht abbrechen.
+        Fuehrt ein lesendes Cmdlet aus. Scheitert es, laeuft das Audit weiter, und der Bericht
+        nennt die ungeprueften Punkte. Fehler werden eingesammelt statt nur abgefangen: Die
+        Cmdlets melden sie meist, ohne abzubrechen.
     #>
     param(
         [Parameter(Mandatory=$true)][string]$Name,
         [Parameter(Mandatory=$true)][scriptblock]$Script
     )
+    $checks = $script:QueryChecks[$Name]
+    if (-not $checks) { $checks = 'die Pruefpunkte zu ' + $Name }
     try {
-        return & $Script
+        $all = @(& $Script 2>&1)
+        $errors = @($all | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })
+        if ($errors.Count -gt 0) { throw (($errors | ForEach-Object { $_.Exception.Message }) -join ' / ') }
+        return $all
+    }
+    catch [System.Management.Automation.CommandNotFoundException] {
+        $script:QueryState[$Name] = 'Fehlt'
+        Add-QueryFinding -Name $Name -Checks $checks -Reason 'Cmdlet nicht vorhanden' -CommandMissing
     }
     catch {
-        Write-Info ("{0}: nicht verfuegbar ({1})" -f $Name, $_.Exception.Message)
-        return $null
+        $script:QueryState[$Name] = 'Fehler'
+        Add-QueryFinding -Name $Name -Checks $checks -Reason $_.Exception.Message
     }
+    return $null
+}
+
+function Resolve-DnsRecord {
+    <#
+        Fragt einen DNS-Eintrag ab. Gibt es Name oder Eintrag nicht, ist das Ergebnis leer.
+        Jede andere Stoerung (Zeitueberschreitung, Server lehnt ab) gilt als nicht geprueft.
+    #>
+    param([string]$Name, [string]$Type, [string]$Checks)
+    try { return @(Resolve-DnsName -Name $Name -Type $Type -ErrorAction Stop) }
+    catch {
+        $code = Get-SafeProperty $_.Exception 'NativeErrorCode'
+        if ($code -in 9003, 9501) { return $null }
+        $script:QueryState['DNS ' + $Type + ' ' + $Name] = 'Fehler'
+        Add-QueryFinding -Name ('DNS ' + $Type + ' ' + $Name) -Checks ($Checks + ' fuer diese Domaene') -Reason $_.Exception.Message
+    }
+    return $null
 }
 
 function Test-IsPresetPolicy {
@@ -514,6 +605,13 @@ function Set-PolicyContext {
     }
 
     $rule = Get-RuleForPolicy -Rules $Rules -PolicyName $name -PolicyProperties $PolicyProperties
+
+    # Regelabfrage gescheitert: Ob die Policy wirkt, ist offen. Dann zaehlen die Befunde.
+    if (Test-QueryMissing ('Get-' + ($PolicyProperties[0] -replace 'Policy$', 'Rule'))) {
+        $script:CurrentPolicyActive = $true
+        $script:CurrentPolicyStatus = 'Wirksamkeit nicht pruefbar'
+        return $script:CurrentPolicyStatus
+    }
 
     if ($null -eq $rule) {
         $script:CurrentPolicyActive = $false
@@ -795,6 +893,7 @@ function Write-PolicyInventory {
         [switch]$DefaultByName
     )
 
+    if (Test-QueryFailed ('Get-' + $RuleKey + 'Policy')) { return }
     if ($null -eq $Policies) {
         Add-Finding -Id $Id -Category 'Policy-Inventar' -Check ($Label + ': vorhandene Policies') `
             -Actual 'nicht verfuegbar' -Expected 'mindestens die Default-Policy' -Rating 'n.a.'
@@ -807,7 +906,7 @@ function Write-PolicyInventory {
     if ($script:RuleProps.ContainsKey($RuleKey)) { $props = $script:RuleProps[$RuleKey] }
 
     $lines = @()
-    $aktiv = 0; $inaktiv = 0; $preset = 0
+    $aktiv = 0; $inaktiv = 0; $preset = 0; $offen = 0
     foreach ($p in @($Policies)) {
         $name = [string](Get-SafeProperty $p 'Name')
         if ([string]::IsNullOrWhiteSpace($name)) { $name = [string](Get-SafeProperty $p 'Identity') }
@@ -820,6 +919,7 @@ function Write-PolicyInventory {
         $scope  = Get-RuleScopeText $rule
 
         if     ($status -like 'Preset*')   { $preset++ }
+        elseif ($status -eq 'Wirksamkeit nicht pruefbar') { $offen++; $scope = 'unbekannt' }
         elseif ($script:CurrentPolicyActive) { $aktiv++ }
         else                                 { $inaktiv++ }
 
@@ -828,6 +928,7 @@ function Write-PolicyInventory {
     Reset-PolicyContext
 
     $summary = ('{0} Policies: {1} wirksam, {2} ohne Wirkung, {3} Preset' -f @($Policies).Count, $aktiv, $inaktiv, $preset)
+    if ($offen -gt 0) { $summary += (', {0} nicht pruefbar' -f $offen) }
     Write-Info ($Label + ': ' + $summary)
 
     $rate = 'Info'
@@ -861,14 +962,18 @@ if ($null -ne $atpRules) {
 }
 if ($atpStates.Count -eq 0) { $atpStates = @('keine Preset-Regeln vorhanden (oder kein Defender)') }
 
+if (-not (Test-QueryMissing 'Get-EOPProtectionPolicyRule')) {
 Add-Finding -Id 'PRE-01' -Category 'Preset Security Policies' `
     -Check 'Preset-Status EOP-Teil (Standard / Strict)' -Actual $eopStates `
     -Expected 'Bewusste Entscheidung: Preset ODER Custom-Policies' -Rating 'Info' `
     -Note 'EOP-Teil und MDO-Teil werden getrennt aktiviert. Ein Preset kann halb aktiv sein.'
+}
 
+if (-not (Test-QueryMissing 'Get-ATPProtectionPolicyRule')) {
 Add-Finding -Id 'PRE-01b' -Category 'Preset Security Policies' `
     -Check 'Preset-Status MDO-Teil (Standard / Strict)' -Actual $atpStates `
     -Expected 'Bewusste Entscheidung' -Rating 'Info'
+}
 
 $builtIn = Invoke-SafeCommand 'Get-ATPBuiltInProtectionRule' { Get-ATPBuiltInProtectionRule }
 $script:RawData['ATPBuiltInProtectionRule'] = $builtIn
@@ -1283,10 +1388,13 @@ if ($null -ne $emailTenant) {
 Write-Step 'TABL  Tenant Allow/Block List'
 
 foreach ($lt in @('Sender','Url','FileHash','IP')) {
-    $allow = Invoke-SafeCommand ('Get-TenantAllowBlockListItems ' + $lt) { Get-TenantAllowBlockListItems -ListType $lt -Allow }
-    $block = Invoke-SafeCommand ('Get-TenantAllowBlockListItems ' + $lt) { Get-TenantAllowBlockListItems -ListType $lt -Block }
+    $allow = Invoke-SafeCommand ('Get-TenantAllowBlockListItems ' + $lt + ' Allow') { Get-TenantAllowBlockListItems -ListType $lt -Allow }
+    $block = Invoke-SafeCommand ('Get-TenantAllowBlockListItems ' + $lt + ' Block') { Get-TenantAllowBlockListItems -ListType $lt -Block }
     $script:RawData['TABL_' + $lt + '_Allow'] = $allow
     $script:RawData['TABL_' + $lt + '_Block'] = $block
+
+    if ((Test-QueryMissing ('Get-TenantAllowBlockListItems ' + $lt + ' Allow')) -or
+        (Test-QueryMissing ('Get-TenantAllowBlockListItems ' + $lt + ' Block'))) { continue }
 
     $ca = 0
     if ($null -ne $allow) { $ca = @($allow).Count }
@@ -1367,7 +1475,8 @@ Write-Step 'SA / SL  Safe Attachments und Safe Links (Defender)'
 $safeAtt = Invoke-SafeCommand 'Get-SafeAttachmentPolicy' { Get-SafeAttachmentPolicy }
 $script:RawData['SafeAttachmentPolicy'] = $safeAtt
 
-if ($null -eq $safeAtt) {
+if (Test-QueryFailed 'Get-SafeAttachmentPolicy') { }
+elseif ($null -eq $safeAtt) {
     Add-Finding -Id 'SA-00' -Category 'Safe Attachments (MDO)' -Check 'Safe Attachments verfuegbar' `
         -Actual 'nicht verfuegbar' -Expected 'Defender P1 oder P2' -Rating 'n.a.'
 }
@@ -1419,7 +1528,8 @@ if ($null -ne $atpO365) {
 $safeLinks = Invoke-SafeCommand 'Get-SafeLinksPolicy' { Get-SafeLinksPolicy }
 $script:RawData['SafeLinksPolicy'] = $safeLinks
 
-if ($null -eq $safeLinks) {
+if (Test-QueryFailed 'Get-SafeLinksPolicy') { }
+elseif ($null -eq $safeLinks) {
     Add-Finding -Id 'SL-00' -Category 'Safe Links (MDO)' -Check 'Safe Links verfuegbar' `
         -Actual 'nicht verfuegbar' -Expected 'Defender P1 oder P2' -Rating 'n.a.'
 }
@@ -1506,7 +1616,8 @@ Write-Step 'ADV  Advanced Delivery'
 
 $secOps = Invoke-SafeCommand 'Get-SecOpsOverridePolicy' { Get-SecOpsOverridePolicy }
 $script:RawData['SecOpsOverridePolicy'] = $secOps
-if ($null -eq $secOps) {
+if (Test-QueryMissing 'Get-SecOpsOverridePolicy') { }
+elseif ($null -eq $secOps) {
     Add-Finding -Id 'ADV-01' -Category 'Advanced Delivery' -Check 'SecOps-Postfach' `
         -Actual 'nicht konfiguriert' -Expected 'nur mit dediziertem, isoliertem Postfach' -Rating 'OK'
 } else {
@@ -1517,7 +1628,8 @@ if ($null -eq $secOps) {
 
 $phishSim = Invoke-SafeCommand 'Get-PhishSimOverridePolicy' { Get-PhishSimOverridePolicy }
 $script:RawData['PhishSimOverridePolicy'] = $phishSim
-if ($null -eq $phishSim) {
+if (Test-QueryMissing 'Get-PhishSimOverridePolicy') { }
+elseif ($null -eq $phishSim) {
     Add-Finding -Id 'ADV-02' -Category 'Advanced Delivery' -Check 'Phishing-Simulation (Drittanbieter)' `
         -Actual 'nicht konfiguriert' -Expected 'nur bei laufenden Simulationen' -Rating 'Info' `
         -Note 'Verfuegbar ab Defender P1 - KEIN E5-Feature.'
@@ -1645,9 +1757,11 @@ $cnt = 0
 if ($null -ne $arcSealers) { $cnt = $arcSealers.Count }
 $val = 'keine'
 if ($cnt -gt 0) { $val = $arcSealers }
+if (-not (Test-QueryMissing 'Get-ArcConfig')) {
 Add-Finding -Id 'AUTH-08' -Category 'E-Mail-Authentifizierung' -Check 'ARC Trusted Sealers' `
     -Actual $val -Expected 'nur tatsaechlich genutzte Dienste' -Rating 'Info' `
     -Note 'Jeder Trusted Sealer darf beliebige Authentifizierungsergebnisse bezeugen. Set-ArcConfig ersetzt die komplette Liste.'
+}
 
 # DNS-Pruefungen, sofern Resolve-DnsName verfuegbar ist (Windows)
 $hasResolve = $null -ne (Get-Command Resolve-DnsName -ErrorAction SilentlyContinue)
@@ -1658,18 +1772,16 @@ if ($hasResolve -and $null -ne $acceptedDomains) {
 
         # SPF
         $spf = $null
-        try {
-            $txt = Resolve-DnsName -Name $dn -Type TXT -ErrorAction Stop
-            foreach ($t in $txt) {
-                $strings = Get-SafeProperty $t 'Strings'
-                if ($null -ne $strings) {
-                    $joined = ($strings -join '')
-                    if ($joined -like 'v=spf1*') { $spf = $joined }
-                }
+        foreach ($t in (Resolve-DnsRecord -Name $dn -Type TXT -Checks 'AUTH-01')) {
+            $strings = Get-SafeProperty $t 'Strings'
+            if ($null -ne $strings) {
+                $joined = ($strings -join '')
+                if ($joined -like 'v=spf1*') { $spf = $joined }
             }
-        } catch { }
+        }
 
-        if ($null -eq $spf) {
+        if (Test-QueryFailed ('DNS TXT ' + $dn)) { }
+        elseif ($null -eq $spf) {
             Add-Finding -Id 'AUTH-01' -Category 'E-Mail-Authentifizierung' -Check 'SPF-Record' -Scope $dn `
                 -Actual 'kein SPF-Record gefunden' -Expected 'v=spf1 ... -all' -Rating 'Kritisch'
         } else {
@@ -1682,18 +1794,16 @@ if ($hasResolve -and $null -ne $acceptedDomains) {
 
         # DMARC
         $dmarc = $null
-        try {
-            $txt = Resolve-DnsName -Name ('_dmarc.' + $dn) -Type TXT -ErrorAction Stop
-            foreach ($t in $txt) {
-                $strings = Get-SafeProperty $t 'Strings'
-                if ($null -ne $strings) {
-                    $joined = ($strings -join '')
-                    if ($joined -like 'v=DMARC1*') { $dmarc = $joined }
-                }
+        foreach ($t in (Resolve-DnsRecord -Name ('_dmarc.' + $dn) -Type TXT -Checks 'AUTH-06')) {
+            $strings = Get-SafeProperty $t 'Strings'
+            if ($null -ne $strings) {
+                $joined = ($strings -join '')
+                if ($joined -like 'v=DMARC1*') { $dmarc = $joined }
             }
-        } catch { }
+        }
 
-        if ($null -eq $dmarc) {
+        if (Test-QueryFailed ('DNS TXT _dmarc.' + $dn)) { }
+        elseif ($null -eq $dmarc) {
             Add-Finding -Id 'AUTH-06' -Category 'E-Mail-Authentifizierung' -Check 'DMARC-Record' -Scope $dn `
                 -Actual 'kein DMARC-Record gefunden' -Expected 'mindestens p=none, Zielzustand p=reject' -Rating 'Kritisch' `
                 -Note 'Seit Mai 2025 verlangt Microsoft DMARC von Absendern mit mehr als 5.000 Nachrichten/Tag an Consumer-Adressen.'
@@ -1705,10 +1815,9 @@ if ($hasResolve -and $null -ne $acceptedDomains) {
         }
 
         # MX
-        try {
-            $mx = Resolve-DnsName -Name $dn -Type MX -ErrorAction Stop |
-                  Where-Object { $_.QueryType -eq 'MX' } |
-                  Sort-Object Preference
+        $mx = @(Resolve-DnsRecord -Name $dn -Type MX -Checks 'EF-00' |
+                Where-Object { $_.QueryType -eq 'MX' } | Sort-Object Preference)
+        if ($mx.Count -gt 0) {
             $mxNames = @()
             foreach ($m in $mx) { $mxNames += ([string]$m.NameExchange) }
             $direct = $false
@@ -1719,7 +1828,7 @@ if ($hasResolve -and $null -ne $acceptedDomains) {
                 -Actual ($mxNames -join ', ') `
                 -Expected 'direkt auf Exchange Online, sonst Enhanced Filtering zwingend' -Rating 'Info' `
                 -Note ('Direkt auf EXO: ' + $direct + '. Wenn False, muss Enhanced Filtering am Inbound-Connector aktiv sein, sonst sind SPF/DMARC/Spoof-Ergebnisse wertlos.')
-        } catch { }
+        }
     }
 }
 elseif (-not $hasResolve) {
@@ -1831,7 +1940,8 @@ if ($null -ne $onmsMailboxes) {
 # --- Teams Protection ---
 $teamsPolicy = Invoke-SafeCommand 'Get-TeamsProtectionPolicy' { Get-TeamsProtectionPolicy }
 $script:RawData['TeamsProtectionPolicy'] = $teamsPolicy
-if ($null -eq $teamsPolicy) {
+if (Test-QueryFailed 'Get-TeamsProtectionPolicy') { }
+elseif ($null -eq $teamsPolicy) {
     Add-Finding -Id 'TEAMS-01' -Category 'Microsoft Teams Protection' -Check 'Teams Protection verfuegbar' `
         -Actual 'nicht verfuegbar' -Expected 'Defender for Office 365' -Rating 'n.a.'
 } else {
@@ -1891,6 +2001,7 @@ $improve  = @($script:Findings | Where-Object { $_.Bewertung -eq 'Verbesserung e
 $ok       = @($script:Findings | Where-Object { $_.Bewertung -eq 'OK' }).Count
 $na       = @($script:Findings | Where-Object { $_.Bewertung -eq 'n.a.' }).Count
 $info     = @($script:Findings | Where-Object { $_.Bewertung -eq 'Info' }).Count
+$openRows = @($script:Findings | Where-Object { $_.Bewertung -eq 'Nicht pruefbar' })
 
 $style = @'
 <style>
@@ -1905,11 +2016,12 @@ $style = @'
  tr:nth-child(even) td { background:#FAFAFA; }
  .kpi   { display:inline-block; padding:10px 16px; margin:4px 8px 4px 0; border-radius:4px; color:#fff; font-weight:bold; }
  .k-crit{ background:#C00000; } .k-imp { background:#BF8F00; } .k-ok { background:#548235; }
- .k-na  { background:#808080; } .k-inf { background:#2E5496; }
+ .k-open{ background:#7030A0; } .k-na  { background:#808080; } .k-inf { background:#2E5496; }
  .b-Kritisch { color:#C00000; font-weight:bold; }
  .b-Verbesserungempfohlen { color:#BF8F00; font-weight:bold; }
  .b-OK { color:#548235; }
  .b-na { color:#808080; }
+ .b-Nichtpruefbar { color:#7030A0; font-weight:bold; }
  .b-Info { color:#2E5496; }
  .note  { color:#555; font-size:11px; }
  .find  { color:#444; font-size:11px; margin-top:5px; padding:4px 6px; background:#F1F4F9;
@@ -1937,6 +2049,7 @@ $sb = New-Object System.Text.StringBuilder
 [void]$sb.AppendLine('<span class="kpi k-crit">Kritisch: ' + $critical + '</span>')
 [void]$sb.AppendLine('<span class="kpi k-imp">Verbesserung: ' + $improve + '</span>')
 [void]$sb.AppendLine('<span class="kpi k-ok">OK: ' + $ok + '</span>')
+if ($openRows.Count -gt 0) { [void]$sb.AppendLine('<span class="kpi k-open">Nicht pr&uuml;fbar: ' + $openRows.Count + '</span>') }
 [void]$sb.AppendLine('<span class="kpi k-na">n.a.: ' + $na + '</span>')
 [void]$sb.AppendLine('<span class="kpi k-inf">Info: ' + $info + '</span>')
 [void]$sb.AppendLine('</div>')
@@ -1979,6 +2092,8 @@ function Add-HtmlTable {
     [void]$Builder.AppendLine('</table>')
 }
 
+Add-HtmlTable -Builder $sb -Rows $openRows -Heading ('Nicht pr&uuml;fbar &ndash; Abfrage gescheitert (' + $openRows.Count + ')')
+
 $critRows = @($script:Findings | Where-Object { $_.Bewertung -eq 'Kritisch' })
 Add-HtmlTable -Builder $sb -Rows $critRows -Heading ('Sofortmassnahmen (' + $critical + ')')
 
@@ -1986,7 +2101,8 @@ $impRows = @($script:Findings | Where-Object { $_.Bewertung -eq 'Verbesserung em
 Add-HtmlTable -Builder $sb -Rows $impRows -Heading ('Verbesserung empfohlen (' + $improve + ')')
 
 foreach ($cat in ($script:Findings | Select-Object -ExpandProperty Kategorie -Unique)) {
-    $rows = @($script:Findings | Where-Object { $_.Kategorie -eq $cat })
+    # Gescheiterte Abfragen stehen schon oben in einer eigenen Tabelle.
+    $rows = @($script:Findings | Where-Object { $_.Kategorie -eq $cat -and $_.Bewertung -ne 'Nicht pruefbar' })
     Add-HtmlTable -Builder $sb -Rows $rows -Heading ('Vollstaendig: ' + $cat)
 }
 
@@ -2030,6 +2146,9 @@ Write-Host '-------------------------------------------------------------' -Fore
 Write-Host (' Kritisch               : ' + $critical) -ForegroundColor Red
 Write-Host (' Verbesserung empfohlen : ' + $improve)  -ForegroundColor Yellow
 Write-Host (' OK                     : ' + $ok)       -ForegroundColor Green
+if ($openRows.Count -gt 0) {
+    Write-Host (' Nicht pruefbar         : ' + $openRows.Count + '  (Abfrage gescheitert, siehe Bericht)') -ForegroundColor Magenta
+}
 Write-Host (' n.a. / Info            : ' + ($na + $info)) -ForegroundColor Gray
 Write-Host '-------------------------------------------------------------' -ForegroundColor White
 Write-Host ''

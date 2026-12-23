@@ -410,6 +410,16 @@ function Test-ContainsAddress {
     $false
 }
 
+function Get-NewestLog {
+    # Newest logs, oldest first. The name decides (..._2026122302-1.LOG): the directory shows an old
+    # LastWriteTime for files that are still open.
+    param([object[]]$Files, [int]$Count = 1)
+    $Files | Where-Object { $_ } | Sort-Object `
+        @{ Expression = { if ($_.Name -match '(\d{8,10})-(\d+)\.log$') { $Matches[1].PadRight(10, '0') } else { '' } } },
+        @{ Expression = { if ($_.Name -match '(\d{8,10})-(\d+)\.log$') { [int]$Matches[2] } else { 0 } } },
+        LastWriteTime | Select-Object -Last $Count
+}
+
 function Get-EwsLogLookup {
     # GetUserAvailability lines -> one object per lookup to Exchange Online. AS.ReqStats holds one
     # section per target: "Target-<URL>|AT-<PII>address</PII>|...|QT-FederatedCrossForest|...|;".
@@ -610,7 +620,7 @@ function Invoke-HybridFreeBusyCheck {
     }
 
     $logDir = if ($env:ExchangeInstallPath) { Join-Path $env:ExchangeInstallPath 'Logging\Ews' } else { $null }
-    $files = @(if ($logDir -and (Test-Path $logDir)) { Get-ChildItem $logDir -Filter *.log | Sort-Object LastWriteTime | Select-Object -Last $EwsLogFiles })
+    $files = @(if ($logDir -and (Test-Path $logDir)) { Get-NewestLog @(Get-ChildItem $logDir -Filter *.log) $EwsLogFiles })
     $hits = @(if ($files) { $files | Select-String -Pattern 'EXNL|ErrorProxy|Forbidden' })
     $lookups = @(if ($files) { $files | Select-String -Pattern 'GetUserAvailability.*AS\.ReqStats=.*Target-http' })
     & $add (Test-EwsLogRoute -Lines $lookups -FileCount $files.Count -Addresses $addresses -Overrides $ov -OverridesUnknown:($null -eq $ov))

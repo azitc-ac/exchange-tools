@@ -14,7 +14,7 @@ $fns = 'New-CheckResult', 'ConvertTo-ExchangeBuild', 'Get-DedicatedAppMinBuild',
        'Get-TenantRoutingDomain', 'Test-RemoteRouting', 'Test-IntraOrgConnector', 'Test-DedicatedAppOverride',
        'Test-AuthServerAppId', 'Get-DedicatedAppId', 'Get-OAuthAppId', 'Test-OAuthResult', 'Test-AuthCertificate',
        'Get-GraphOverride', 'Test-GraphRoute', 'Test-EndpointResult', 'Test-ContainsAddress', 'Get-EwsLogLookup',
-       'Test-EwsLogRoute', 'Test-EwsLogHit', 'Get-OverallExitCode'
+       'Test-EwsLogRoute', 'Test-EwsLogHit', 'Get-OverallExitCode', 'Get-NewestLog'
 foreach ($fn in $fns) {
     $def = $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $fn }, $false)
     if (-not $def) { throw "Function not found: $fn" }
@@ -222,6 +222,13 @@ $mix = Look '2026-11-24T08:00:00.000Z' @((Sec 'https://graph.microsoft.com/v1.0/
 T 'Adresse gilt je Ziel, nicht je Zeile' (Rt @($mix) @($gOn) @($ben)).Status 'OK'
 T 'Adresse als Ganzes'                (Test-ContainsAddress 'AT-<PII>ruben@contoso.com</PII>' @('ben@contoso.com')) $false
 T 'Adresse ohne Gross/Klein'          (Test-ContainsAddress 'AT-<PII>Ben@Contoso.com</PII>' @('ben@contoso.com')) $true
+
+Write-Output "`n######## Neueste Protokolle ########"
+function Datei($n, $z) { [pscustomobject]@{ Name = $n; LastWriteTime = [datetime]$z } }
+$ews = @((Datei 'Ews_2026122302-1.LOG' '2026-12-23T01:00'), (Datei 'Ews_2026122301-2.LOG' '2026-12-23T01:30'), (Datei 'Ews_2026122301-10.LOG' '2026-12-23T01:20'), (Datei 'Ews_2026122209-1.LOG' '2026-12-23T03:00'))
+T 'Name entscheidet, nicht die Zeit'  (@(Get-NewestLog $ews 3 | ForEach-Object Name) -join ' ') 'Ews_2026122301-2.LOG Ews_2026122301-10.LOG Ews_2026122302-1.LOG'
+T 'keine Datei: leer'                 @(Get-NewestLog @() 3).Count 0
+T 'Skript nutzt die Auswahl'          ([IO.File]::ReadAllText($Skript) -match 'Sort-Object LastWriteTime') $false
 
 Write-Output "`n######## Exitcode ########"
 T 'ohne FAIL: 0'                      (Get-OverallExitCode @((New-CheckResult 1 'a' 'WARN' 'x'), (New-CheckResult 2 'b' 'OK' 'y'))) 0

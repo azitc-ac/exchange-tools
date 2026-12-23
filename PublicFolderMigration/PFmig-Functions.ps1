@@ -665,8 +665,94 @@ function PublicFolderIdFromPath {
     }
 }
 
+function Wait-TargetMailbox {
+    # Waits until a newly created mailbox can be read; throws instead of waiting forever.
+    param([Parameter(Mandatory)][string]$Name, [int]$Attempts = 30, [int]$DelaySeconds = 10)
+    for ($i = 1; $i -le $Attempts; $i++) {
+        Write-Host ("Mailbox creation started, checking progress in {0} seconds ({1}/{2})..." -f $DelaySeconds, $i, $Attempts)
+        Start-Sleep -Seconds $DelaySeconds
+        $mbx = Get-Mailbox -Identity $Name -ErrorAction SilentlyContinue
+        if ($mbx) { return $mbx }
+    }
+    throw ("Mailbox '{0}' is still not available after {1} seconds. Check it with Get-Mailbox and run again." -f $Name, ($Attempts * $DelaySeconds))
+}
+
+function Test-FullRight {
+    # True when these folder rights allow reading, creating, changing and deleting every item.
+    param([object[]]$AccessRights)
+    $r = @($AccessRights | ForEach-Object { "$_" })
+    if ($r | Where-Object { $_ -in 'Owner', 'PublishingEditor', 'Editor' }) { return $true }
+    return (@('ReadItems', 'CreateItems', 'EditAllItems', 'DeleteAllItems' | Where-Object { $r -notcontains $_ }).Count -eq 0)
+}
+
+function Get-PermissionAddress($User) {
+    # Address of a named permission entry, $null when the account cannot be resolved any more.
+    foreach ($a in $User.ADRecipient.WindowsEmailAddress, $User.ADRecipient.PrimarySmtpAddress) {
+        $text = if ($a.Address) { "$($a.Address)" } else { "$a" }
+        if ($text -like '*@*') { return $text }
+    }
+    return $null
+}
+
+function Get-FullAccessUser {
+    <#
+      Who may get FullAccess to the whole mailbox: only entries that have full rights on EVERY
+      migrated folder. Everybody else would gain rights, for example write access from Reviewer.
+      Input: one array of permission entries per folder.
+    #>
+    param([System.Collections.IList]$FolderPermissions)
+    $count = @{}
+    foreach ($perms in $FolderPermissions) {
+        $here = @($perms | Where-Object { Test-FullRight $_.AccessRights } | ForEach-Object { Get-PermissionAddress $_.User } |
+                  Where-Object { $_ } | Sort-Object -Unique)
+        foreach ($a in $here) { $count[$a] = 1 + [int]$count[$a] }
+    }
+    return @($count.Keys | Where-Object { $count[$_] -eq $FolderPermissions.Count })
+}
+
+function Grant-FolderRight {
+    # Adds the entry, or updates it when a previous run already created it.
+    param($Identity, $User, $AccessRights)
+    try { $null = Add-MailboxFolderPermission -Identity $Identity -User $User -AccessRights $AccessRights -ErrorAction Stop -WarningAction SilentlyContinue }
+    catch {
+        $first = $_.Exception.Message
+        try { $null = Set-MailboxFolderPermission -Identity $Identity -User $User -AccessRights $AccessRights -ErrorAction Stop -WarningAction SilentlyContinue }
+        catch { Write-Warning ("Permission for '{0}' on '{1}' not set: {2}" -f $User, $Identity, $first) }
+    }
+}
+
+function Enable-FolderTraversal {
+    <#
+      Lets everyone pass through a parent folder: Default gets FolderVisible, which shows the folder
+      but none of its items. Rights that Default already has are kept.
+    #>
+    [CmdletBinding(SupportsShouldProcess=$true)]
+    param([Parameter(Mandatory)][string]$Identity)
+    if (-not $PSCmdlet.ShouldProcess(("Folder '{0}'" -f $Identity), 'Make folder visible for Default (traversal)')) { return }
+    try {
+        $now = @((Get-MailboxFolderPermission -Identity $Identity -User Default -ErrorAction Stop).AccessRights | ForEach-Object { "$_" })
+        $visible = 'Owner', 'PublishingEditor', 'Editor', 'PublishingAuthor', 'Author', 'NonEditingAuthor', 'Reviewer', 'Contributor', 'FolderVisible'
+        if ($now | Where-Object { $_ -in $visible }) { return }
+        $new = @($now | Where-Object { $_ -notin 'None', 'AvailabilityOnly', 'LimitedDetails' }) + 'FolderVisible'
+        $null = Set-MailboxFolderPermission -Identity $Identity -User Default -AccessRights $new -ErrorAction Stop -WarningAction SilentlyContinue
+    } catch { Write-Warning ("Folder '{0}' could not be made visible: {1}" -f $Identity, $_.Exception.Message) }
+}
+
+function Import-CopyLog {
+    # Ids of the items copied by earlier runs. Entries marked Failed or Oversized are tried again.
+    param([string[]]$Path)
+    $ids = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    foreach ($p in $Path) {
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        foreach ($row in (Import-Csv -LiteralPath $p -Encoding UTF8 -ErrorAction Stop)) {
+            if ($row.UniqueId -and $row.Status -notin 'Failed', 'Oversized') { [void]$ids.Add($row.UniqueId) }
+        }
+    }
+    return , $ids
+}
+
 function Create-Folder {
-    [CmdletBinding()]
+    [CmdletBinding(SupportsShouldProcess=$true)]
     param(
         [Parameter(Mandatory=$true)][string]$MailboxName,
         [Parameter(Mandatory=$true)][Microsoft.Exchange.WebServices.Data.ExchangeService]$Service,
@@ -674,6 +760,11 @@ function Create-Folder {
         [Parameter()][string]$ParentFolder,
         [Parameter()][string]$FolderClass
     )
+
+    $parentText = if ($ParentFolder) { $ParentFolder } else { '\' }
+    if (-not $PSCmdlet.ShouldProcess(("Folder '{0}' in mailbox '{1}'" -f ($parentText.TrimEnd('\') + '\' + $NewFolderName), $MailboxName), 'Create if missing')) {
+        return [pscustomobject]@{ FolderName = $NewFolderName; Parent = $parentText; Created = $false }
+    }
 
     $newFolder = New-Object Microsoft.Exchange.WebServices.Data.Folder($Service)
     $newFolder.DisplayName = $NewFolderName
@@ -742,6 +833,10 @@ function Get-PublicFolderItems {
         [Parameter()][string]$FolderClass,
         [Parameter()][string]$AutodiscoverUrl,
         [Parameter()][switch]$DoNotCopyItems,
+        # Ids of copied items; must stay the same file for a mailbox, even when its address changes
+        [Parameter(Mandatory=$true)][string]$CopyLogPath,
+        # Copy logs of older versions (named after the address), read only
+        [Parameter()][string[]]$OldCopyLogPath,
         [Parameter()][long]$MaxItemSize = 10MB  # Skip items larger than this
     )
     # Pre-calculate path in target mailbox (for reporting even on errors)
@@ -761,8 +856,8 @@ function Get-PublicFolderItems {
         ItemsSkipped    = 0
         ItemsFailed     = 0
         ItemsOversized  = 0  # Items exceeding MaxItemSize
-        OversizedList   = @()  # Track oversized items for reporting
-        FailedList      = @()  # Track items that failed to copy (for audit)
+        OversizedList   = New-Object System.Collections.ArrayList  # Track oversized items for reporting
+        FailedList      = New-Object System.Collections.ArrayList  # Track items that failed to copy (for audit)
         Status          = 'OK'
         Error           = $null
     }
@@ -800,14 +895,16 @@ function Get-PublicFolderItems {
     }
 
     # Resolve target folder
-    $targetFolder = Get-FolderFromPath -FolderPath $targetFolderPath -MailboxName $TargetMailboxSmtp -Service $TargetService
+    # (in a preview it may not exist yet, the items are listed anyway)
+    $targetFolder = $null
+    if (-not $WhatIfPreference) { $targetFolder = Get-FolderFromPath -FolderPath $targetFolderPath -MailboxName $TargetMailboxSmtp -Service $TargetService }
 
     if ($DoNotCopyItems) {
         $result.Status = 'FolderOnly'
         return $result
     }
 
-    if (-not $targetFolder) {
+    if (-not $targetFolder -and -not $WhatIfPreference) {
         $result.Status = 'TargetFolderNotFound'
         $result.Error  = ("Target folder '{0}' in mailbox '{1}' not found after creation." -f $targetFolderPath, $TargetMailboxSmtp)
         Write-Error $result.Error
@@ -825,14 +922,8 @@ function Get-PublicFolderItems {
     $iv.PropertySet = New-Object Microsoft.Exchange.WebServices.Data.PropertySet([Microsoft.Exchange.WebServices.Data.BasePropertySet]::FirstClassProperties)
 
     # Copy log
-    $copyLog = ".\{0}.csv" -f ($TargetMailboxSmtp -replace '[^a-zA-Z0-9._-]','_')
-    $already = @()
-    if (Test-Path $copyLog) {
-        $already = Import-Csv $copyLog -Encoding UTF8 | Select-Object -ExpandProperty UniqueId
-        Write-Verbose "Previous copy results imported"
-    } else {
-        Write-Verbose "No file with previous copy results found"
-    }
+    $already = Import-CopyLog -Path (@($CopyLogPath) + @($OldCopyLogPath | Where-Object { $_ }))
+    Write-Verbose ("{0} items copied by earlier runs" -f $already.Count)
 
     # Global item counter (spans all batches) + batch tracker
     $globalIdx = 0; $batchNumber = 0
@@ -872,7 +963,7 @@ function Get-PublicFolderItems {
                 -PercentComplete $percent
 
             $uid = $item.Id.UniqueId
-            if ($already -contains $uid) {
+            if ($already.Contains($uid)) {
                 $result.ItemsSkipped++
             } else {
                 # Pre-check for oversized items: try pre-loaded stats first (fastest),
@@ -910,27 +1001,20 @@ function Get-PublicFolderItems {
                         MaxAllowed = $maxStr
                         UID = $uid
                     })
-                    # Log oversized items so they're skipped on next run (prevent repeated Bind attempts)
-                    [pscustomobject]@{ UniqueId = $uid; Status = 'Oversized' } |
-                        Export-Csv $copyLog -NoTypeInformation -Encoding UTF8 -Append
                     Write-Verbose ("Skipping oversized item '{0}': {1:F2} MB (max: {2:F2} MB)" -f $subject, ($itemSize / 1MB), ($MaxItemSize / 1MB))
-                } elseif ($PSCmdlet.ShouldProcess(("Item '{0}'" -f $subject), ("Copy to {0}" -f $targetFolder.DisplayName))) {
+                } elseif ($PSCmdlet.ShouldProcess(("Item '{0}'" -f $subject), ("Copy to {0}" -f $targetFolderPath))) {
                     # Secure individual item: one error must not kill entire migration.
+                    $copied = $false
                     try {
                         # [void]: Item.Copy() returns copied item – otherwise it leaks
                         # into output stream and corrupts $migrationResults
                         [void]$item.Copy($targetFolder.Id)
-                        [pscustomobject]@{ UniqueId = $uid } |
-                            Export-Csv $copyLog -NoTypeInformation -Encoding UTF8 -Append
+                        $copied = $true
                         $result.ItemsCopied++
                     } catch {
                         $result.ItemsFailed++
                         $errorMsg = $_.Exception.Message
                         Write-Warning ("Item '{0}' (UID {1}) could not be copied: {2}" -f $subject, $uid, $errorMsg)
-
-                        # Log failed items so they're not retried on next run
-                        [pscustomobject]@{ UniqueId = $uid; Status = 'Failed' } |
-                            Export-Csv $copyLog -NoTypeInformation -Encoding UTF8 -Append
 
                         # Track failed items for audit report
                         $sizeStr = if ($itemSize) { "{0:N0} bytes ({1:F2} MB)" -f $itemSize, ($itemSize / 1MB) } else { "Unknown" }
@@ -940,6 +1024,16 @@ function Get-PublicFolderItems {
                             ErrorMessage = $errorMsg
                             UID = $uid
                         })
+                    }
+                    if ($copied) {
+                        # Without this entry the next run would copy the item a second time.
+                        try {
+                            [pscustomobject]@{ UniqueId = $uid; Status = 'Copied' } |
+                                Export-Csv -LiteralPath $CopyLogPath -NoTypeInformation -Encoding UTF8 -Append -ErrorAction Stop
+                        } catch {
+                            throw ("Item '{0}' was copied to '{1}', but the copy log '{2}' cannot be written: {3} Delete this item in the target before the next run, otherwise it is copied twice." -f `
+                                   $subject, $targetFolderPath, $CopyLogPath, $_.Exception.Message)
+                        }
                     }
                 }
             }
