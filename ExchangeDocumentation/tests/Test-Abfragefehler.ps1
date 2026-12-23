@@ -40,6 +40,14 @@ $modul = New-Module -Name DkAttrappe -ArgumentList (, $namen) {
     }
     function script:Antwort($Name, $Rest) {
         if ($global:Dk.Kaputt -contains $Name) { Write-Error 'RPC-Fehler'; return }
+        if ($global:Dk.Listen -and $Name -ne 'Get-PSSnapin') {
+            # Jede Abfrage liefert Text, Feld und Sammlung, wie es die echten Objekte tun.
+            [pscustomobject]@{ Name = 'Contoso'; DomainName = 'contoso.example'; Identity = 'Contoso\Posteingang'; Alias = 'eva'; UserPrincipalName = 'eva@contoso.example'
+                PrimarySmtpAddress = 'eva@contoso.example'; ParentPath = '\'; MailEnabled = $true; User = 'CONTOSO\anna'; Trustee = 'CONTOSO\anna'; Thumbprint = 'AB12'
+                AccessRights = @('FullAccess', 'ReadPermission'); ExtendedRights = @('Send-As', 'Receive-As'); GrantSendOnBehalfTo = @('anna', 'bert'); EmailAddresses = [Collections.Generic.List[string]]@('smtp:a@contoso.example', 'smtp:b@contoso.example')
+                ManagedBy = @('anna', 'bert'); Bindings = @('0.0.0.0:25', '[::]:25'); Leer = $null; Zahl = 7 }
+            return
+        }
         switch ($Name) {
             'Get-OrganizationConfig' { [pscustomobject]@{ Name = 'Contoso' } }
             'Get-AcceptedDomain'     { [pscustomobject]@{ Name = 'contoso'; DomainName = 'contoso.example'; DomainType = 'Authoritative'; Default = $true } }
@@ -88,6 +96,13 @@ try {
     Check 'Postfächer bleiben in der Zusammenführung' ($datei['Merged_MailboxesAndStatistics'] -match 'eva@contoso')
     Lauf @{ Kaputt = @('Get-Mailbox'); Dns = 9003 }
     Check "Postfachabfrage scheitert: Hinweis statt Zeile in der Zusammenführung ($fehler)" ($datei['Mailboxes_Mailboxes'] -match 'NOT DETERMINED' -and "$($datei['Merged_MailboxesAndStatistics'])" -notmatch 'NOT DETERMINED')
+
+    Lauf @{ Dns = 9003; Listen = $true }
+    Check "Abfragen mit Text, Feldern und Sammlungen: Lauf vollständig ($fehler)" ($fehler -eq '' -and $aus -match 'All done')
+    $falsch = @($datei.Keys | Where-Object { $datei[$_] -match 'System\.(Object|String)\[\]|System\.Collections' } | Sort-Object)
+    Check "keine der $($datei.Count) Ausgabedateien enthält einen Typnamen statt des Inhalts ($($falsch -join ', '))" ($datei.Count -gt 30 -and -not $falsch)
+    $rc = $datei['Transport_ReceiveConnectors']
+    Check 'Text und Listen stehen vollständig in der Datei' ($rc -match '"Contoso"' -and $rc -match '0\.0\.0\.0:25.+\[::\]:25' -and $rc -match 'smtp:a@contoso\.example.+smtp:b@contoso\.example')
 
     # Online-Skript: nur die MX-Schleife
     $on = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $Quelle 'Get-ExchangeOnlineDocumentation.ps1'), [ref]$null, [ref]$null)

@@ -26,15 +26,11 @@ function ConvertTo-FlatObject {
         $hash = [ordered]@{}
         foreach ($prop in $InputObject.PSObject.Properties) {
             $val = $prop.Value
-            $hash[$prop.Name] = switch ($true) {
-                ($null -eq $val)                             { "" }
-                ($val -is [string])                          { $val }
-                ($val -is [array])                           {
-                    $parts = [System.Collections.Generic.List[string]]::new()
-                    for ($idx = 0; $idx -lt $val.Length; $idx++) { $parts.Add([string]$val[$idx]) }
-                    $parts -join $Separator
-                }
-                ($val -is [System.Collections.IEnumerable]) {
+            # Exactly one branch may answer: a string and an array are IEnumerable as well, and two
+            # answers for one property end up as "System.Object[]" in the CSV.
+            $hash[$prop.Name] = if ($null -eq $val) { "" }
+                elseif ($val -is [string]) { $val }
+                elseif ($val -is [System.Collections.IEnumerable]) {
                     try {
                         $parts = [System.Collections.Generic.List[string]]::new()
                         $enum = ([System.Collections.IEnumerable]$val).GetEnumerator()
@@ -42,8 +38,7 @@ function ConvertTo-FlatObject {
                         $parts -join $Separator
                     } catch { [string]$val }
                 }
-                default                                      { "$val" }
-            }
+                else { "$val" }
         }
         [pscustomobject]$hash
     }
