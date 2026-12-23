@@ -96,6 +96,29 @@ $script:TestScript = { param($sync) while (-not $sync.Cancel) { [System.Threadin
 Schliesse-ImLauf $form $btnTest
 Pruefe 'AutoDiscover-Fenster während des Tests geschlossen: danach bedienbar' { $btnTest.Enabled -and -not $btnCancel.Enabled }
 
+'--- Auswahl der App ---'
+Zeige $form
+$script:TestScript = { param($sync) $sync.Done = $true }
+$txtClientId.Text = 'eigene-app'; $txtTenantId.Text = 'eigener-mandant'
+$btnTest.PerformClick(); $lauf = $script:CurrentSync
+[void](Warte { $btnTest.Enabled })
+Pruefe 'öffentliche Office-App gewählt: Angaben der eigenen App zählen nicht' { $lauf.UseDeviceCode -and $lauf.ClientId -eq '' -and $lauf.TenantId -eq '' }
+Pruefe 'Gerätecode nimmt überall fest die Office-App' { [regex]::Matches($text, "\`$(clientId|dcClientId2)\s*=\s*'d3590ed6-").Count -eq 3 -and $text -notmatch "else \{ 'd3590ed6-" }
+$txtEmail.Text = 'ohne-domaene@'; $radACF.Checked = $true
+$txtEmail.Text = 'eva@contoso.example'; $txtTenantId.Text = 'eigener-mandant'
+$btnTest.PerformClick(); $lauf = $script:CurrentSync
+[void](Warte { $btnTest.Enabled })
+Pruefe 'eigene App gewählt: ihre Angaben gelten' { -not $lauf.UseDeviceCode -and $lauf.ClientId -eq 'eigene-app' -and $lauf.TenantId -eq 'eigener-mandant' }
+$radDCF.Checked = $true
+
+'--- Prüfung aus Exchange Online ---'
+Pruefe 'Anmeldedaten gehen als JSON-Text mit, Sonderzeichen bleiben erhalten' {
+    $a = (New-MigrationTestRequest 'mail.contoso.example' 'CONTOSO\eva' 'a"b\c&ä' | ConvertFrom-Json).CmdletInput
+    $c = $a.Parameters.Credentials
+    $k = $c | ConvertFrom-Json
+    $c -is [string] -and $k.UserName -eq 'CONTOSO\eva' -and $k.Password -eq 'a"b\c&ä' -and $a.Parameters.RemoteServer -eq 'mail.contoso.example' }
+Pruefe 'der Hybrid-Test benutzt diese Anfrage' { $text -match '\$payload = New-MigrationTestRequest \$fqdn \$user \$pass' }
+
 '--- Mandant ---'
 $txtEmail.Text = 'ohne-domaene@'; $radACF.Checked = $true
 $txtEmail.Text = 'eva@contoso.example'; $txtTenantId.Text = 'von-hand.example'
@@ -118,8 +141,8 @@ Pruefe 'Adresse mit & ergibt gültiges XML' { ([xml](New-FreeBusySoap -Target 'f
 Pruefe 'alle Anfragen maskieren die Adresse' { [regex]::Matches($text, '<EMailAddress>(?!\$\(ConvertTo-XmlText|'' \+ \(ConvertTo-XmlText)').Count -eq 0 }
 Pruefe 'Hintergrundläufe kennen alle gemeinsamen Funktionen' {
     $r = New-TestRunspace; $r.Open(); $p = [System.Management.Automation.PowerShell]::Create(); $p.Runspace = $r
-    [void]$p.AddScript('(Get-CertificateValidity ([datetime]"2020-01-01") ([datetime]"2020-02-01")).Result; Test-SignInProven 401 400; Get-MrsSoapKind "x"; ConvertTo-XmlText "a&b"')
-    $a = $p.Invoke() -join ','; $p.Dispose(); $r.Dispose(); $a -eq 'FAIL,True,other,a&amp;b' }
+    [void]$p.AddScript('(Get-CertificateValidity ([datetime]"2020-01-01") ([datetime]"2020-02-01")).Result; Test-SignInProven 401 400; Get-MrsSoapKind "x"; ConvertTo-XmlText "a&b"; (New-MigrationTestRequest "s" "u" "p" | ConvertFrom-Json).CmdletInput.Parameters.Credentials.Length')
+    $a = $p.Invoke() -join ','; $p.Dispose(); $r.Dispose(); $a -eq 'FAIL,True,other,a&amp;b,31' }
 
 "$script:ok bestanden, $script:fehler fehlgeschlagen"
 if ($script:fehler) { exit 1 }

@@ -68,7 +68,7 @@ Pick the top-level mode, then a sub-option:
 
 | Mode | Sub-option | Behaviour |
 |------|-----------|-----------|
-| **Modern Auth (OAuth2)** | Public Office app + **Device Code Flow** *(default)* | Shows a short code; you sign in at `microsoft.com/devicelogin` in any browser (MFA supported). No app registration required. |
+| **Modern Auth (OAuth2)** | Public Office app + **Device Code Flow** *(default)* | Shows a short code; you sign in at `microsoft.com/devicelogin` in any browser (MFA supported). No app registration required. A saved Client ID or Tenant ID of your own app is not used here. |
 | **Modern Auth (OAuth2)** | Own "Exchange Tester" app + **Auth Code Flow (PKCE)** | Opens your browser automatically and redirects to a local listener — no code to copy. Requires a one-time app registration (see below). |
 | **Windows Integrated Auth** | Use logged-in user *(default)* | Current Windows credentials via Kerberos / NTLM. |
 | **Windows Integrated Auth** | Uncheck + enter password | Sends e-mail address + password as explicit credentials. |
@@ -81,7 +81,7 @@ The Modern Auth token is issued for Exchange Online and opens the whole mailbox.
 to `outlook.office365.com`, `outlook.office.com` and `autodiscover-s.outlook.com`, over HTTPS with a
 validated certificate, even if **Ignore certificate errors** is checked. Every other host is probed without
 sign-in, also when it asks for a Bearer token or is named in the AutoDiscover response. On-premises
-servers with Hybrid Modern Authentication therefore answer 401 here; use **Windows Integrated Auth** for them.
+servers with Hybrid Modern Authentication therefore answer 401 here; use **Windows Integrated Auth** for them. The log says so at each such 401.
 
 ### Registering your own app (Auth Code Flow)
 
@@ -145,7 +145,7 @@ Each step reports **OK / WARN / FAIL / INFO** with details. The title says **OK*
 
 > Use the **on-prem migration credentials** in `DOMAIN\user` or UPN form (leave the field empty to use the logged-in Windows user). Note that a **shared/resource mailbox** usually has a disabled AD account and cannot authenticate.
 
-**Verify from Exchange Online** (checkbox) runs the authoritative `Test-MigrationServerAvailability` inside EXO. It signs in with a device code (as an Exchange admin) and calls the AdminAPI. That REST path cannot serialise the `Credentials` parameter for this cmdlet, so the tool detects the error and shows a ready-to-run PowerShell command instead (double-click the row to copy it):
+**Verify from Exchange Online** (checkbox) runs the authoritative `Test-MigrationServerAvailability` inside EXO. It signs in with a device code (as an Exchange admin), passes the on-prem migration credentials to Exchange Online over HTTPS and shows the result Microsoft's servers got from your endpoint. If the interface does not accept the request, the tool shows a ready-to-run PowerShell command instead (double-click the row to copy it):
 
 ```powershell
 Connect-ExchangeOnline

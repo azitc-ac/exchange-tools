@@ -101,6 +101,15 @@ $o = 'https://outlook.office365.com/autodiscover/autodiscover.xml'
 Lauf $o @{ $o = @{ Code = 302; Location = $x }; $x = @{ Code = 401; WwwAuth = 'Bearer' } }
 Pruefe 'Umleitung von Exchange Online weg: Token geht nicht mit' (-not ($anfragen | Where-Object Token))
 
+$hinweis = '401 is expected here with Modern Auth'
+Lauf $m @{ $m = @{ Code = 401; WwwAuth = 'Negotiate' } }
+Pruefe '401 vor Ort mit Modern Auth: Log erklärt es' (-not $xml -and $log -match $hinweis -and $log -match 'Windows Integrated Auth')
+Lauf $o @{ $o = @{ Code = 401; WwwAuth = 'Bearer' } }
+Pruefe '401 von Exchange Online: kein Hinweis, Anmeldung läuft' ($log -notmatch $hinweis -and @($anfragen | Where-Object Token).Count -eq 1)
+$tryModernAuth = $false; $useWinAuth = $true
+Lauf $m @{ $m = @{ Code = 401; WwwAuth = 'Negotiate' } }
+Pruefe '401 mit Windows-Anmeldung: kein Hinweis' ($log -match 'httpStatus=401' -and $log -notmatch $hinweis)
+
 '--- Schritte nutzen den gemeinsamen Weg ---'
 $text = $ast.Extent.Text
 Pruefe 'SCP, HTTP-Umleitung und DNS SRV' ($text -match '& \$tryUrl \$scpUrl' -and $text -match '& \$tryUrl \$res\.Location \$true' -and $text -match '& \$tryUrl \$srvUrl \$true')

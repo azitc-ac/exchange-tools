@@ -671,8 +671,24 @@ function Complete-AbortedRun {
     $Sync.Done = $true
 }
 
+# Request body for Test-MigrationServerAvailability in Exchange Online. The interface expects
+# a credential parameter as JSON text inside the JSON, a nested object ends in HTTP 500.
+function New-MigrationTestRequest {
+    param([string]$Server, [string]$User, [string]$Password)
+    @{
+        CmdletInput = @{
+            CmdletName = 'Test-MigrationServerAvailability'
+            Parameters = @{
+                ExchangeRemoteMove = $true
+                RemoteServer       = $Server
+                Credentials        = @{ UserName = $User; Password = $Password } | ConvertTo-Json -Compress
+            }
+        }
+    } | ConvertTo-Json -Depth 5
+}
+
 $script:SharedFunctions = @('Test-ExoTokenUrl', 'Test-HostInDomain', 'Get-AutodiscoverAnswer', 'ConvertTo-XmlText',
-    'Get-CertificateValidity', 'Test-PublicRoot', 'Test-SignInProven', 'Get-MrsSoapKind')
+    'Get-CertificateValidity', 'Test-PublicRoot', 'Test-SignInProven', 'Get-MrsSoapKind', 'New-MigrationTestRequest')
 
 function Show-EndpointTestDialog {
     param($Title, $Entries, $AuthHeader, $UseWinAuth, $NetCred, $IgnoreCert, $Owner, $CsvName = 'endpoint-tests.csv')
@@ -1182,7 +1198,7 @@ $script:TestScript = {
             }
             $deviceCodeUrl = $authUri -replace '/authorize', '/devicecode'
             $tokenUrl      = $authUri -replace '/authorize', '/token'
-            $clientId      = if ($sync.ClientId) { $sync.ClientId } else { 'd3590ed6-52b3-4102-aeff-aad2292ab01c' }
+            $clientId      = 'd3590ed6-52b3-4102-aeff-aad2292ab01c'   # Microsoft Office (public client)
             $scope         = 'https://outlook.office365.com/EWS.AccessAsUser.All offline_access'
 
             & $logLine "Modern Auth: requesting device code…"
@@ -1593,6 +1609,9 @@ $script:TestScript = {
                     & $logLine "  Bearer offered, but this is not an Exchange Online host: the Exchange Online token is not sent there."
                 } elseif ($tryModernAuth) {
                     & $logLine "  No Bearer challenge — HMA/OAuth2 not offered by this endpoint."
+                }
+                if ($tryModernAuth -and -not (Test-ExoTokenUrl $current)) {
+                    & $logLine "  HTTP 401 is expected here with Modern Auth: the token is only valid for Exchange Online. To test an on-premises server, use Windows Integrated Auth."
                 }
                 if (-not $token) { & $logLine "AutoDiscover via $current failed (0x800C820E)."; return $null }
                 & $logLine "Retrying AutoDiscover with Bearer token."
@@ -2332,8 +2351,9 @@ $btnTest.Add_Click({
         UseWindowsAuth = $radWIA.Checked -and $chkUseCurrentUser.Checked
         ModernAuth     = $radModernAuth.Checked
         UseDeviceCode  = $radDCF.Checked
-        ClientId       = $txtClientId.Text.Trim()
-        TenantId       = $txtTenantId.Text.Trim()
+        # Both fields belong to the own app and are hidden otherwise, so they only count there.
+        ClientId       = if ($radACF.Checked) { $txtClientId.Text.Trim() } else { '' }
+        TenantId       = if ($radACF.Checked) { $txtTenantId.Text.Trim() } else { '' }
         UseSCP         = $chkUseSCP.Checked
         IgnoreCert     = $chkIgnoreCert.Checked
         Cancel          = $false
@@ -2418,7 +2438,7 @@ $btnAddTests.Add_Click({
             # Token absent or expired — re-acquire
             if ($radDCF.Checked) {
                 # ── Device Code Flow ─────────────────────────────────────────
-                $dcClientId2 = if ($txtClientId.Text.Trim()) { $txtClientId.Text.Trim() } else { 'd3590ed6-52b3-4102-aeff-aad2292ab01c' }
+                $dcClientId2 = 'd3590ed6-52b3-4102-aeff-aad2292ab01c'   # Microsoft Office (public client)
                 $dcUrl2 = 'https://login.microsoftonline.com/common/oauth2/v2.0/devicecode'
                 $dtUrl2 = 'https://login.microsoftonline.com/common/oauth2/v2.0/token'
                 $dcBytes2 = [System.Text.Encoding]::UTF8.GetBytes(
@@ -3535,16 +3555,7 @@ $script:HybridTestScript = {
                 & $addRow "EXO sign-in" "OK" "Signed in as $adminUpn"
                 & $setPct 88
                 & $logLine "EXO: invoking Test-MigrationServerAvailability -ExchangeRemoteMove -RemoteServer $fqdn (can take a minute)…"
-                $payload = @{
-                    CmdletInput = @{
-                        CmdletName = 'Test-MigrationServerAvailability'
-                        Parameters = @{
-                            ExchangeRemoteMove = $true
-                            RemoteServer       = $fqdn
-                            Credentials        = @{ UserName = $user; Password = $pass }
-                        }
-                    }
-                } | ConvertTo-Json -Depth 5
+                $payload = New-MigrationTestRequest $fqdn $user $pass
                 $pb = [System.Text.Encoding]::UTF8.GetBytes($payload)
                 try {
                     $rq = [System.Net.HttpWebRequest]::Create("https://outlook.office365.com/adminapi/beta/$tid/InvokeCommand")
@@ -3582,9 +3593,9 @@ $script:HybridTestScript = {
                         if (-not $eMsg) { $eMsg = "HTTP $code — see Log tab" }
                         if ($eBody -match 'Unable to cast|InvalidCastException') {
                             $psCmd = "Connect-ExchangeOnline; Test-MigrationServerAvailability -ExchangeRemoteMove -RemoteServer $fqdn -Credentials (Get-Credential)"
-                            & $logLine "EXO: this cmdlet is not callable via the REST AdminAPI. Run it in Exchange Online PowerShell:"
+                            & $logLine "EXO: the interface did not accept the request. Run the check in Exchange Online PowerShell:"
                             & $logLine "     $psCmd"
-                            & $addRow "Test-MigrationServerAvailability" "INFO" "Not callable via the Exchange Online REST AdminAPI (server-side serialization error on the Credentials parameter — a limitation of this call path, not an endpoint problem). Run it in Exchange Online PowerShell instead (double-click this row to copy the command):  $psCmd  — or rely on a successful New-MigrationEndpoint, which runs the same check server-side."
+                            & $addRow "Test-MigrationServerAvailability" "INFO" "The Exchange Online interface did not accept the request, so the endpoint was not checked. Run it in Exchange Online PowerShell instead (double-click this row to copy the command):  $psCmd  — or rely on a successful New-MigrationEndpoint, which runs the same check server-side."
                         } else {
                             $hint = if ($code -eq 401 -or $code -eq 403) { " (account needs an Exchange admin role with migration permissions)" } else { '' }
                             & $addRow "Test-MigrationServerAvailability" "FAIL" "$eMsg$hint"
