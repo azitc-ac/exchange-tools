@@ -76,7 +76,12 @@ public class SmokeWin {
       uint pid; GetWindowThreadProcessId(h, out pid);
       if (pid == target && IsWindowVisible(h)) {
         var sb = new StringBuilder(300); GetWindowText(h, sb, 300);
-        if (sb.Length > 0) { found = h; return false; }
+        if (sb.Length > 0) {
+          // Hauptfenster vor Dialog: ein Dialog liegt obenauf, traegt aber kein eigenes Symbol.
+          var cn = new StringBuilder(100); GetClassName(h, cn, 100);
+          if (cn.ToString() != "#32770") { found = h; return false; }
+          if (found == IntPtr.Zero) found = h;
+        }
       }
       return true;
     }, IntPtr.Zero);
@@ -122,16 +127,17 @@ foreach ($w in $werkzeuge) {
         $p.Refresh()
         if ($p.HasExited) { $abgestuerzt = $true; $sek = $i; break }
         $fenster = @([SmokeWin]::ForPid([uint32]$p.Id))
-        if ($fenster.Count -gt 0) { $sek = $i; $fensterHandle = [SmokeWin]::HandleForPid([uint32]$p.Id); break }
+        if ($fenster.Count -gt 0) { $sek = $i; break }
     }
 
     # Symbolgroesse noch am LEBENDEN Fenster ermitteln - nach dem Beenden gibt es nichts
     # mehr zu fragen, und WM_GETICON liefert dann stumm eine Null.
     $iconGroesse = -1
-    if ($meta.Icon -and $fensterHandle -ne [IntPtr]::Zero -and -not $p.HasExited) {
+    if ($meta.Icon -and $fenster.Count -and -not $p.HasExited) {
         # Das Symbol wird ueblicherweise im Shown-Ereignis gesetzt, also erst kurz nachdem
         # das Fenster sichtbar wurde. Ohne diese Pause misst man zu frueh.
         Start-Sleep -Milliseconds 1200
+        $fensterHandle = [SmokeWin]::HandleForPid([uint32]$p.Id)
         try {
             Add-Type -AssemblyName System.Drawing -ErrorAction SilentlyContinue
             $hIco = [SmokeWin]::SendMessage($fensterHandle, 0x7F, [IntPtr]0, [IntPtr]::Zero)   # WM_GETICON, ICON_SMALL
@@ -165,7 +171,9 @@ foreach ($w in $werkzeuge) {
         # erkennen, er passt oft - die Klasse verraet den Unterschied: #32770 ist
         # ein Dialog, die eigentliche Oberflaeche hat eine WinForms- oder WPF-Klasse.
         # Werkzeuge, die bewusst mit einem Dialog beginnen, setzen SmokeAllowDialog.
-        $dialoge = @($klassen | Where-Object { ($_ -split "`t")[0] -eq '#32770' })
+        # Eine einmalige Frage beim ersten Start nennt SmokeDialogTitel; jeder andere Dialog bleibt ein Fehler.
+        $dialoge = @($klassen | Where-Object { ($_ -split "`t")[0] -eq '#32770' } |
+                     Where-Object { -not $meta.SmokeDialogTitel -or ($_ -split "`t")[1] -notmatch "^(?:$($meta.SmokeDialogTitel))$" })
         if ($dialoge.Count -and -not $meta.SmokeAllowDialog) {
             $fail++
             Write-Output ("  FEHL {0,-22} unerwarteter Dialog beim Start: '{1}'" -f $w.Name, (($dialoge[0] -split "`t")[1]))

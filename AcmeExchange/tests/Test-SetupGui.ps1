@@ -167,11 +167,12 @@ try {
     # low screen: the window fits and the log stays in view
     $confirm = $ast.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq 'Confirm-PfxPlan' }, $false).Extent.Text
     Check 'No is the default of the confirmation' ($confirm -match "'Button2'")
+    # Windows caps a window at the height of the real screen, so 5000 can still be too low.
     foreach ($h in 600, 5000) {
         $env:ACMEGUI_HEIGHT = $h
         $layout = (& powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $Setup -SelfTest -ConfigPath "$ConfigPath.none" -EnginePath $engine 2>&1 | Out-String)
-        $m = [regex]::Match($layout, 'Layout: height=(\d+) log=(\d+) of (\d+) scroll=(\w+)')
-        $okay = $m.Success -and [int]$m.Groups[1].Value -le $h -and [int]$m.Groups[2].Value -le [int]$m.Groups[3].Value -and $m.Groups[4].Value -eq "$($h -eq 600)"
+        $m = [regex]::Match($layout, 'Layout: height=(\d+) log=(\d+) of (\d+) scroll=(\w+) needed=(\d+)')
+        $okay = $m.Success -and [int]$m.Groups[1].Value -le $h -and [int]$m.Groups[2].Value -le [int]$m.Groups[3].Value -and $m.Groups[4].Value -eq "$([int]$m.Groups[1].Value -lt [int]$m.Groups[5].Value)" -and ($h -ne 600 -or $m.Groups[4].Value -eq 'True')
         Check "screen height ${h}: window fits, log in view, scrolling only when needed ($($m.Value))" $okay
     }
     $env:ACMEGUI_HEIGHT = $null
