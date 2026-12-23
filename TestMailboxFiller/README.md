@@ -4,7 +4,7 @@ Füllt ein Postfach mit Testnachrichten, deren Zustell- und Sendezeitpunkt über
 zurückdatiert sind. Damit lassen sich Dinge prüfen, die am Datum oder an der Größe hängen:
 Retention Policies, OST-Zwischenspeicherung, Postfachgröße gegen ein Kontingent.
 
-![Version](https://img.shields.io/badge/Version-1.0.1-informational)
+![Version](https://img.shields.io/badge/Version-1.0.2-informational)
 
 Gegen **Exchange Server** über EWS, gegen **Exchange Online** über Microsoft Graph – EWS gegen
 Exchange Online wird von Microsoft nicht mehr unterstützt.
@@ -35,7 +35,7 @@ der Lauf ab und nennt den Parameter.
 | `-TargetMailbox` | SMTP-Adresse des Postfachs; mit `-Delegated` entbehrlich |
 | `-NumDaysBack` | Wie viele Tage zurück (Standard: 120) |
 | `-MsgsPerDay` | Nachrichten je Tag (Standard: 5) |
-| `-MsgSize` | Größe der Anlage, z. B. `100KB`, `5MB` oder `5242880` (Standard: 1000KB) |
+| `-MsgSize` | Größe der Anlage, z. B. `100KB`, `5MB` oder `5242880` (Standard: 1000KB); über Graph höchstens 3 MB |
 | `-Folder` | `Inbox`, `SentItems`, `DeletedItems`, `JunkEmail` oder `Drafts` (Standard: Inbox) |
 | `-Unread` | Nachrichten als ungelesen ablegen |
 | `-Remove` | Löscht die vom Skript erzeugten Nachrichten wieder |
@@ -46,39 +46,41 @@ der Lauf ab und nennt den Parameter.
 | `-Online` | Gegen Exchange Online über Graph, mit `-TenantId`, `-ClientId`, `-ClientSecret` |
 | `-Delegated` | Gegen Exchange Online über Graph, aber nur in das **eigene** Postfach – ohne App-Registrierung und ohne Adminrechte |
 
-## Füllen und Aufräumen
+## Was sich ändert
 
-Beide Richtungen laufen über denselben Pfad: `-Remove` findet die Nachrichten am vollständigen Betreff
-(`Date / Time Test Day #<Tag> / <Nummer>`) und löscht sie per HardDelete. Antworten wie „RE: …“ und
-ähnlich benannte Nachrichten bleiben liegen. Bei Litigation Hold oder Single Item
-Recovery bleiben sie dennoch in Recoverable Items – dann ist der Platz nicht sofort frei.
+| Wo | Was |
+|---|---|
+| Zielordner im Postfach | Legt Testnachrichten an, mit `-Remove` löscht es sie wieder. Versendet wird nichts |
+| Dein Rechner | Lädt nach Rückfrage die EWS Managed API nach `lib` neben dem Skript; installiert für `-Delegated` das Modul `Microsoft.Graph.Authentication` für deinen Benutzer, falls es fehlt |
+
+Rechte, App-Registrierungen und Einstellungen in Exchange oder im Tenant ändert das Skript nicht.
+
+### Füllen und Aufräumen
+
+`-Remove` findet die Nachrichten am vollständigen Betreff (`Date / Time Test Day #<Tag> / <Nummer>`) und löscht sie,
+über EWS per HardDelete, über Graph mit einem normalen `DELETE`. Antworten wie „RE: …“ und ähnlich benannte Nachrichten
+bleiben liegen. Bei Litigation Hold oder Single Item Recovery, über Graph auch sonst, können die gelöschten Nachrichten
+noch in Recoverable Items liegen – dann ist der Platz nicht sofort frei.
 
 Gesucht wird nur in dem Ordner aus `-Folder`. Nach dem Füllen steht der passende Befehl zum Löschen in der Ausgabe.
 
-## Was beim Füllen passiert
+## Ergebnis
 
-Die Nachrichten werden direkt im Zielordner abgelegt, nicht versendet. Zurückdatiert wird über
-MAPI-Eigenschaften, die EWS und Graph gleichermaßen setzen können:
+Im Zielordner liegen `-NumDaysBack` × `-MsgsPerDay` Nachrichten, deren Zustell- und Sendezeit über die Tage verteilt ist,
+jede mit einer Anlage in der Größe `-MsgSize`. Vor dem Anlegen steht der Plan mit der Gesamtmenge in der Konsole, am Ende
+die Zahl der angelegten und gescheiterten Nachrichten und der Befehl zum Löschen. Eine Berichtsdatei gibt es nicht. Scheitert
+eine Nachricht, endet das Skript mit Exitcode 1.
 
-| Eigenschaft | |
-|---|---|
-| `PR_MESSAGE_DELIVERY_TIME` (0x0E06) | Zustellzeitpunkt |
-| `PR_CLIENT_SUBMIT_TIME` (0x0039) | Sendezeitpunkt |
-| `PR_MESSAGE_FLAGS` (0x0E07) | gelesen/ungelesen; löscht zugleich `MSGFLAG_UNSENT` |
+## Voraussetzungen
 
-Das letzte ist nicht optional: ohne gelöschtes `MSGFLAG_UNSENT` zeigt Outlook die Nachricht als
-unversandten Entwurf ohne Zeitstempel.
+Windows PowerShell 5.1.
 
-Auch **Graph** übernimmt diese Eigenschaften und überschreibt sie nicht: Die angeforderten
-Zeitpunkte erscheinen als `receivedDateTime`. Eine Nachricht ohne diese Eigenschaften trägt
-dagegen den Zeitpunkt des Anlegens.
-
-Die Anlage besteht aus **Zufallsdaten**, nicht aus Nullbytes. Eine Datei voller Nullen wird beim
-Transport und in der Datenbank weggedrückt – für einen Größentest käme dann eine falsche Zahl
-heraus. Gemessen auf Exchange SE: 50 KB Füllmaterial ergeben 55.100 Byte Nachrichtengröße.
-
-Die Nachrichten eines Tages werden über den Arbeitstag verteilt (ab 8:00), damit nicht alle
-denselben Zeitstempel tragen.
+- **Exchange Server:** `Microsoft.Exchange.WebServices.dll` liegt auf jedem Exchange-Server unter
+  `<ExchangeInstallPath>\Bin`. Anderswo bietet das Skript an, sie aus dem offiziellen NuGet-Paket nach `lib` neben dem
+  Skript zu laden, und benutzt sie nur mit gültiger Signatur von Microsoft.
+- **Exchange Online mit `-Delegated`:** Das Modul `Microsoft.Graph.Authentication` wird bei Bedarf für deinen Benutzer
+  installiert.
+- **Exchange Online mit `-Online`:** nur Netzzugang.
 
 ## Berechtigungen
 
@@ -113,6 +115,31 @@ Eine bereits bestehende Anmeldung wird übernommen – auch eine per `Connect-Mg
 > einer Zertifikatsauswahl. Über **„Sign in another way" → „Use my password"** kommt man zurück
 > zur Kennwortanmeldung.
 
+## Was beim Füllen passiert
+
+Die Nachrichten werden direkt im Zielordner abgelegt, nicht versendet. Zurückdatiert wird über
+MAPI-Eigenschaften, die EWS und Graph gleichermaßen setzen können:
+
+| Eigenschaft | |
+|---|---|
+| `PR_MESSAGE_DELIVERY_TIME` (0x0E06) | Zustellzeitpunkt |
+| `PR_CLIENT_SUBMIT_TIME` (0x0039) | Sendezeitpunkt |
+| `PR_MESSAGE_FLAGS` (0x0E07) | gelesen/ungelesen; löscht zugleich `MSGFLAG_UNSENT` |
+
+Das letzte ist nicht optional: ohne gelöschtes `MSGFLAG_UNSENT` zeigt Outlook die Nachricht als
+unversandten Entwurf ohne Zeitstempel.
+
+Auch **Graph** übernimmt diese Eigenschaften und überschreibt sie nicht: Die angeforderten
+Zeitpunkte erscheinen als `receivedDateTime`. Eine Nachricht ohne diese Eigenschaften trägt
+dagegen den Zeitpunkt des Anlegens.
+
+Die Anlage besteht aus **Zufallsdaten**, nicht aus Nullbytes. Eine Datei voller Nullen wird beim
+Transport und in der Datenbank weggedrückt – für einen Größentest käme dann eine falsche Zahl
+heraus. Gemessen auf Exchange SE: 50 KB Füllmaterial ergeben 55.100 Byte Nachrichtengröße.
+
+Die Nachrichten eines Tages werden über den Arbeitstag verteilt (ab 8:00), damit nicht alle
+denselben Zeitstempel tragen.
+
 ## Zwei Fallen auf dem Exchange-Server
 
 **401 beim Zugriff über den Namen des Lastausgleichs.** Läuft das Skript auf dem Exchange-Server
@@ -122,17 +149,6 @@ selbst, sperrt Windows den Zugriff über einen anderen Namen als den Computernam
 **„Connection did not succeed. Try again later."** Das liest sich wie ein Netzwerkproblem, heißt
 aber meist fehlende Berechtigung. Das Skript erkennt beide Fälle und nennt die Ursache samt
 passendem Befehl.
-
-## Voraussetzungen
-
-Windows PowerShell 5.1.
-
-- **Exchange Server:** `Microsoft.Exchange.WebServices.dll` liegt auf jedem Exchange-Server unter
-  `<ExchangeInstallPath>\Bin`. Anderswo bietet das Skript an, sie aus dem offiziellen NuGet-Paket nach `lib` neben dem
-  Skript zu laden, und benutzt sie nur mit gültiger Signatur von Microsoft.
-- **Exchange Online mit `-Delegated`:** Das Modul `Microsoft.Graph.Authentication` wird bei Bedarf für deinen Benutzer
-  installiert.
-- **Exchange Online mit `-Online`:** nur Netzzugang.
 
 ## Herkunft
 
