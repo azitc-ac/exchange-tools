@@ -1,41 +1,37 @@
 ﻿<#
-    Get-ExchangeOnlineDocumentation.ps1 (v3.1)
-    Purpose: Export a structured Exchange Online documentation set (CSV/TXT) in one run.
+.SYNOPSIS
+    Documents an Exchange Online organization as CSV and text files.
 
-    Style:
-      - Functions instead of regions
-      - English comments
-      - PowerShell 5.1 compatible
-      - Concise Write-Host logging
-      - File is intentionally pure ASCII; the multi-value separator is built from
-        a char code so the script is immune to encoding damage.
+.DESCRIPTION
+    Reads organization, mailboxes, permissions, statistics, groups, transport, policies, public folders and
+    recipients and writes them to .\EXO-Documentation\<TenantName>. It only reads.
 
-    Output:
-      .\EXO-Documentation\<TenantName>\*.csv / *.txt
+    A query that fails does not stop the run. The file then contains NOT DETERMINED with the reason, and
+    <TenantName>_Errors.csv lists all failed queries.
 
-    Auto-Connect:
-      - If no active Exchange Online session is found, Connect-ExchangeOnline -ShowBanner:$false is invoked.
+    The module ExchangeOnlineManagement is installed for the current user if it is missing or too old. Without an
+    active Exchange Online connection you are asked to sign in. Without parameters the script asks whether to read
+    the permissions of every mailbox folder.
 
-    Changes vs. v3.0
-      1. Avoids ManagementObjectAmbiguousException ("... is not a unique recipient"):
-         every per-mailbox cmdlet call uses ExchangeGuid (mailbox scope) or
-         PrimarySmtpAddress (recipient scope) instead of Identity/Name, which
-         resolve to the display name and are ambiguous as soon as two objects
-         share it.
-      2. Statistics export functions are named Export-* so they do not shadow
-         the EXO cmdlet Get-EXOMailboxStatistics.
-      3. SendAs export binds through PrimarySmtpAddress, which is always part
-         of the requested property set.
-      4. Folder permissions use the on-prem v3.2 logic that builds
-         "smtp:\relative\path": skipped system folders do not abort the
-         mailbox and nested paths are kept intact.
-      5. Every failed object is written to <Tenant>_Errors.csv instead of
-         being skipped silently.
-      6. Ported from on-prem v3.2: richer mailbox properties, multi-value fields
-         joined with a real separator, ConvertTo-FlatObject for wide objects,
-         List[T] instead of += (O(n^2)), numeric guard in the size summary,
-         distribution groups + members, mail contacts / mail users, resource
-         mailbox CalendarProcessing.
+.PARAMETER IncludeMailboxFolderPermissions
+    Reads the permissions of every mailbox folder. One query per folder, takes much longer. Default: $false.
+
+.PARAMETER IncludeMailboxPermissions
+    Reads FullAccess, SendAs, SendOnBehalf and forwarding. Default: $true.
+
+.PARAMETER IncludeRecipients
+    Reads groups with members, mail contacts, mail users and resource mailboxes. Default: $true.
+
+.EXAMPLE
+    .\Get-ExchangeOnlineDocumentation.ps1
+    Asks for the scope and documents the organization.
+
+.EXAMPLE
+    .\Get-ExchangeOnlineDocumentation.ps1 -IncludeMailboxFolderPermissions $true -IncludeRecipients $false
+    With folder permissions, without groups and other recipients, without a question.
+
+.NOTES
+    Cmdlets are bound by ExchangeGuid or PrimarySmtpAddress, never by name: two objects can share a display name.
 #>
 
 param(
@@ -43,6 +39,250 @@ param(
     [bool]$IncludeMailboxPermissions       = $true,
     [bool]$IncludeRecipients               = $true
 )
+
+# Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
+$script:ToolLanguage = 'en'
+$script:ToolIsGui    = $false
+# <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
+#                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
+# Erwartet davor gesetzt:
+#   $script:ToolLanguage = 'de'|'en'      (Sprache der Rückfragen, Vorgabe de)
+#   $script:ToolIsGui    = $true|$false   (bei $true keine Konsolenausgabe)
+
+function Get-ToolText([string]$De, [string]$En) { if ($script:ToolLanguage -eq 'en') { $En } else { $De } }
+
+# Kann hier jemand antworten? Geplante Aufgaben, Dienste, -NonInteractive und umgeleitete Eingaben nicht.
+function Test-ToolInteractive {
+    if (-not [Environment]::UserInteractive) { return $false }
+    if (@([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^[-/]noni' }).Count) { return $false }
+    try { return -not [Console]::IsInputRedirected } catch { return $true }
+}
+
+# Fragt einen Wert ab, bis er passt. -Check gibt bei einem Fehler den Hinweistext zurück, sonst nichts.
+function Read-ToolValue {
+    param(
+        [Parameter(Mandatory)][string]$Prompt,
+        [string]$Default,
+        [scriptblock]$Check,
+        [switch]$Optional,
+        [string]$ParameterName
+    )
+    if (-not (Test-ToolInteractive)) {
+        if ($Optional -or $Default) { return $Default }
+        throw (Get-ToolText "Ohne Rückfrage muss die Angabe als Parameter -$ParameterName kommen. Es fehlt: $Prompt" `
+                            "Without a prompt, the value must be passed as parameter -$ParameterName. Missing: $Prompt")
+    }
+    $hint = if ($Default) { " [$Default]" } elseif ($Optional) { Get-ToolText ' (leer = überspringen)' ' (empty = skip)' } else { '' }
+    while ($true) {
+        # Anführungszeichen entfernen: "Als Pfad kopieren" im Explorer setzt sie um den Pfad.
+        $value = "$(Read-Host "$Prompt$hint")".Trim().Trim('"')
+        if (-not $value) { $value = $Default }
+        if (-not $value) {
+            if ($Optional) { return '' }
+            Write-Host (Get-ToolText '  Hier wird eine Angabe gebraucht.' '  A value is needed here.') -ForegroundColor Yellow
+            continue
+        }
+        $problem = if ($Check) { & $Check $value }
+        if (-not $problem) { return $value }
+        Write-Host "  $problem" -ForegroundColor Yellow
+    }
+}
+
+# Auswahl aus einer nummerierten Liste, gibt den Index ab 0 zurück.
+function Read-ToolChoice {
+    param(
+        [Parameter(Mandatory)][string]$Prompt,
+        [Parameter(Mandatory)][string[]]$Options,
+        [int]$Default = 0,
+        [string]$ParameterName
+    )
+    if (-not (Test-ToolInteractive)) {
+        throw (Get-ToolText "Ohne Rückfrage muss die Auswahl als Parameter kommen: $ParameterName. Es fehlt: $Prompt" `
+                            "Without a prompt, the choice must be passed as a parameter: $ParameterName. Missing: $Prompt")
+    }
+    Write-Host "`n$Prompt" -ForegroundColor Cyan
+    for ($i = 0; $i -lt $Options.Count; $i++) { Write-Host ('  {0}  {1}' -f ($i + 1), $Options[$i]) }
+    while ($true) {
+        $value = "$(Read-Host "$(Get-ToolText 'Nummer' 'Number') [$($Default + 1)]")".Trim()
+        if (-not $value) { return $Default }
+        $number = 0
+        if ([int]::TryParse($value, [ref]$number) -and $number -ge 1 -and $number -le $Options.Count) { return $number - 1 }
+        Write-Host (Get-ToolText "  Bitte eine Zahl von 1 bis $($Options.Count)." "  Please enter a number from 1 to $($Options.Count).") -ForegroundColor Yellow
+    }
+}
+
+# Ja/Nein-Frage. Ohne Bediener gilt die Vorgabe, deshalb bei Änderungen -DefaultYes weglassen.
+function Read-ToolYesNo {
+    param([Parameter(Mandatory)][string]$Prompt, [switch]$DefaultYes)
+    if (-not (Test-ToolInteractive)) { return [bool]$DefaultYes }
+    $hint = if ($DefaultYes) { Get-ToolText '[J/n]' '[Y/n]' } else { Get-ToolText '[j/N]' '[y/N]' }
+    while ($true) {
+        $value = "$(Read-Host "$Prompt $hint")".Trim()
+        if (-not $value) { return [bool]$DefaultYes }
+        if ($value -match '^(j|ja|y|yes)$') { return $true }
+        if ($value -match '^(n|nein|no)$') { return $false }
+    }
+}
+
+# Bietet am Ende an, einen Bericht oder Ordner zu öffnen. Ohne Bediener geschieht nichts.
+function Open-ToolResult([string]$Path) {
+    if (-not (Test-ToolInteractive) -or -not (Test-Path -LiteralPath $Path)) { return }
+    if (Read-ToolYesNo -Prompt (Get-ToolText 'Ergebnis jetzt öffnen?' 'Open the result now?') -DefaultYes) { Invoke-Item -LiteralPath $Path }
+}
+
+# Sorgt dafür, dass ein Modul aus der PowerShell Gallery in ausreichender Fassung da ist.
+# Fehlt es, wird es für den angemeldeten Benutzer installiert. Gibt das Modul zurück, sonst Abbruch mit Grund.
+function Install-ToolModule {
+    param([Parameter(Mandatory)][string]$Name, [string]$MinimumVersion = '0.0')
+    $find = { Get-Module -ListAvailable $Name | Where-Object { $_.Version -ge [Version]$MinimumVersion } |
+              Sort-Object Version -Descending | Select-Object -First 1 }
+    $module = & $find
+    if ($module) { return $module }
+
+    $text = Get-ToolText "Das Modul $Name fehlt oder ist zu alt und wird jetzt für deinen Benutzer installiert. Das dauert etwa eine Minute." `
+                         "The module $Name is missing or too old and is now being installed for your user. This takes about a minute."
+    if (-not $script:ToolIsGui) { Write-Host $text -ForegroundColor Cyan }
+    Write-Progress -Activity $Name -Status $text
+    try {
+        if ($PSVersionTable.PSEdition -ne 'Core') {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            # Ohne diesen Anbieter fragt Install-Module nach, in einem Fenster ohne Konsole bliebe es dabei stehen.
+            if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [Version]'2.8.5.201' })) {
+                $null = Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force -ErrorAction Stop
+            }
+        }
+        Install-Module -Name $Name -MinimumVersion $MinimumVersion -Scope CurrentUser -Repository PSGallery -Force -AllowClobber -ErrorAction Stop
+    } catch {
+        throw (Get-ToolText "Das Modul $Name ließ sich nicht installieren: $($_.Exception.Message)`n`nOhne Internetzugang auf einem anderen Rechner laden (Save-Module $Name) und in einen Ordner aus `$env:PSModulePath kopieren." `
+                            "The module $Name could not be installed: $($_.Exception.Message)`n`nWithout internet access, download it on another computer (Save-Module $Name) and copy it to a folder in `$env:PSModulePath.")
+    } finally { Write-Progress -Activity $Name -Completed }
+
+    $module = & $find
+    if (-not $module) {
+        throw (Get-ToolText "Das Modul $Name wurde installiert, ist aber nicht auffindbar. Bitte ein neues PowerShell-Fenster öffnen und erneut starten." `
+                            "The module $Name was installed but cannot be found. Please open a new PowerShell window and start again.")
+    }
+    $module
+}
+
+# Nach "Mit PowerShell ausführen" schließt sich das Fenster sofort. Dann auf Enter warten, sonst nicht.
+function Wait-ToolWindow {
+    if (-not (Test-ToolInteractive)) { return }
+    try {
+        $me = Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction Stop
+        $parent = Get-Process -Id $me.ParentProcessId -ErrorAction Stop
+        if ($parent.ProcessName -ne 'explorer' -or $me.CommandLine -notmatch '\.ps1' -or $me.CommandLine -match '-noe') { return }
+    } catch { return }
+    $null = Read-Host (Get-ToolText "`nFertig. Enter schließt das Fenster" "`nDone. Press Enter to close the window")
+}
+# </prolog:start>
+
+function Wait-RunEnd {
+    # Keeps the window open after "Run with PowerShell". PowerShell itself would show an error only after the
+    # wait, when the window closes, so it is shown before.
+    param([string]$ErrorText)
+    if ($ErrorText -and [Environment]::CommandLine -match '\.ps1' -and [Environment]::CommandLine -notmatch '-noe') { Write-Host "`n$ErrorText" -ForegroundColor Red }
+    Wait-ToolWindow
+}
+
+# Without parameters: ask for the part that takes one query per folder
+$asked = -not $PSBoundParameters.Count -and (Test-ToolInteractive)
+if ($asked) {
+    Write-Host 'This script documents an Exchange Online organization. It only reads, it changes nothing.'
+    $IncludeMailboxFolderPermissions = Read-ToolYesNo -Prompt 'Also read the permissions of every mailbox folder (one query per folder, takes much longer)?'
+    Write-Host ("`nNext time directly:`n  .\Get-ExchangeOnlineDocumentation.ps1 -IncludeMailboxFolderPermissions `${0}`n" -f "$IncludeMailboxFolderPermissions".ToLower()) -ForegroundColor Cyan
+}
+
+$script:RequiredModuleVersion = '3.6.0'
+$script:RequiredCmdlets       = @('Get-OrganizationConfig', 'Get-EXOMailbox', 'Get-AcceptedDomain')
+try {
+# <prolog:exo v2 - Quelle: build/Prolog.Exo.ps1, eingefügt von build/Sync-Prolog.ps1.
+#                  NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
+# Erwartet davor gesetzt:
+#   $script:RequiredModuleVersion = '3.6.0'            (Mindestversion ExchangeOnlineManagement)
+#   $script:RequiredCmdlets       = @('Get-MailContact')  (Cmdlets, die das Werkzeug wirklich braucht)
+#   $script:ToolIsGui             = $true|$false       (bei $true kommen Fehler als MessageBox)
+#   Start-Prolog                                        (liefert Install-ToolModule)
+#   $UserPrincipalName                                  (optional, aus dem param-Block)
+function Initialize-ExoPrerequisite {
+    [CmdletBinding()]
+    param(
+        [string]$MinimumVersion = $script:RequiredModuleVersion,
+        [string[]]$Cmdlets      = $script:RequiredCmdlets,
+        [string]$Upn            = $UserPrincipalName,
+        [bool]$Gui              = [bool]$script:ToolIsGui
+    )
+
+    function Stop-WithReason([string]$Text) {
+        # Eine mit -noConsole gebaute EXE hat kein Fenster für Write-Host oder throw;
+        # ohne MessageBox bliebe der Start wortlos erfolglos.
+        if ($Gui) {
+            try {
+                Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+                [void][System.Windows.Forms.MessageBox]::Show($Text, (Get-ToolText 'Voraussetzung fehlt' 'Prerequisite missing'), 'OK', 'Warning')
+            } catch { Write-Warning $Text }
+        }
+        throw $Text
+    }
+
+    # 1. Windows PowerShell 5.1 oder PowerShell 7+ - dazwischen gibt es nichts Brauchbares.
+    if ($PSVersionTable.PSVersion -lt [Version]'5.1') {
+        Stop-WithReason (Get-ToolText "Dieses Werkzeug braucht mindestens Windows PowerShell 5.1, gefunden: $($PSVersionTable.PSVersion)." `
+                                      "This tool needs at least Windows PowerShell 5.1, found: $($PSVersionTable.PSVersion).")
+    }
+
+    # 2. PowerShell 5.1 spricht ohne Zutun noch TLS 1.0 - die PowerShell Gallery und
+    #    Exchange Online nehmen das nicht mehr an.
+    if ($PSVersionTable.PSEdition -ne 'Core') {
+        [Net.ServicePointManager]::SecurityProtocol =
+            [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    }
+
+    # 3. Modul vorhanden und neu genug? Sonst installieren (Install-ToolModule aus dem Start-Prolog).
+    $min = [Version]$MinimumVersion
+    try { $null = Install-ToolModule -Name ExchangeOnlineManagement -MinimumVersion $MinimumVersion }
+    catch { Stop-WithReason $_.Exception.Message }
+    $loaded = Get-Module ExchangeOnlineManagement | Sort-Object Version -Descending | Select-Object -First 1
+    if ($loaded -and $loaded.Version -lt $min) {
+        Stop-WithReason (Get-ToolText "In diesem Fenster ist noch ExchangeOnlineManagement $($loaded.Version) geladen, gebraucht wird $MinimumVersion. Bitte ein neues PowerShell-Fenster öffnen und erneut starten." `
+                                      "This window still has ExchangeOnlineManagement $($loaded.Version) loaded, $MinimumVersion is needed. Please open a new PowerShell window and start again.")
+    }
+    # Gezielt die passende Version laden - sonst greift bei mehreren installierten
+    # Fassungen die zuerst gefundene, die auch die alte sein kann.
+    if (-not (Get-Module ExchangeOnlineManagement)) {
+        Import-Module ExchangeOnlineManagement -MinimumVersion $MinimumVersion -ErrorAction Stop
+    }
+
+    # 4. Besteht schon eine brauchbare Verbindung? Dann nicht erneut anmelden.
+    $live = Get-ConnectionInformation -ErrorAction SilentlyContinue |
+            Where-Object { $_.State -eq 'Connected' -and $_.TokenStatus -eq 'Active' }
+    if (-not $live) {
+        $p = @{ ShowBanner = $false; ErrorAction = 'Stop' }
+        if ($Upn) { $p.UserPrincipalName = $Upn }
+        Connect-ExchangeOnline @p
+        $live = Get-ConnectionInformation -ErrorAction SilentlyContinue |
+                Where-Object { $_.State -eq 'Connected' -and $_.TokenStatus -eq 'Active' }
+        if (-not $live) { Stop-WithReason (Get-ToolText 'Die Anmeldung an Exchange Online ist nicht zustande gekommen.' 'The sign-in to Exchange Online did not succeed.') }
+    }
+
+    # 5. Modul geladen heißt noch nicht berechtigt: in Exchange Online bringt RBAC nur die
+    #    Cmdlets mit, für die die Rolle reicht. Fehlt eines, ist die Rolle das Problem -
+    #    das soll hier stehen und nicht später als "Begriff wird nicht erkannt".
+    $fehlt = @($Cmdlets | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) })
+    if ($fehlt) {
+        Stop-WithReason ((Get-ToolText "Angemeldet als $($live.UserPrincipalName) an $($live.Organization), aber diese Cmdlets fehlen:`n" `
+                                        "Signed in as $($live.UserPrincipalName) to $($live.Organization), but these cmdlets are missing:`n") +
+                         ("    " + ($fehlt -join "`n    ")) +
+                         (Get-ToolText "`n`nDas ist eine Frage der RBAC-Rolle, nicht der Installation." `
+                                       "`n`nThis is a matter of the RBAC role, not of the installation."))
+    }
+
+    $live | Select-Object -First 1
+}
+$script:ExoConnection = Initialize-ExoPrerequisite
+# </prolog:exo>
+} catch { Wait-RunEnd $_.Exception.Message; throw }
+
 
 # Prevent truncation if someone pipes to Format-List / Format-Table later
 $FormatEnumerationLimit = -1
@@ -119,6 +359,13 @@ function Get-EXORecipientKey {
     # the mailbox ExchangeGuid is not always accepted there.
     if ($Mailbox.PrimarySmtpAddress) { return [string]$Mailbox.PrimarySmtpAddress }
     return (Get-EXOMailboxKey -Mailbox $Mailbox)
+}
+
+# First error of these queries, nothing if all of them were answered
+function Get-EXOErrorText {
+    param([string[]]$Scope)
+    $hit = @($script:ErrorLog | Where-Object { $_.Scope -in $Scope })
+    if ($hit) { return "$($hit[0].Scope): $(("$($hit[0].Message)" -replace '\s+', ' ').Trim())" }
 }
 
 # Resolve the fastest available cmdlet (REST-based EXO* variants when present)
@@ -235,44 +482,6 @@ function Get-ProgressPercent {
 }
 
 # -----------------------------
-# Utility: Ensure EXO connection
-# -----------------------------
-function Connect-EXOIfNeeded {
-    $connected = $false
-
-    # EXO V3 does not create a PSSession in REST mode - Get-ConnectionInformation
-    # is the only reliable check there.
-    if (Get-Command Get-ConnectionInformation -ErrorAction SilentlyContinue) {
-        try {
-            $ci = Get-ConnectionInformation -ErrorAction SilentlyContinue |
-                  Where-Object { $_.State -eq 'Connected' -and $_.TokenStatus -ne 'Expired' }
-            if ($ci) { $connected = $true }
-        } catch { }
-    }
-
-    if (-not $connected) {
-        try {
-            $sess = Get-PSSession -ErrorAction SilentlyContinue |
-                    Where-Object { $_.ConfigurationName -eq 'Microsoft.Exchange' -and $_.State -eq 'Opened' }
-            if ($sess) { $connected = $true }
-        } catch { }
-    }
-
-    if (-not $connected) {
-        Write-Host "Connecting to Exchange Online..." -ForegroundColor Yellow
-        try {
-            Connect-ExchangeOnline -ShowBanner:$false
-            Write-Host "Connected to Exchange Online." -ForegroundColor Green
-        } catch {
-            Write-Host "Failed to connect to Exchange Online: $($_.Exception.Message)" -ForegroundColor Red
-            throw
-        }
-    } else {
-        Write-Host "Exchange Online session already available." -ForegroundColor Green
-    }
-}
-
-# -----------------------------
 # Utility: Create export path
 # -----------------------------
 function New-EXOExportPath {
@@ -294,25 +503,26 @@ function New-EXOExportPath {
 # Helper: CSV / TXT export
 # -----------------------------
 function Export-EXOCsv {
+    # -Scope: queries behind this file. If one failed, an empty file says so instead of looking like "none".
     param(
         $InputObject,
         [Parameter(Mandatory=$true)][string]$Path,
-        [switch]$Quiet
+        [string[]]$Scope,
+        [string]$EmptyText = "no data"
     )
     $dir = Split-Path -Path $Path -Parent
     if (-not (Test-Path -LiteralPath $dir)) { [void](New-Item -Path $dir -ItemType Directory -Force) }
 
-    $items = @($InputObject | Where-Object { $null -ne $_ })
-    if ($items.Count -gt 0) {
-        $items | Export-Csv -Path $Path -NoTypeInformation -Delimiter $script:CsvDelim -Encoding $script:CsvEncoding -Force
-    } else {
-        # Keep a marker file so a missing file always means "step did not run"
-        [pscustomobject]@{ Info = "no data" } |
-            Export-Csv -Path $Path -NoTypeInformation -Delimiter $script:CsvDelim -Encoding $script:CsvEncoding -Force
-    }
-    if (-not $Quiet) {
-        Write-Host ("    -> " + (Split-Path -Path $Path -Leaf) + "  (" + $items.Count + " records)")
-    }
+    $items  = @($InputObject | Where-Object { $null -ne $_ })
+    $reason = Get-EXOErrorText $Scope
+    # An empty file keeps one line, so that a missing file always means "step did not run"
+    $rows = if ($items.Count -gt 0) { $items }
+            elseif ($reason) { [pscustomobject]@{ Info = "NOT DETERMINED: $reason" } }
+            else { [pscustomobject]@{ Info = $EmptyText } }
+    $rows | Export-Csv -Path $Path -NoTypeInformation -Delimiter $script:CsvDelim -Encoding $script:CsvEncoding -Force
+    $line = "    -> " + (Split-Path -Path $Path -Leaf) + "  (" + $items.Count + " records"
+    if ($reason) { Write-Host ($line + ", INCOMPLETE: $reason)") -ForegroundColor Yellow }
+    else         { Write-Host ($line + ")") }
 }
 
 function Export-EXOTxt {
@@ -337,8 +547,9 @@ function Get-EXOTenantInfo {
     $watch = Start-Stopwatch
 
     try {
-        $org        = Get-OrganizationConfig
-        $tenantName = $org.Name
+        $org        = Get-OrganizationConfig -ErrorAction Stop
+        $tenantName = "$($org.Name)"
+        if (-not $tenantName) { throw 'The organization has no name in the answer.' }
         Write-Host (" Tenant: " + $tenantName)
         Write-Host (" Finished in " + (Stop-StopwatchString $watch)) -ForegroundColor Green
 
@@ -348,6 +559,7 @@ function Get-EXOTenantInfo {
         }
     } catch {
         Write-Host "Failed to get organization configuration: $($_.Exception.Message)" -ForegroundColor Red
+        Wait-RunEnd
         throw
     }
 }
@@ -392,14 +604,14 @@ function Get-EXOMailboxData {
 
     $users = $null
     try {
-        $users = Get-EXOMailbox -ResultSize Unlimited -Properties $userProps
+        $users = Get-EXOMailbox -ResultSize Unlimited -Properties $userProps -ErrorAction Stop
     } catch {
         # A single unsupported property name aborts the whole call - fall back to
         # the complete property set rather than losing the run.
         Write-Host ""
         Write-Host ("  Property set rejected (" + $_.Exception.Message + ") - falling back to -PropertySets All") -ForegroundColor Yellow
-        Add-EXOError -Scope "Get-EXOMailbox" -Target "(all)" -Message $_.Exception.Message
-        $users = Get-EXOMailbox -ResultSize Unlimited -PropertySets All
+        try { $users = Get-EXOMailbox -ResultSize Unlimited -PropertySets All -ErrorAction Stop }
+        catch { Add-EXOError -Scope "Get-EXOMailbox" -Target "(all)" -Message $_.Exception.Message }
     }
     Write-Host (" done in " + (Stop-StopwatchString $watch) + ". " + @($users).Count + " found.")
 
@@ -456,7 +668,7 @@ function Get-EXOMailboxData {
             ExtensionCustomAttribute2     = ConvertTo-JoinedString $u.ExtensionCustomAttribute2
         }
     }
-    Export-EXOCsv -InputObject $mbxExport -Path (Join-Path $ExportPath ($tenantName + "_Mailboxes.csv"))
+    Export-EXOCsv -InputObject $mbxExport -Path (Join-Path $ExportPath ($tenantName + "_Mailboxes.csv")) -Scope 'Get-EXOMailbox'
     Write-Host (" done in " + (Stop-StopwatchString $watch) + ".")
 
     # 3) Count by mailbox type
@@ -506,7 +718,7 @@ function Get-EXOMailboxData {
 function Get-EXOMailboxPermissions {
     param(
         [Parameter(Mandatory=$true)][string]$ExportPath,
-        [Parameter(Mandatory=$true)][object]$Users
+        [Parameter(Mandatory=$true)][AllowNull()][AllowEmptyCollection()][object]$Users
     )
 
     Write-Section "Getting mailbox permission data"
@@ -571,8 +783,8 @@ function Get-EXOMailboxPermissions {
     }
     Write-Progress -Activity "Mailbox permissions" -Completed
 
-    Export-EXOCsv -InputObject $fullAccess -Path (Join-Path $ExportPath ($tenantName + "_MailboxPermissions.csv"))
-    Export-EXOCsv -InputObject $sendAs     -Path (Join-Path $ExportPath ($tenantName + "_MailboxesSendAs.csv"))
+    Export-EXOCsv -InputObject $fullAccess -Path (Join-Path $ExportPath ($tenantName + "_MailboxPermissions.csv")) -Scope 'Get-EXOMailbox', 'Get-MailboxPermission'
+    Export-EXOCsv -InputObject $sendAs     -Path (Join-Path $ExportPath ($tenantName + "_MailboxesSendAs.csv")) -Scope 'Get-EXOMailbox', 'Get-RecipientPermission'
 
     # --- Forwarding ---
     $forwarding = $Users |
@@ -582,7 +794,7 @@ function Get-EXOMailboxPermissions {
                       @{Name="ForwardingAddress";Expression={[string]$_.ForwardingAddress}},
                       @{Name="ForwardingSmtpAddress";Expression={[string]$_.ForwardingSmtpAddress}},
                       DeliverToMailboxAndForward
-    Export-EXOCsv -InputObject $forwarding -Path (Join-Path $ExportPath ($tenantName + "_MailboxesForwardTo.csv"))
+    Export-EXOCsv -InputObject $forwarding -Path (Join-Path $ExportPath ($tenantName + "_MailboxesForwardTo.csv")) -Scope 'Get-EXOMailbox'
 
     # --- SendOnBehalf ---
     $sob = $Users |
@@ -590,7 +802,7 @@ function Get-EXOMailboxPermissions {
         Select-Object @{Name="UserPrincipalName";Expression={[string]$_.UserPrincipalName}},
                       Alias,
                       @{Name="GrantSendOnBehalfTo";Expression={ ConvertTo-JoinedString $_.GrantSendOnBehalfTo }}
-    Export-EXOCsv -InputObject $sob -Path (Join-Path $ExportPath ($tenantName + "_MailboxesSendOnBehalf.csv"))
+    Export-EXOCsv -InputObject $sob -Path (Join-Path $ExportPath ($tenantName + "_MailboxesSendOnBehalf.csv")) -Scope 'Get-EXOMailbox'
 
     Write-Host ("Finished mailbox permissions in " + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
     Write-Host ""
@@ -679,7 +891,7 @@ function Get-EXOFolderPermissionsForMailbox {
 function Get-EXOMailboxFolderPermissions {
     param(
         [Parameter(Mandatory=$true)][string]$ExportPath,
-        [Parameter(Mandatory=$true)][object]$Users
+        [Parameter(Mandatory=$true)][AllowNull()][AllowEmptyCollection()][object]$Users
     )
 
     Write-Section "Getting mailbox FOLDER permission data"
@@ -726,7 +938,7 @@ function Get-EXOMailboxFolderPermissions {
 function Export-EXOMailboxStatistics {
     param(
         [Parameter(Mandatory=$true)][string]$ExportPath,
-        [Parameter(Mandatory=$true)][object]$Users,
+        [Parameter(Mandatory=$true)][AllowNull()][AllowEmptyCollection()][object]$Users,
         [switch]$Archive
     )
 
@@ -783,7 +995,7 @@ function Export-EXOMailboxStatistics {
     Write-Progress -Activity $activity -Completed
 
     $fileName = if ($Archive) { $tenantName + "_MailboxStatistics-ArchiveMBX.csv" } else { $tenantName + "_MailboxStatistics.csv" }
-    Export-EXOCsv -InputObject $csvData -Path (Join-Path $ExportPath $fileName)
+    Export-EXOCsv -InputObject $csvData -Path (Join-Path $ExportPath $fileName) -Scope 'Get-EXOMailbox', $activity
 
     Write-Host ("Finished " + $label + " in " + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
     Write-Host ""
@@ -802,11 +1014,19 @@ function Get-EXOPublicFolderData {
         Write-Host " Exporting Public Folder structure..."
         $pf = Get-PublicFolder -Recurse -ResultSize Unlimited -ErrorAction Stop
         Export-EXOCsv -InputObject ($pf | Select-Object Name,ParentPath) `
-            -Path (Join-Path $ExportPath ($tenantName + "_PFStructure.csv"))
+            -Path (Join-Path $ExportPath ($tenantName + "_PFStructure.csv")) -Scope 'Get-PublicFolder'
     } catch {
-        Write-Host " No public folders detected." -ForegroundColor Yellow
+        # Without a public folder mailbox Exchange answers with "not found"; anything else is a failure.
+        if ("$($_.FullyQualifiedErrorId) $($_.Exception.Message)" -match 'ObjectNotFoundException|No active public folder mailbox') {
+            Write-Host " No public folders found." -ForegroundColor Yellow
+            foreach ($n in 'PFStructure', 'PFStatistics', 'PFPerms', 'MailPFAddresses', 'MailPFSendAs', 'MailPFSoB') {
+                Export-EXOCsv -InputObject $null -Path (Join-Path $ExportPath ($tenantName + "_$n.csv")) -EmptyText "No public folders found"
+            }
+            return
+        }
+        Write-Host " Public folders cannot be read." -ForegroundColor Yellow
         Add-EXOError -Scope "Get-PublicFolder" -Target "(all)" -Message $_.Exception.Message
-        Export-EXOCsv -InputObject $null -Path (Join-Path $ExportPath ($tenantName + "_PFStructure.csv")) -Quiet
+        Export-EXOCsv -InputObject $null -Path (Join-Path $ExportPath ($tenantName + "_PFStructure.csv")) -Scope 'Get-PublicFolder'
     }
 
     # 2) Statistics
@@ -820,10 +1040,10 @@ function Get-EXOPublicFolderData {
                 @{Name="TotalItemSizeBytes";Expression={ ConvertFrom-EXOSizeString $_.TotalItemSize }},
                 LastModificationTime,
                 @{Name="MailboxOwnerId";Expression={ [string]$_.MailboxOwnerId }}
-        Export-EXOCsv -InputObject $pfStats -Path (Join-Path $ExportPath ($tenantName + "_PFStatistics.csv"))
+        Export-EXOCsv -InputObject $pfStats -Path (Join-Path $ExportPath ($tenantName + "_PFStatistics.csv")) -Scope 'Get-PublicFolderStatistics'
     } catch {
         Add-EXOError -Scope "Get-PublicFolderStatistics" -Target "(all)" -Message $_.Exception.Message
-        Export-EXOCsv -InputObject $null -Path (Join-Path $ExportPath ($tenantName + "_PFStatistics.csv")) -Quiet
+        Export-EXOCsv -InputObject $null -Path (Join-Path $ExportPath ($tenantName + "_PFStatistics.csv")) -Scope 'Get-PublicFolderStatistics'
     }
 
     # 3) Client permissions
@@ -845,9 +1065,9 @@ function Get-EXOPublicFolderData {
                 Add-EXOError -Scope "Get-PublicFolderClientPermission" -Target ([string]$folder.Identity) -Message $_.Exception.Message
             }
         }
-        Export-EXOCsv -InputObject $pfPerms -Path (Join-Path $ExportPath ($tenantName + "_PFPerms.csv"))
+        Export-EXOCsv -InputObject $pfPerms -Path (Join-Path $ExportPath ($tenantName + "_PFPerms.csv")) -Scope 'Get-PublicFolder', 'Get-PublicFolderClientPermission'
     } catch {
-        Export-EXOCsv -InputObject $null -Path (Join-Path $ExportPath ($tenantName + "_PFPerms.csv")) -Quiet
+        Export-EXOCsv -InputObject $null -Path (Join-Path $ExportPath ($tenantName + "_PFPerms.csv")) -Scope 'Get-PublicFolder', 'Get-PublicFolderClientPermission'
     }
 
     # 4) Mail-enabled public folders + SendAs / SendOnBehalf
@@ -860,7 +1080,7 @@ function Get-EXOPublicFolderData {
                 @{Name="EmailAddresses";Expression={ ConvertTo-JoinedString $_.EmailAddresses }},
                 HiddenFromAddressListsEnabled,
                 @{Name="ContentMailbox";Expression={[string]$_.ContentMailbox}}) `
-            -Path (Join-Path $ExportPath ($tenantName + "_MailPFAddresses.csv"))
+            -Path (Join-Path $ExportPath ($tenantName + "_MailPFAddresses.csv")) -Scope 'Get-MailPublicFolder'
 
         # SendAs - resolve each PF by its (unique) SMTP address
         $pfSendAs = New-Object 'System.Collections.Generic.List[PSObject]'
@@ -882,18 +1102,18 @@ function Get-EXOPublicFolderData {
                 Add-EXOError -Scope "Get-RecipientPermission (MailPF)" -Target $key -Message $_.Exception.Message
             }
         }
-        Export-EXOCsv -InputObject $pfSendAs -Path (Join-Path $ExportPath ($tenantName + "_MailPFSendAs.csv"))
+        Export-EXOCsv -InputObject $pfSendAs -Path (Join-Path $ExportPath ($tenantName + "_MailPFSendAs.csv")) -Scope 'Get-MailPublicFolder', 'Get-RecipientPermission (MailPF)'
 
         $pfSoB = $mepf | Where-Object { $_.GrantSendOnBehalfTo -and @($_.GrantSendOnBehalfTo).Count -gt 0 } |
                  Select-Object Name,
                      @{Name="PrimarySmtpAddress";Expression={[string]$_.PrimarySmtpAddress}},
                      @{Name="GrantSendOnBehalfTo";Expression={ ConvertTo-JoinedString $_.GrantSendOnBehalfTo }}
-        Export-EXOCsv -InputObject $pfSoB -Path (Join-Path $ExportPath ($tenantName + "_MailPFSoB.csv"))
+        Export-EXOCsv -InputObject $pfSoB -Path (Join-Path $ExportPath ($tenantName + "_MailPFSoB.csv")) -Scope 'Get-MailPublicFolder'
     } catch {
         Add-EXOError -Scope "Get-MailPublicFolder" -Target "(all)" -Message $_.Exception.Message
-        Export-EXOCsv -InputObject $null -Path (Join-Path $ExportPath ($tenantName + "_MailPFAddresses.csv")) -Quiet
-        Export-EXOCsv -InputObject $null -Path (Join-Path $ExportPath ($tenantName + "_MailPFSendAs.csv"))    -Quiet
-        Export-EXOCsv -InputObject $null -Path (Join-Path $ExportPath ($tenantName + "_MailPFSoB.csv"))       -Quiet
+        Export-EXOCsv -InputObject $null -Path (Join-Path $ExportPath ($tenantName + "_MailPFAddresses.csv")) -Scope 'Get-MailPublicFolder'
+        Export-EXOCsv -InputObject $null -Path (Join-Path $ExportPath ($tenantName + "_MailPFSendAs.csv")) -Scope 'Get-MailPublicFolder', 'Get-RecipientPermission (MailPF)'
+        Export-EXOCsv -InputObject $null -Path (Join-Path $ExportPath ($tenantName + "_MailPFSoB.csv")) -Scope 'Get-MailPublicFolder'
     }
 
     Write-Host ("Finished public folder data in " + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
@@ -932,7 +1152,7 @@ function Get-EXOGroupData {
             @{Name="AcceptMessagesOnlyFromDLMembers";Expression={ ConvertTo-JoinedString $_.AcceptMessagesOnlyFromDLMembers }},
             @{Name="RejectMessagesFrom";Expression={ ConvertTo-JoinedString $_.RejectMessagesFrom }},
             @{Name="GrantSendOnBehalfTo";Expression={ ConvertTo-JoinedString $_.GrantSendOnBehalfTo }}) `
-        -Path (Join-Path $ExportPath ($tenantName + "_DistributionGroups.csv"))
+        -Path (Join-Path $ExportPath ($tenantName + "_DistributionGroups.csv")) -Scope 'Get-DistributionGroup'
 
     # Members - bind through PrimarySmtpAddress, group names are not unique either
     Write-Host " Collecting group members..."
@@ -967,7 +1187,7 @@ function Get-EXOGroupData {
         }
     }
     Write-Progress -Activity "Get-DistributionGroupMember" -Completed
-    Export-EXOCsv -InputObject $memberList -Path (Join-Path $ExportPath ($tenantName + "_DistributionGroupMembers.csv"))
+    Export-EXOCsv -InputObject $memberList -Path (Join-Path $ExportPath ($tenantName + "_DistributionGroupMembers.csv")) -Scope 'Get-DistributionGroup', 'Get-DistributionGroupMember'
 
     # Dynamic distribution groups
     Write-Host " Loading dynamic distribution groups..." -NoNewline
@@ -986,7 +1206,7 @@ function Get-EXOGroupData {
             @{Name="RecipientContainer";Expression={[string]$_.RecipientContainer}},
             @{Name="ManagedBy";Expression={ ConvertTo-JoinedString $_.ManagedBy }},
             HiddenFromAddressListsEnabled) `
-        -Path (Join-Path $ExportPath ($tenantName + "_DynamicDistributionGroups.csv"))
+        -Path (Join-Path $ExportPath ($tenantName + "_DynamicDistributionGroups.csv")) -Scope 'Get-DynamicDistributionGroup'
 
     # Microsoft 365 groups
     Write-Host " Loading Microsoft 365 groups..." -NoNewline
@@ -1006,7 +1226,7 @@ function Get-EXOGroupData {
             HiddenFromAddressListsEnabled,HiddenFromExchangeClientsEnabled,
             GroupMemberCount,GroupExternalMemberCount,
             SharePointSiteUrl,WhenCreated) `
-        -Path (Join-Path $ExportPath ($tenantName + "_M365Groups.csv"))
+        -Path (Join-Path $ExportPath ($tenantName + "_M365Groups.csv")) -Scope 'Get-UnifiedGroup'
 
     Write-Host ("Finished group data in " + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
     Write-Host ""
@@ -1015,7 +1235,7 @@ function Get-EXOGroupData {
 function Get-EXOOtherRecipients {
     param(
         [Parameter(Mandatory=$true)][string]$ExportPath,
-        [Parameter(Mandatory=$true)][object]$Users
+        [Parameter(Mandatory=$true)][AllowNull()][AllowEmptyCollection()][object]$Users
     )
 
     Write-Section "Getting other recipients"
@@ -1033,7 +1253,7 @@ function Get-EXOOtherRecipients {
             @{Name="EmailAddresses";Expression={ ConvertTo-JoinedString $_.EmailAddresses }},
             HiddenFromAddressListsEnabled,
             CustomAttribute1,CustomAttribute2,CustomAttribute3) `
-        -Path (Join-Path $ExportPath ($tenantName + "_MailContacts.csv"))
+        -Path (Join-Path $ExportPath ($tenantName + "_MailContacts.csv")) -Scope 'Get-MailContact'
 
     Write-Host " Mail users..." -NoNewline
     $mailUsers = @()
@@ -1045,7 +1265,7 @@ function Get-EXOOtherRecipients {
             @{Name="ExternalEmailAddress";Expression={[string]$_.ExternalEmailAddress}},
             @{Name="EmailAddresses";Expression={ ConvertTo-JoinedString $_.EmailAddresses }},
             HiddenFromAddressListsEnabled,RecipientTypeDetails) `
-        -Path (Join-Path $ExportPath ($tenantName + "_MailUsers.csv"))
+        -Path (Join-Path $ExportPath ($tenantName + "_MailUsers.csv")) -Scope 'Get-MailUser'
 
     # Resource mailboxes + CalendarProcessing
     $resourceMbx = @($Users | Where-Object { @("RoomMailbox","EquipmentMailbox") -contains [string]$_.RecipientTypeDetails })
@@ -1066,7 +1286,7 @@ function Get-EXOOtherRecipients {
             Add-EXOError -Scope "Get-CalendarProcessing" -Target $key -Message $_.Exception.Message
         }
     }
-    Export-EXOCsv -InputObject $calProc -Path (Join-Path $ExportPath ($tenantName + "_ResourceMBX_CalendarProcessing.csv"))
+    Export-EXOCsv -InputObject $calProc -Path (Join-Path $ExportPath ($tenantName + "_ResourceMBX_CalendarProcessing.csv")) -Scope 'Get-EXOMailbox', 'Get-CalendarProcessing'
 
     Write-Host ("Finished other recipients in " + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
     Write-Host ""
@@ -1113,11 +1333,11 @@ function Get-EXOTenantBasics {
         try {
             Write-Host (" Exporting " + $e.Name + "...")
             $data = & $e.Cmd -ErrorAction Stop | ConvertTo-FlatObject
-            Export-EXOCsv -InputObject $data -Path $outPath
+            Export-EXOCsv -InputObject $data -Path $outPath -Scope $e.Cmd
         } catch {
             Write-Host ("  Failed: " + $_.Exception.Message) -ForegroundColor Red
             Add-EXOError -Scope $e.Cmd -Target "(all)" -Message $_.Exception.Message
-            Export-EXOCsv -InputObject $null -Path $outPath -Quiet
+            Export-EXOCsv -InputObject $null -Path $outPath -Scope $e.Cmd
         }
     }
 
@@ -1164,7 +1384,7 @@ function Get-EXOTenantBasics {
         } catch {
             Add-EXOError -Scope "Resolve-DnsName" -Target "(accepted domains)" -Message $_.Exception.Message
         }
-        Export-EXOCsv -InputObject $mxList -Path (Join-Path $ExportPath ($tenantName + "_MXRecords.csv"))
+        Export-EXOCsv -InputObject $mxList -Path (Join-Path $ExportPath ($tenantName + "_MXRecords.csv")) -Scope 'Resolve-DnsName'
     }
 
     Write-Host ("Finished basic tenant data in " + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
@@ -1189,7 +1409,7 @@ function Merge-EXOMailboxData {
     $arcStatPath = Join-Path $ExportPath ($TenantName + "_MailboxStatistics-ArchiveMBX.csv")
 
     $mbxInfos = @(); $mbxStatInfos = @(); $arcStatInfos = @()
-    if (Test-Path -LiteralPath $mbxPath)     { $mbxInfos     = @(Import-Csv -Path $mbxPath     -Delimiter $script:CsvDelim) }
+    if (Test-Path -LiteralPath $mbxPath)     { $mbxInfos     = @(Import-Csv -Path $mbxPath     -Delimiter $script:CsvDelim | Where-Object { -not $_.PSObject.Properties['Info'] }) }
     if (Test-Path -LiteralPath $statPath)    { $mbxStatInfos = @(Import-Csv -Path $statPath    -Delimiter $script:CsvDelim) }
     if (Test-Path -LiteralPath $arcStatPath) { $arcStatInfos = @(Import-Csv -Path $arcStatPath -Delimiter $script:CsvDelim) }
 
@@ -1385,8 +1605,6 @@ function Start-EXODocumentation {
     Write-Section "Starting Exchange Online documentation export (v3.1)"
     $runStart = Get-Date
 
-    Connect-EXOIfNeeded
-
     $baseExport = New-EXOExportPath -BaseName "EXO-Documentation"
 
     $tenant     = Get-EXOTenantInfo
@@ -1403,7 +1621,7 @@ function Start-EXODocumentation {
 
         Get-EXOTenantBasics -ExportPath $exportPath
 
-        $users = Get-EXOMailboxData -ExportPath $exportPath
+        $users = @(Get-EXOMailboxData -ExportPath $exportPath | Where-Object { $_ })
 
         if ($IncludeMailboxPermissions) {
             Get-EXOMailboxPermissions -ExportPath $exportPath -Users $users
@@ -1426,14 +1644,14 @@ function Start-EXODocumentation {
         Get-EXOMailboxSizeSummary -ExportPath $exportPath -TenantName $tenantName
         Get-EXOPFAggregation      -ExportPath $exportPath -TenantName $tenantName
 
-        # Every swallowed failure ends up here instead of disappearing
+        # Written in every run, so that the list never comes from an earlier one
         if ($script:ErrorLog.Count -gt 0) {
             Write-Section "Warnings"
-            Write-Host (" " + $script:ErrorLog.Count + " object(s) could not be read - see the error CSV.") -ForegroundColor Yellow
+            Write-Host (" " + $script:ErrorLog.Count + " query(s) failed - see the error CSV.") -ForegroundColor Yellow
             $script:ErrorLog | Group-Object Scope | Sort-Object Count -Descending |
                 ForEach-Object { Write-Host ("   " + $_.Count + "x " + $_.Name) -ForegroundColor Yellow }
-            Export-EXOCsv -InputObject $script:ErrorLog -Path (Join-Path $exportPath ($tenantName + "_Errors.csv"))
         }
+        Export-EXOCsv -InputObject $script:ErrorLog -Path (Join-Path $exportPath ($tenantName + "_Errors.csv")) -EmptyText "All queries were answered"
     }
     finally {
         Pop-Location
@@ -1444,6 +1662,7 @@ function Start-EXODocumentation {
     Write-Host ("=" * 60) -ForegroundColor White
     Write-Host ("All tasks completed. Total runtime: " + $totalSecs + "s") -ForegroundColor Green
     Write-Host ("Output: " + $exportPath) -ForegroundColor Green
+    if ($asked) { Open-ToolResult $exportPath }
 }
 
 # ========================================
@@ -1453,3 +1672,4 @@ Start-EXODocumentation `
     -IncludeMailboxFolderPermissions $IncludeMailboxFolderPermissions `
     -IncludeMailboxPermissions       $IncludeMailboxPermissions `
     -IncludeRecipients               $IncludeRecipients
+Wait-RunEnd

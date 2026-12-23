@@ -21,17 +21,21 @@ Migrationen und als regelmäßige Bestandsaufnahme.
 .\Get-ExchangeOnlineDocumentation.ps1 -IncludeMailboxFolderPermissions $true -IncludeRecipients $false
 ```
 
+Ohne Parameter fragen beide Skripte nur nach den langsamen Teilen, nennen den fertigen Befehl fürs nächste Mal und
+bieten am Ende an, den Ausgabeordner zu öffnen. Ohne Bediener läuft der Standardumfang ohne Frage. Beide Skripte lesen nur.
+
 Die drei Schalter der on-prem-Fassung sind bewusst nicht voreingestellt: Ordnerrechte,
 Posteingangsregeln und Mobilgeräte werden je Postfach einzeln abgefragt und dauern bei großen
 Organisationen entsprechend lange. Die Online-Fassung nimmt dieselbe Entscheidung als `[bool]`
 entgegen – Postfachrechte und Empfänger sind dort an, Ordnerrechte aus.
 
-Die Online-Fassung stellt selbst eine Verbindung her (`Connect-ExchangeOnline -ShowBanner:$false`),
-wenn noch keine Sitzung besteht, und legt ihre Ausgabe unter `.\EXO-Documentation\<Tenant>\` ab.
+Die on-prem-Fassung liest die ganze Gesamtstruktur, auch weitere Domänen, und schreibt nach `EXOnprem-Doku` neben dem
+Skript. Die Online-Fassung meldet sich an, wenn noch keine Verbindung zu Exchange Online besteht – eine offene
+Exchange-Verwaltungsshell zählt nicht als solche –, und legt ihre Ausgabe unter `.\EXO-Documentation\<Tenant>\` ab.
 
 ## Was herauskommt
 
-Rund 45 Dateien je Lauf, thematisch gruppiert:
+On-prem rund 45 Dateien je Lauf, thematisch gruppiert (die Online-Fassung deckt dieselben Themen ab, benennt sie aber anders):
 
 | Gruppe | Inhalt |
 |---|---|
@@ -50,12 +54,17 @@ beim Kopieren nichts kaputt macht.
 
 ## Wenn eine Abfrage scheitert
 
-Das on-prem-Skript läuft weiter, zeigt die Lücke aber an:
+Ist die Organisation selbst nicht lesbar, brechen beide Skripte ab, bevor eine Datei entsteht. Scheitert später eine
+einzelne Abfrage, läuft das on-prem-Skript weiter und zeigt die Lücke an:
 
 - `Hybrid_Summary.txt` nennt `NOT DETERMINED` mit dem Grund statt `NO` oder `DISABLED`.
 - Eine sonst leere CSV enthält die Zeile `NOT DETERMINED: <Abfrage>: <Grund>`. Kam ein Teil der Daten an,
   bleibt er erhalten, und die Konsole nennt die Datei `INCOMPLETE`.
 - `NotDetermined.csv` listet alle gescheiterten Abfragen mit Anzahl und erstem Ziel.
+
+Die Online-Fassung hält es genauso: `NOT DETERMINED: <Abfrage>: <Grund>` in der sonst leeren Datei, `INCOMPLETE` in der
+Konsole bei Teilergebnissen und eine Liste in `<Tenant>_Errors.csv`. Diese Datei entsteht bei jedem Lauf; ist alles
+beantwortet, steht dort `All queries were answered`.
 
 Bei den MX-Einträgen steht in beiden Skripten `(no MX record)` nur, wenn der DNS-Server das so beantwortet,
 sonst `(not determined: <Grund>)`.
@@ -68,4 +77,4 @@ Release-Version des Pakets steht in `$script:Version` der on-prem-Fassung.
 ## Voraussetzungen
 
 Windows PowerShell 5.1. On-prem: Exchange-Verwaltungsshell auf dem Server. Online: Modul
-`ExchangeOnlineManagement` und ein Konto mit Leserechten in der Organisation.
+`ExchangeOnlineManagement` ab 3.6.0 (fehlt es, wird es für deinen Benutzer installiert) und ein Konto mit Leserechten in der Organisation.

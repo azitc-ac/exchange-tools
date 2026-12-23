@@ -4,8 +4,9 @@
 
 .DESCRIPTION
     Das On-Premises-Skript läuft als Kopie im Temp-Ordner komplett durch. Alle Exchange-Cmdlets sind
-    nachgebildet und liefern nichts, einzelne scheitern. Aus dem Online-Skript wird nur die
-    MX-Abfrage ausgeführt.
+    nachgebildet und liefern nichts, einzelne scheitern. Ohne lesbare Organisation wird nichts
+    geschrieben. Ohne Parameter wird nach den langsamen Teilen gefragt, ohne Bediener nicht.
+    Das Online-Skript läuft ebenso als Kopie durch, die Anmeldung aus dem Prolog ist entfernt.
 
 .PARAMETER Quelle
     Anderer Ordner mit den Skripten, für die Gegenprobe mit zurückgebautem Schutz.
@@ -24,7 +25,9 @@ function Check([string]$Name, $Ok) {
 $ziel = Join-Path ([IO.Path]::GetTempPath()) ("exdoku-{0}" -f [guid]::NewGuid())
 $null = New-Item -ItemType Directory $ziel
 $skript = Join-Path $ziel 'Get-ExchangeDocumentation.ps1'
-Copy-Item (Join-Path $Quelle 'Get-ExchangeDocumentation.ps1') $skript
+# Ob ein Bediener da ist, bestimmt der Test
+$ersatz = 'function Test-ToolInteractive { return [bool]$global:Dk.Bediener'
+[IO.File]::WriteAllText($skript, [IO.File]::ReadAllText((Join-Path $Quelle 'Get-ExchangeDocumentation.ps1')).Replace('function Test-ToolInteractive {', $ersatz), (New-Object Text.UTF8Encoding $true))
 $baum = [System.Management.Automation.Language.Parser]::ParseFile($skript, [ref]$null, [ref]$null)
 $eigene = @($baum.FindAll({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object Name)
 $namen = @($baum.FindAll({ param($a) $a -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() }) +
@@ -49,15 +52,21 @@ $modul = New-Module -Name DkAttrappe -ArgumentList (, $namen) {
             return
         }
         switch ($Name) {
+            'Get-PSSnapin'           { if (-not $global:Dk.OhneSnapin) { 'geladen' } }
+            'Get-ADServerSettings'   { [pscustomobject]@{ ViewEntireForest = $false } }
+            'Get-RecipientPermission' { $global:Dk.SendAs = "$Rest" }
             'Get-OrganizationConfig' { [pscustomobject]@{ Name = 'Contoso' } }
             'Get-AcceptedDomain'     { [pscustomobject]@{ Name = 'contoso'; DomainName = 'contoso.example'; DomainType = 'Authoritative'; Default = $true } }
-            'Get-Mailbox'            { if (-not ($Rest -match 'GroupMailbox|PublicFolder|Archive')) { [pscustomobject]@{ UserPrincipalName = 'eva@contoso.example'; Alias = 'eva'; Name = 'eva'; RecipientTypeDetails = 'UserMailbox' } } }
+            'Get-Mailbox'            { if (-not ($Rest -match 'GroupMailbox|PublicFolder|Archive')) { [pscustomobject]@{ UserPrincipalName = 'eva@contoso.example'; Alias = 'eva'; Name = 'eva'; DistinguishedName = 'CN=eva,DC=contoso'; RecipientTypeDetails = 'UserMailbox' } } }
             'Get-RetentionPolicy'    { if ($global:Dk.Teil) { [pscustomobject]@{ Name = 'Teil' }; Write-Error 'RPC-Fehler' } }
             'Get-PublicFolder'       { Write-Error 'keine Postfächer' -ErrorId $(if ($global:Dk.PfKaputt) { 'RpcException' } else { 'Cmdlet-ObjectNotFoundException' }) }
         }
     }
     function script:Resolve-DnsName { [CmdletBinding()] param($Name, $Type) if ($global:Dk.Dns) { Write-Error -Exception (New-Object ComponentModel.Win32Exception $global:Dk.Dns) } }
-    Export-ModuleMember -Function (@($Namen) + 'Resolve-DnsName')
+    function script:Set-ADServerSettings { [CmdletBinding()] param($ViewEntireForest) $global:Dk.Bereich += "$ViewEntireForest " }
+    function script:Read-Host { param($Prompt) $global:Dk.Fragen++; if ($global:Dk.Antworten.Count) { $a, $global:Dk.Antworten = $global:Dk.Antworten; $a } }
+    function script:Invoke-Item { }
+    Export-ModuleMember -Function (@($Namen) + 'Resolve-DnsName', 'Set-ADServerSettings', 'Read-Host', 'Invoke-Item')
 }
 Import-Module $modul -Global -Force
 # Wie in der Exchange-Verwaltungsshell: global gilt Continue, die Cmdlets im Modul sehen nur das.
@@ -70,7 +79,7 @@ function Lauf([hashtable]$Welt) {
     $script:fehler = ''
     $script:aus = try { & $skript 2>$null 3>$null 6>&1 | Out-String -Width 400 } catch { $script:fehler = $_.Exception.Message }
     $script:datei = @{}
-    foreach ($f in Get-ChildItem $ordner -File) { $script:datei[($f.Name -replace '^Contoso_|\.\w+$', '')] = [IO.File]::ReadAllText($f.FullName) }
+    foreach ($f in Get-ChildItem $ordner -File -ErrorAction SilentlyContinue) { $script:datei[($f.Name -replace '^Contoso_|\.\w+$', '')] = [IO.File]::ReadAllText($f.FullName) }
 }
 try {
     Lauf @{ Dns = 9003 }
@@ -104,6 +113,20 @@ try {
     $rc = $datei['Transport_ReceiveConnectors']
     Check 'Text und Listen stehen vollständig in der Datei' ($rc -match '"Contoso"' -and $rc -match '0\.0\.0\.0:25.+\[::\]:25' -and $rc -match 'smtp:a@contoso\.example.+smtp:b@contoso\.example')
 
+    # Voraussetzungen, AD-Bereich, Rückfragen
+    Lauf @{ Dns = 9003; Kaputt = @('Get-OrganizationConfig') }
+    Check "Organisation nicht lesbar: Abbruch, keine Datei ($fehler)" ($fehler -match 'nothing was written.*RPC-Fehler' -and -not $datei.Count -and "$aus" -notmatch 'All done')
+    Lauf @{ Dns = 9003; OhneSnapin = $true }
+    Check 'ohne Exchange-Verwaltungsshell: Abbruch, keine Datei' ($fehler -match 'Exchange Management Shell' -and -not $datei.Count)
+    Lauf @{ Dns = 9003 }
+    Check 'ganze Gesamtstruktur, danach zurückgestellt' ($global:Dk.Bereich -eq 'True False ')
+    Check 'SendAs über den eindeutigen Namen' ($global:Dk.SendAs -match 'CN=eva,DC=contoso')
+    Check 'ohne Bediener keine Frage' (-not $global:Dk.Fragen -and $aus -match 'All done')
+    Lauf @{ Dns = 9003; Bediener = $true; Antworten = @('1') }
+    Check 'Abfrage, Standard: ohne die langsamen Teile' ($aus -match 'Next time directly:\s+\.\\Get-ExchangeDocumentation\.ps1\s*\r?\n' -and $aus -notmatch '\[Opt\]')
+    Lauf @{ Dns = 9003; Bediener = $true; Antworten = @('3', 'n', 'y', 'n') }
+    Check 'Abfrage, Auswahl: nur der gewählte Teil' ($aus -match 'ps1 -includeInboxRules\s' -and $aus -match '\[Opt\] Inbox Rules' -and $aus -notmatch '\[Opt\] Mob')
+
     # Online-Skript: nur die MX-Schleife
     $on = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $Quelle 'Get-ExchangeOnlineDocumentation.ps1'), [ref]$null, [ref]$null)
     $schleife = $on.Find({ param($a) $a -is [System.Management.Automation.Language.ForEachStatementAst] -and $a.Condition.Extent.Text -match 'Get-AcceptedDomain' -and $a.Body.Extent.Text -match 'Resolve-DnsName' }, $true)
@@ -114,7 +137,42 @@ try {
         . ([scriptblock]::Create($schleife.Extent.Text)) 2>$null
         Check "Online, DNS-Code $($fall.Dns)" ("$($mxList[0].MXHost)" -match $fall.Soll -and $exoFehler.Count -eq $fall.Fehler)
     }
-} finally { Set-Location $ort; Remove-Module DkAttrappe; Remove-Item $ziel -Recurse -Force }
+
+    # Online-Skript ganz. Statt der Anmeldung aus dem Prolog steht nichts.
+    $online = Join-Path $ziel 'Get-ExchangeOnlineDocumentation.ps1'
+    $text = [IO.File]::ReadAllText((Join-Path $Quelle 'Get-ExchangeOnlineDocumentation.ps1')).Replace('function Test-ToolInteractive {', $ersatz)
+    Check 'Online: Verbindung nur über den Prolog, keine Sitzung einer Verwaltungsshell' ($text -match '# <prolog:exo ' -and $text -notmatch 'Get-PSSession')
+    $text = $text.Replace('$script:ExoConnection = Initialize-ExoPrerequisite', '')
+    [IO.File]::WriteAllText($online, $text, (New-Object Text.UTF8Encoding $true))
+    $onlineNamen = @([regex]::Matches($text, "Get-(EXO)?(Mailbox|Recipient|Inbound|Outbound|Sharing|Unified|MailPublic|PublicFolder)\w*") | ForEach-Object Value | Sort-Object -Unique | Where-Object { $_ -notin $namen -and $text -notmatch "function $_\b" })
+    $modul2 = New-Module -Name DkOnline -ArgumentList (, $onlineNamen) {
+        param($Namen)
+        foreach ($n in $Namen) { Invoke-Expression "function script:$n { [CmdletBinding()] param([Parameter(ValueFromRemainingArguments)]`$Rest) if (`$global:Dk.Kaputt -contains '$n') { Write-Error 'RPC-Fehler' } elseif ('$n' -eq 'Get-EXOMailbox') { [pscustomobject]@{ UserPrincipalName = 'eva@contoso.example'; Alias = 'eva'; ExchangeGuid = [guid]::NewGuid(); PrimarySmtpAddress = 'eva@contoso.example'; RecipientTypeDetails = 'UserMailbox' } } }" }
+        Export-ModuleMember -Function $Namen
+    }
+    Import-Module $modul2 -Global -Force
+    function OnlineLauf([hashtable]$Welt, [switch]$Behalten) {
+        $global:Dk = $Welt; Set-Location $ort
+        $ordner = Join-Path $ziel 'EXO-Documentation\Contoso'
+        if (-not $Behalten -and (Test-Path $ordner)) { Remove-Item $ordner -Recurse -Force }
+        $script:fehler = ''
+        $script:aus = try { & $online 2>$null 3>$null 6>&1 | Out-String -Width 400 } catch { $script:fehler = $_.Exception.Message }
+        $script:datei = @{}
+        foreach ($f in Get-ChildItem $ordner -File -ErrorAction SilentlyContinue) { $script:datei[($f.Name -replace '^Contoso_|\.\w+$', '')] = [IO.File]::ReadAllText($f.FullName) }
+    }
+    OnlineLauf @{ Dns = 9003; Kaputt = 'Get-TransportRule', 'Get-DistributionGroup', 'Get-EXOMailboxPermission', 'Get-PublicFolder'; PfKaputt = $true }
+    Check "Online, gescheiterte Abfragen: Lauf vollständig ($fehler)" ($fehler -eq '' -and $aus -match 'All tasks completed')
+    foreach ($d in 'TransportRules', 'DistributionGroups', 'DistributionGroupMembers', 'MailboxPermissions', 'PFStructure') { Check "Online, leere Datei mit Hinweis: $d" ($datei[$d] -match 'NOT DETERMINED: .*RPC-Fehler') }
+    Check 'Online: wirklich leere Abfrage bleibt "no data"' ($datei['MailContacts'] -match 'no data')
+    Check 'Online: Fehlerliste nennt die Abfragen' ($datei['Errors'] -match 'Get-TransportRule' -and $datei['Errors'] -match 'Get-DistributionGroup')
+    OnlineLauf @{ Dns = 9003 } -Behalten
+    Check 'Online, guter Lauf danach: Fehlerliste ist nicht die alte' ($datei['Errors'] -match 'All queries were answered' -and $datei['Errors'] -notmatch 'RPC-Fehler')
+    Check 'Online, keine öffentlichen Ordner: so genannt' ($datei['PFStructure'] -match 'No public folders found')
+    OnlineLauf @{ Dns = 9003; Kaputt = @('Get-EXOMailbox') }
+    Check "Online, Postfachabfrage scheitert: Lauf nennt es ($fehler)" ($fehler -eq '' -and $datei['Mailboxes'] -match 'NOT DETERMINED' -and $datei['MailboxStatistics'] -match 'NOT DETERMINED')
+    OnlineLauf @{ Dns = 9003; Bediener = $true; Antworten = @('') }
+    Check 'Online, Abfrage mit Enter: ohne Ordnerrechte' ($global:Dk.Fragen -ge 1 -and $aus -match 'IncludeMailboxFolderPermissions \$false' -and $aus -notmatch 'FOLDER permission')
+} finally { Set-Location $ort; Remove-Module DkAttrappe; Remove-Module DkOnline -ErrorAction SilentlyContinue; Remove-Item $ziel -Recurse -Force }
 
 Write-Output ("  {0} bestanden, {1} fehlgeschlagen" -f $script:pass, $script:fail)
 if ($script:fail) { exit 1 }
