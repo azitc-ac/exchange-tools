@@ -1,8 +1,8 @@
 # Exchange Log Analyzer
 
 Wertet die Protokolle eines Exchange-Servers aus, ohne dass man sich durch Textdateien arbeiten
-muss: SMTP-Empfangsprotokolle, Nachrichtenverfolgung und IIS-Protokolle. Oberfläche mit
-Verzeichnisliste, Filtern und CSV-Ausgabe.
+muss: SMTP-Empfangsprotokolle, Nachrichtenverfolgung und IIS-Protokolle. Der Reiter **Statistics**
+zählt aus, der Reiter **Message search** findet einzelne Mails und zeigt ihren Weg über alle Server.
 
 ## Starten
 
@@ -18,7 +18,7 @@ Auf dem Exchange-Server als Administrator starten, sonst sind die Protokollordne
 Die Exchange-Verwaltungsshell wird **nicht** gebraucht – gelesen werden nur Dateien. Läuft daher
 auch auf einer Kopie der Protokolle abseits des Servers.
 
-## Auswertungen
+## Auswertungen (Reiter Statistics)
 
 | Abfrage | Grundlage | Ergebnis |
 |---|---|---|
@@ -55,7 +55,56 @@ Zugriffe unter „Anonymous“. Ob das bei Hybrid Modern Auth so ist, ist nicht 
 etwa vor dem Abschalten eines Relay-Connectors. Die Trennung nach EHLO und HELO zeigt nebenbei,
 welche Gegenstellen noch mit altem SMTP sprechen.
 
-## Bedienung
+## Nachrichtensuche (Reiter Message search)
+
+Sucht in den MessageTracking-Protokollen nach Absender, Empfänger, Betreff, Message-ID oder
+Client-IP, einzeln oder zusammen. Oben steht je Mail eine Zeile, darunter der Weg der markierten Mail.
+
+**Suchen**
+
+- Eine vollständige Adresse gilt genau, ein Teil (`@contoso.com`, `anna`) als Teilzeichenfolge.
+  Groß- und Kleinschreibung ist egal. Beim Empfänger zählen auch Verteilergruppen und umgeleitete
+  Adressen. Eine IP gilt ganz, mit Punkt am Ende (`192.0.2.`) als Netz.
+- Der Zeitraum ist Ortszeit, die Protokolle führen UTC. Die Vorgaben reichen bis jetzt; wer ein
+  Datum ändert, landet bei **Custom**. **Any time** liest alle Dateien.
+- Gelesen wird zweimal: erst die passenden Mails, dann alle Einträge dieser Mails. So sind auch die
+  anderen Empfänger dabei und eine Zustellung bis drei Tage nach dem Zeitraum.
+- Angezeigt werden höchstens 5000 Mails, die neuesten zuerst. Gibt es mehr, steht das in der
+  Statuszeile, ebenso jede Datei und jeder Ordner, der sich nicht lesen ließ.
+- **All Exchange servers** liest die Server aus dem Active Directory und trägt ihre Protokollordner
+  ein, über die Verwaltungsfreigabe (`\\EX02\D$\...`). Dafür sind Administratorrechte auf den Servern
+  nötig. Was nicht erreichbar ist, nennt die Statuszeile.
+
+**Von Mail zu Mail**
+
+- **Doppelklick** auf Message-ID, Absender, Empfänger, Betreff oder Client-IP sucht danach. Eine
+  Message-ID wird ohne Zeitraum gesucht. Bei mehreren Empfängern steht jeder zur Wahl.
+- **Back** und **Forward** holen frühere Suchen samt Ergebnis zurück, ohne neu zu lesen.
+- **Strg+C** kopiert die dunkler markierte Zelle. Per Rechtsklick lassen sich Zelle oder Zeile
+  kopieren und die Tabelle als CSV speichern.
+- **Rechtsklick auf die Kopfzeile** blendet Spalten ein und aus. **All fields** zeigt jedes Feld des
+  markierten Eintrags, so wie es im Protokoll steht.
+
+**Ergebnis lesen**
+
+| Ergebnis | Bedeutung |
+|---|---|
+| Delivered | im Postfach zugestellt (`DELIVER`) |
+| Delivered 3 of 4, 1 failed | je Empfänger gezählt |
+| Sent to mx.fabrikam.com | von einem fremden Server angenommen; was danach geschah, steht nicht im Protokoll |
+| Handed to EX03, no delivery in these logs | intern übergeben, die Zustellung fehlt – meist fehlt der Protokollordner dieses Servers |
+| Failed / Delayed / Dropped | mit dem Grund aus dem Protokoll |
+| No result in these logs | angenommen, aber kein Ende im Protokoll |
+
+**Reihenfolge des Verlaufs:** Exchange schreibt eine Übergabe (`SEND`, `SUBMIT`) erst, wenn die
+Gegenseite bestätigt hat, also oft nach deren `RECEIVE` oder `DELIVER`. Die Suche stellt die Übergabe
+vor den Empfang, lässt ihre Uhrzeit stehen und hinterlegt die Zeile gelb. Auch Server mit falsch
+gehender Uhr landen so an der richtigen Stelle; die Spalte **Note** nennt die Abweichung. Ein Klick
+auf **Time** sortiert strikt nach Uhrzeit, ein Klick auf **#** stellt den Ablauf wieder her.
+
+Einträge ohne Message-ID (zum Beispiel `NOTIFYMAPI`) lassen sich keiner Mail zuordnen und fehlen.
+
+## Bedienung (Reiter Statistics)
 
 - **Verzeichnisse** werden beim Wechsel der Abfrage automatisch vorbelegt: die Protokollpfade
   unter `TransportRoles\Logs\...` (FrontEnd, Hub, Edge) bzw. `inetpub\logs\LogFiles` auf allen
@@ -111,6 +160,10 @@ verschiebt jedes Feld dahinter; ein Eintrag kann mehrere Empfänger tragen), EHL
 Connector-Filter, IIS nach Adresse und Konto, IIS je Protokoll (samt Backend-, Monitoring- und
 Anonym-Filter), Zeitraumfilter und das Verhalten des
 Zwischenspeichers vor und nach einer Dateiänderung.
+
+`tests\Test-Nachrichtensuche.ps1` prüft die Nachrichtensuche an erfundenen Protokollen zweier Server:
+Treffer, Ergebnis je Empfänger, Reihenfolge des Verlaufs samt Uhrenversatz, Folgesuche, Zurück und
+Vor, Kopieren, CSV und die Meldungen zu Unlesbarem.
 
 ## Voraussetzungen
 

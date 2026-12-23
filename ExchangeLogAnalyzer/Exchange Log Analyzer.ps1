@@ -5,8 +5,10 @@
     Evaluates Exchange log files (SMTP protocol, message tracking, IIS) in a window.
 
 .DESCRIPTION
-    Pick a query, check the folders and press Start. Reads .log files only; nothing on the server is
-    changed. The Exchange Management Shell is not needed.
+    Tab "Statistics": pick a query, check the folders and press Start.
+    Tab "Message search": find mails in the message tracking logs by sender, recipient, subject,
+    Message-ID or client IP and see the path of each mail across all servers.
+    Reads .log files only; nothing on the server is changed. The Exchange Management Shell is not needed.
 
 .EXAMPLE
     & '.\Exchange Log Analyzer.ps1'
@@ -40,8 +42,11 @@ try { [System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($fal
 Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Net;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -84,6 +89,7 @@ public sealed class ParseRun
     public readonly int Total;
     public long DoneBytes;      // gelesene Bytes  - fuer den Balken
     public readonly long TotalBytes;
+    public readonly List<string> FailedFiles = new List<string>();   // nicht lesbar, fehlen im Ergebnis
     readonly CancellationTokenSource cts = new CancellationTokenSource();
 
     public ParseRun(string[] paths)
@@ -96,6 +102,136 @@ public sealed class ParseRun
     public CancellationToken Token { get { return cts.Token; } }
     public bool IsCancelled { get { return cts.IsCancellationRequested; } }
     public void Cancel() { try { cts.Cancel(); } catch (ObjectDisposedException) { } }
+}
+
+// ---- Nachrichtensuche ----------------------------------------------------------------
+// Suchkriterien. Leere Felder zaehlen nicht. Zeitgrenzen in der Schreibweise des Protokolls (UTC).
+public sealed class MailQuery
+{
+    public string Sender = "", Recipient = "", Subject = "", MessageId = "", Ip = "";
+    public string FromUtc = "", ToUtc = "";
+
+    // Eine vollstaendige Adresse gilt genau, alles andere als Teil: "anna@contoso.com" soll
+    // "joanna@contoso.com" nicht finden, "@contoso.com" dagegen beide.
+    public static bool AddressMatches(string value, string term)
+    {
+        int at = term.IndexOf('@');
+        if (at > 0 && term.IndexOf('.', at) > at + 1 && !term.EndsWith("."))
+            return string.Equals(value, term, StringComparison.OrdinalIgnoreCase);
+        return Contains(value, term);
+    }
+    public static bool IdMatches(string value, string term)
+    {
+        if (term.Length > 2 && term[0] == '<' && term[term.Length - 1] == '>')
+            return string.Equals(value, term, StringComparison.OrdinalIgnoreCase);
+        return Contains(value, term);
+    }
+    // Ganze Adresse; mit Punkt oder Doppelpunkt am Ende als Anfang eines Netzes.
+    public static bool IpMatches(string value, string term)
+    {
+        if (term.EndsWith(".") || term.EndsWith(":")) return value.StartsWith(term, StringComparison.OrdinalIgnoreCase);
+        return string.Equals(value, term, StringComparison.OrdinalIgnoreCase);
+    }
+    public static bool Contains(string value, string term)
+    { return value.IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0; }
+}
+
+// Feldnamen einer Protokolldatei. Die Reihenfolge haengt von der Exchange-Version ab.
+public sealed class TrackLayout
+{
+    public readonly string[] Names;
+    public readonly int Subject;
+    readonly Dictionary<string,int> index = new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+    public TrackLayout(string fields)
+    {
+        Names = fields.Split(',');
+        for (int i = 0; i < Names.Length; i++) { Names[i] = Names[i].Trim(); index[Names[i]] = i; }
+        Subject = IndexOf("message-subject");
+    }
+    public int IndexOf(string name) { int i; return index.TryGetValue(name, out i) ? i : -1; }
+
+    public static readonly TrackLayout Default = new TrackLayout(
+        "date-time,client-ip,client-hostname,server-ip,server-hostname,source-context,connector-id,source,event-id," +
+        "internal-message-id,message-id,network-message-id,recipient-address,recipient-status,total-bytes,recipient-count," +
+        "related-recipient-address,reference,message-subject,sender-address,return-path,message-info,directionality," +
+        "tenant-id,original-client-ip,original-server-ip,custom-data,transport-traffic-type,log-id,schema-version");
+
+    // Bringt eine Zeile auf genau so viele Felder wie die Kopfzeile. Ueberzaehlige stammen aus
+    // einem Betreff mit Komma, der ohne Anfuehrungszeichen geschrieben wurde.
+    public string[] Split(string line)
+    {
+        var p = AnalyzerCore.SplitCsv(line);
+        if (p.Length == Names.Length) return p;
+        var r = new string[Names.Length];
+        int off = p.Length - Names.Length;
+        for (int i = 0; i < r.Length; i++)
+        {
+            if (off <= 0 || Subject < 0) r[i] = i < p.Length ? p[i] : "";
+            else if (i < Subject) r[i] = p[i];
+            else if (i == Subject) r[i] = string.Join(",", p, Subject, off + 1);
+            else r[i] = p[i + off];
+        }
+        return r;
+    }
+}
+
+public sealed class TrackEvent
+{
+    public TrackLayout Layout; public string[] Values;
+    public DateTime Utc; public int Line; public string File, Dir, Stream, FileKey;
+    public int Order; public bool Late; public string Note = "", Recorder = "";
+    public string Event, Source;
+
+    public string Get(string name) { int i = Layout.IndexOf(name); return i < 0 ? "" : Values[i].Trim(); }
+    public string[] Recipients { get { return List("recipient-address"); } }
+    public string[] List(string name)
+    {
+        var l = new List<string>();
+        foreach (var a in Get(name).Split(';')) { var t = a.Trim(); if (t.Length > 0) l.Add(t); }
+        return l.ToArray();
+    }
+    public static string Short(string host)
+    {
+        IPAddress ip;
+        if (host.Length == 0 || IPAddress.TryParse(host.Trim('[', ']'), out ip)) return host;
+        int p = host.IndexOf('.');
+        return p > 0 ? host.Substring(0, p) : host;
+    }
+    public bool IsHandover
+    { get { return Event == "SEND" || Event == "SENDEXTERNAL" || Event == "SUBMIT"; } }
+
+    // Grund je Empfaenger. Exchange schreibt die Antwort entweder schlicht oder als {LED=...}.
+    public string Reason(int i, int count)
+    {
+        string s = Get("recipient-status");
+        if (s.IndexOf("LED=", StringComparison.Ordinal) >= 0)
+        {
+            var m = Regex.Matches(s, @"\{LED=([^}]*)\}");
+            if (m.Count > 0) return m[m.Count == count ? i : 0].Groups[1].Value.Trim();
+        }
+        else if (s.Length > 0)
+        {
+            var p = s.Split(';');
+            string t = (p.Length == count ? p[i] : s).Trim();
+            if (t.Length > 0 && t != "To" && t != "Cc" && t != "Bcc") return t;
+        }
+        return Get("source-context");
+    }
+}
+
+public sealed class MailTrace
+{
+    public string MessageId = "", Sender = "", Subject = "", Recipients = "", Result = "", ClientIp = "", Servers = "";
+    public int Level;               // 0 = in Ordnung, 1 = offen oder verzoegert, 2 = gescheitert
+    public DateTime FirstUtc; public double Seconds = -1; public long Bytes;
+    public string[] Addresses = new string[0];
+    public List<TrackEvent> Events;
+}
+
+public sealed class MailHits
+{
+    public int Found;               // Mails, die zu den Kriterien passen
+    public HashSet<string> Ids = new HashSet<string>(StringComparer.Ordinal);
 }
 
 public class AnalyzerCore
@@ -276,7 +412,7 @@ public class AnalyzerCore
             {
                 try { partials[i] = parse(paths[i]); }
                 catch (OperationCanceledException) { throw; }
-                catch { partials[i] = neu(); }
+                catch { partials[i] = neu(); lock (run.FailedFiles) run.FailedFiles.Add(paths[i]); }
                 Interlocked.Increment(ref run.Done);
             });
             tok.ThrowIfCancellationRequested();
@@ -548,6 +684,516 @@ public class AnalyzerCore
                     MergeInto(all.ProtoUser[k], p.ProtoUser[k]); MergeSets(all.ProtoUserDays[k], p.ProtoUserDays[k]);
                 }
             });
+    }
+
+    // ------------------------------------------------------------------ Nachrichtensuche
+    //  Zwei Durchgaenge: Der erste findet die Message-IDs, auf die die Kriterien passen, der zweite
+    //  holt alle Eintraege dieser Mails. Nur so sieht man auch die anderen Empfaenger und das Ende
+    //  einer Mail, die erst nach dem gewaehlten Zeitraum zugestellt wurde.
+    public static Dictionary<string,DateTime> FindMailFile(string path, MailQuery q, ParseRun run)
+    {
+        var hits = new Dictionary<string,DateTime>(StringComparer.Ordinal);
+        var lay = TrackLayout.Default;
+        // Grobfilter vor dem Zerlegen: jeder Suchtext muss in der Zeile stehen. Anfuehrungszeichen
+        // stehen dort verdoppelt, solche Suchtexte pruefen erst die Felder.
+        var terms = new List<string>();
+        foreach (var t in new[] { q.Sender, q.Recipient, q.Subject, q.MessageId, q.Ip })
+            if (t.Length > 0 && t.IndexOf('"') < 0) terms.Add(t);
+
+        using (var sr = new ProgressReader(path, run))
+        {
+            string line;
+            while ((line = sr.ReadLine()) != null)
+            {
+                if (line.Length < 24) continue;
+                if (line[0] == '#')
+                {
+                    if (line.StartsWith("#Fields: ", StringComparison.Ordinal)) lay = new TrackLayout(line.Substring(9));
+                    continue;
+                }
+                if (q.FromUtc.Length > 0 && string.CompareOrdinal(line, 0, q.FromUtc, 0, 23) < 0) continue;
+                if (q.ToUtc.Length > 0   && string.CompareOrdinal(line, 0, q.ToUtc, 0, 23) > 0) continue;
+                bool skip = false;
+                foreach (var t in terms) if (line.IndexOf(t, StringComparison.OrdinalIgnoreCase) < 0) { skip = true; break; }
+                if (skip) continue;
+
+                var e = NewEvent(lay, line);
+                if (e == null) continue;
+                string id = e.Get("message-id");
+                if (q.MessageId.Length > 0 && !MailQuery.IdMatches(id, q.MessageId)) continue;
+                if (q.Sender.Length > 0 && !MailQuery.AddressMatches(e.Get("sender-address"), q.Sender)) continue;
+                if (q.Subject.Length > 0 && !MailQuery.Contains(e.Get("message-subject"), q.Subject)) continue;
+                if (q.Ip.Length > 0 && !MailQuery.IpMatches(e.Get("client-ip"), q.Ip) &&
+                    !MailQuery.IpMatches(e.Get("original-client-ip"), q.Ip)) continue;
+                if (q.Recipient.Length > 0)
+                {
+                    bool any = false;
+                    foreach (var a in e.Recipients) if (MailQuery.AddressMatches(a, q.Recipient)) { any = true; break; }
+                    if (!any) foreach (var a in e.List("related-recipient-address")) if (MailQuery.AddressMatches(a, q.Recipient)) { any = true; break; }
+                    if (!any) continue;
+                }
+                DateTime old;
+                if (!hits.TryGetValue(id, out old) || e.Utc < old) hits[id] = e.Utc;
+            }
+        }
+        return hits;
+    }
+
+    static TrackEvent NewEvent(TrackLayout lay, string line)
+    {
+        var v = lay.Split(line);
+        var e = new TrackEvent { Layout = lay, Values = v };
+        if (e.Get("message-id").Length == 0) return null;
+        if (!DateTime.TryParse(e.Get("date-time"), CultureInfo.InvariantCulture,
+            DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out e.Utc)) return null;
+        e.Event = e.Get("event-id").ToUpperInvariant(); e.Source = e.Get("source").ToUpperInvariant();
+        return e.Event.Length == 0 ? null : e;
+    }
+
+    public static Task<MailHits> FindMailsAsync(string[] paths, MailQuery q, int max, int threads, ParseRun run)
+    {
+        var t = ParseAll(paths, threads, run, p => FindMailFile(p, q, run),
+            () => new Dictionary<string,DateTime>(StringComparer.Ordinal),
+            (all, p) => { foreach (var kv in p) { DateTime o; if (!all.TryGetValue(kv.Key, out o) || kv.Value < o) all[kv.Key] = kv.Value; } });
+        return t.ContinueWith(d =>
+        {
+            var l = new List<KeyValuePair<string,DateTime>>(d.GetAwaiter().GetResult());
+            l.Sort((a, b) => { int c = b.Value.CompareTo(a.Value); return c != 0 ? c : string.CompareOrdinal(a.Key, b.Key); });
+            var h = new MailHits { Found = l.Count };
+            for (int i = 0; i < l.Count && i < max; i++) h.Ids.Add(l[i].Key);
+            return h;
+        }, TaskContinuationOptions.ExecuteSynchronously);
+    }
+
+    static List<TrackEvent> CollectMailFile(string path, HashSet<string> ids, ParseRun run)
+    {
+        var list = new List<TrackEvent>();
+        var lay = TrackLayout.Default;
+        string only = null;
+        if (ids.Count == 1) foreach (var i in ids) if (i.IndexOf('"') < 0) only = i;
+        string name = Path.GetFileNameWithoutExtension(path), dir = Path.GetDirectoryName(path);
+        // MSGTRKMD2026122310-2: Dienst, Datum, laufende Nummer. Die Nummer als Zahl, sonst kaeme 10 vor 2.
+        var m = Regex.Match(name, @"^(\D*)(\d+)(?:-(\d+))?");
+        string stream = dir.ToUpperInvariant() + "|" + (m.Success ? m.Groups[1].Value.ToUpperInvariant() : name);
+        string key = m.Success ? m.Groups[2].Value.PadRight(12, '0') + m.Groups[3].Value.PadLeft(8, '0') : name;
+        int no = 0;
+        using (var sr = new ProgressReader(path, run))
+        {
+            string line;
+            while ((line = sr.ReadLine()) != null)
+            {
+                no++;
+                if (line.Length < 24) continue;
+                if (line[0] == '#')
+                {
+                    if (line.StartsWith("#Fields: ", StringComparison.Ordinal)) lay = new TrackLayout(line.Substring(9));
+                    continue;
+                }
+                if (only != null && line.IndexOf(only, StringComparison.Ordinal) < 0) continue;
+                var e = NewEvent(lay, line);
+                if (e == null || !ids.Contains(e.Get("message-id"))) continue;
+                e.Line = no; e.File = path; e.Dir = dir; e.Stream = stream; e.FileKey = key;
+                list.Add(e);
+            }
+        }
+        return list;
+    }
+
+    public static Task<List<MailTrace>> CollectMailsAsync(string[] paths, MailHits hits, int threads, ParseRun run)
+    {
+        return ParseAll(paths, threads, run, p => CollectMailFile(p, hits.Ids, run), () => new List<TrackEvent>(),
+                        (all, p) => all.AddRange(p))
+            .ContinueWith(d => BuildTraces(d.GetAwaiter().GetResult()), TaskContinuationOptions.ExecuteSynchronously);
+    }
+
+    public static List<MailTrace> BuildTraces(List<TrackEvent> all)
+    {
+        // Derselbe Ordner kann zweimal in der Liste stehen (lokal und als Freigabe).
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var groups = new Dictionary<string,List<TrackEvent>>(StringComparer.Ordinal);
+        var names = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in all)
+        {
+            if (!seen.Add(Path.GetFileName(e.File).ToUpperInvariant() + "|" + e.Line + "|" + string.Join("\u0001", e.Values))) continue;
+            string id = e.Get("message-id");
+            List<TrackEvent> g;
+            if (!groups.TryGetValue(id, out g)) { g = new List<TrackEvent>(); groups[id] = g; }
+            g.Add(e);
+            string r = OwnHost(e);
+            if (r.Length > 0) names[e.Dir] = r;
+        }
+        var mails = new List<MailTrace>();
+        foreach (var g in groups)
+        {
+            foreach (var e in g.Value)
+            {
+                string r = OwnHost(e);
+                if (r.Length == 0 && !names.TryGetValue(e.Dir, out r)) r = TrackEvent.Short(e.Get("server-hostname"));
+                e.Recorder = r;
+            }
+            mails.Add(Summarize(g.Key, OrderEvents(g.Value)));
+        }
+        mails.Sort((a, b) => { int c = b.FirstUtc.CompareTo(a.FirstUtc); return c != 0 ? c : string.CompareOrdinal(a.MessageId, b.MessageId); });
+        return mails;
+    }
+
+    // Name des Servers, der den Eintrag geschrieben hat. Wer das ist, steht je Ereignis in einem
+    // anderen Feld; nur bei diesen Ereignissen ist es eindeutig.
+    static string OwnHost(TrackEvent e)
+    {
+        switch (e.Event)
+        {
+            case "RECEIVE": case "DELIVER":
+                return TrackEvent.Short(e.Get("server-hostname"));
+            case "SEND": case "SENDEXTERNAL": case "SUBMIT": case "AGENTINFO":
+                return TrackEvent.Short(e.Get("client-hostname"));
+        }
+        return "";
+    }
+
+    static bool Same(string a, string b) { return string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
+    static bool Overlap(TrackEvent a, TrackEvent b)
+    {
+        var s = new HashSet<string>(a.Recipients, StringComparer.OrdinalIgnoreCase);
+        return s.Count == 0 || b.Recipients.Length == 0 || s.Overlaps(b.Recipients);
+    }
+
+    // Bringt die Eintraege EINER Mail in die Reihenfolge des Geschehens.
+    //  Innerhalb eines Servers gilt die Uhrzeit, bei gleicher Millisekunde die Zeile. Zwischen
+    //  Servern gilt: Uebergabe vor Empfang. Exchange schreibt SEND und SUBMIT erst, wenn die
+    //  Gegenseite bestaetigt hat, ihr RECEIVE oder DELIVER traegt deshalb die fruehere Zeit. Auch
+    //  Server mit abweichender Uhr landen so an der richtigen Stelle.
+    public static List<TrackEvent> OrderEvents(List<TrackEvent> src)
+    {
+        var ev = new List<TrackEvent>(src);
+        ev.Sort((a, b) =>
+        {
+            int c = a.Utc.CompareTo(b.Utc);
+            if (c == 0) c = string.CompareOrdinal(a.Stream, b.Stream);
+            if (c == 0) c = string.CompareOrdinal(a.FileKey, b.FileKey);
+            return c != 0 ? c : a.Line.CompareTo(b.Line);
+        });
+        int n = ev.Count;
+        var next = new List<int>[n]; var wait = new int[n]; var eff = new DateTime[n]; var prev = new int[n]; var before = new int[n];
+        var last = new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < n; i++)
+        {
+            next[i] = new List<int>(); eff[i] = ev[i].Utc; before[i] = i; ev[i].Late = false; ev[i].Note = "";
+            string clock = ev[i].Recorder.Length > 0 ? ev[i].Recorder : ev[i].Dir;
+            if (!last.TryGetValue(clock, out prev[i])) prev[i] = -1;
+            last[clock] = i;
+        }
+
+        var taken = new bool[n];
+        for (int s = 0; s < n; s++)
+        {
+            var e = ev[s];
+            if (!e.IsHandover) continue;
+            string target = TrackEvent.Short(e.Get("server-hostname"));
+            if (target.Length == 0) continue;
+            int arrival = s - 1;        // Ankunft auf dem uebergebenden Server
+            while (arrival >= 0 && !(ev[arrival].Event == "RECEIVE" && ev[arrival].Stream == e.Stream)) arrival--;
+            for (int a = 0; a < n; a++)
+            {
+                var r = ev[a];
+                if (taken[a] || r.Stream == e.Stream || Math.Abs((r.Utc - e.Utc).TotalMinutes) > 60) continue;
+                bool receive = r.Event == "RECEIVE" && r.Source == "SMTP" && Same(TrackEvent.Short(r.Get("client-hostname")), e.Recorder);
+                bool deliver = r.Event == "DELIVER" && e.Event != "SUBMIT";
+                if (!(receive || deliver) || !Same(r.Recorder, target) || !Overlap(e, r)) continue;
+                taken[a] = true;
+                // Eine Uebergabe kommt entweder einmal per SMTP an oder wird direkt zugestellt, je Empfaenger ein Eintrag.
+                int first = a;
+                while (receive && prev[first] >= 0 && ev[prev[first]].Event.StartsWith("HAREDIRECT", StringComparison.Ordinal)) first = prev[first];
+                next[s].Add(first); wait[first]++;
+                // Weitergegeben vor der eigenen Ankunft: Das ist keine spaete Buchung, sondern eine andere Uhr.
+                bool skew = !Same(r.Recorder, e.Recorder) && arrival >= 0 && ev[first].Utc < ev[arrival].Utc;
+                if (!skew && ev[first].Utc <= e.Utc)
+                {
+                    e.Late = true;
+                    if (first < before[s]) { before[s] = first; eff[s] = ev[first].Utc; }
+                }
+                if (receive) break;
+            }
+        }
+        // Eine nachgetragene Uebergabe haelt den naechsten Eintrag ihres Servers nicht auf und wartet
+        // selbst nur auf das, was vor der Annahme durch die Gegenseite geschah.
+        for (int i = 0; i < n; i++)
+        {
+            int p = prev[i];
+            while (p >= 0 && (ev[p].Late || p >= before[i])) p = prev[p];
+            if (p >= 0) { next[p].Add(i); wait[i]++; }
+        }
+
+        var done = new bool[n]; var result = new List<TrackEvent>(n);
+        while (result.Count < n)
+        {
+            int best = -1;
+            for (int pass = 0; pass < 2 && best < 0; pass++)       // zweiter Durchgang nur bei einem Kreis
+                for (int i = 0; i < n; i++)
+                {
+                    if (done[i] || (pass == 0 && wait[i] > 0)) continue;
+                    if (best < 0 || eff[i] < eff[best] || (eff[i] == eff[best] && ev[i].Late && !ev[best].Late)) best = i;
+                }
+            done[best] = true; result.Add(ev[best]);
+            foreach (int j in next[best]) wait[j]--;
+        }
+
+        DateTime max = DateTime.MinValue;
+        for (int i = 0; i < n; i++)
+        {
+            var e = result[i];
+            e.Order = i + 1;
+            if (e.Late) { e.Note = "logged after the receiver confirmed"; continue; }
+            if (e.Utc < max) e.Note = "clock differs by at least " + (max - e.Utc).TotalSeconds.ToString("0.000", CultureInfo.InvariantCulture) + " s";
+            else if (!e.IsHandover) max = e.Utc;     // deren Zeit ist die der Buchung, nicht der Uebergabe
+        }
+        return result;
+    }
+
+    sealed class RcptState { public string Address, State = "open", Info = ""; }
+
+    static MailTrace Summarize(string id, List<TrackEvent> ev)
+    {
+        var m = new MailTrace { MessageId = id, Events = ev, FirstUtc = ev[0].Utc };
+        var order = new List<RcptState>();
+        var map = new Dictionary<string,RcptState>(StringComparer.OrdinalIgnoreCase);
+        Func<string,RcptState> of = a =>
+        {
+            RcptState s;
+            if (!map.TryGetValue(a, out s)) { s = new RcptState { Address = a }; map[a] = s; order.Add(s); }
+            return s;
+        };
+        var groups = new List<string>(); var servers = new List<string>();
+        DateTime end = DateTime.MinValue;
+
+        foreach (var e in ev)
+        {
+            if (m.Sender.Length == 0) m.Sender = e.Get("sender-address");
+            if (m.Subject.Length == 0) m.Subject = e.Get("message-subject");
+            if (m.Bytes == 0) long.TryParse(e.Get("total-bytes"), out m.Bytes);
+            if (m.ClientIp.Length == 0) m.ClientIp = e.Get("original-client-ip");
+            if (e.Recorder.Length > 0 && !servers.Exists(x => Same(x, e.Recorder))) servers.Add(e.Recorder);
+
+            var rc = e.Recipients;
+            if (e.Event == "EXPAND" || e.Event == "REDIRECT" || e.Event == "RESOLVE")
+            {
+                foreach (var old in e.List("related-recipient-address"))
+                {
+                    if (Array.Exists(rc, x => Same(x, old))) continue;
+                    var s = of(old);
+                    if (s.State == "open") s.State = "replaced";
+                    if (e.Event == "EXPAND" && !groups.Exists(x => Same(x, old))) groups.Add(old);
+                }
+                foreach (var a in rc) of(a);
+                continue;
+            }
+            string state = null, info = "";
+            switch (e.Event)
+            {
+                case "RECEIVE": case "TRANSFER": state = "open"; break;
+                case "DELIVER": case "DUPLICATEDELIVER": state = "delivered"; break;
+                case "SENDEXTERNAL": state = "sent"; info = e.Get("server-hostname"); break;
+                case "SEND": state = IsInternalSend(e, ev) ? "handed" : "sent"; info = e.Get("server-hostname"); break;
+                case "DEFER": case "SUBMITDEFER": case "SUBMITFAIL": state = "delayed"; break;
+                case "FAIL": case "BADMAIL": case "MODERATORSALLNDR": state = "failed"; break;
+                case "MODERATORREJECT": state = "failed"; info = "rejected by the moderator"; break;
+                case "MODERATIONEXPIRE": state = "failed"; info = "approval request expired"; break;
+                case "POISONMESSAGE": state = "failed"; info = "poison message queue"; break;
+                case "INITMESSAGECREATED": state = "delayed"; info = "waiting for approval"; break;
+                case "DROP": state = "dropped"; info = "no report to the sender"; break;
+                case "SUPPRESSED": state = "dropped"; info = "suppressed"; break;
+            }
+            if (state == null) continue;
+            var targets = new List<RcptState>();
+            foreach (var a in rc) targets.Add(of(a));
+            if (targets.Count == 0 && state != "open") targets.AddRange(order);
+            for (int i = 0; i < targets.Count; i++)
+            {
+                var s = targets[i];
+                // Zugestellt bleibt zugestellt. Ein RECEIVE oder eine interne Uebergabe hebt ein Ergebnis nicht auf.
+                if (s.State == "delivered" || (s.State == "replaced" && state != "delivered")) continue;
+                if (state == "open") continue;
+                if (state == "handed" && (s.State == "sent" || s.State == "failed" || s.State == "dropped")) continue;
+                s.State = state;
+                s.Info = info.Length > 0 ? info : state == "delivered" ? "" : e.Reason(i, targets.Count);
+                if (state != "delayed" && state != "handed" && e.Utc > end) end = e.Utc;
+            }
+        }
+        if (m.ClientIp.Length == 0)
+            foreach (var e in ev) if (e.Event == "RECEIVE" && e.Get("client-ip").Length > 0) { m.ClientIp = e.Get("client-ip"); break; }
+        if (end >= m.FirstUtc) m.Seconds = (end - m.FirstUtc).TotalSeconds;
+
+        var final = order.FindAll(s => s.State != "replaced");
+        var adr = final.ConvertAll(s => s.Address);
+        m.Recipients = (groups.Count > 0 ? string.Join("; ", groups.ToArray()) + " (group): " : "") + string.Join("; ", adr.ToArray());
+        adr.AddRange(groups);
+        m.Addresses = adr.ToArray();
+        m.Servers = string.Join(", ", servers.ToArray());
+        m.Result = ResultText(final, out m.Level);
+        return m;
+    }
+
+    // SEND gibt es in aelteren Versionen auch fuer den Versand nach draussen. Intern ist es, wenn der
+    // eingebaute Connector benutzt wurde oder der Zielserver selbst im Protokoll steht.
+    static bool IsInternalSend(TrackEvent e, List<TrackEvent> ev)
+    {
+        string c = e.Get("connector-id");
+        if (c.Length == 0 || c.IndexOf("Intra-Organization", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+        string t = TrackEvent.Short(e.Get("server-hostname"));
+        return ev.Exists(x => Same(x.Recorder, t));
+    }
+
+    static string Names(List<RcptState> l)
+    {
+        var h = new List<string>();
+        foreach (var s in l) if (s.Info.Length > 0 && !h.Exists(x => Same(x, s.Info))) h.Add(s.Info);
+        return h.Count == 0 ? "" : h.Count == 1 ? h[0] : h[0] + " and " + (h.Count - 1) + " more";
+    }
+
+    static string ResultText(List<RcptState> all, out int level)
+    {
+        level = 1;
+        int n = all.Count;
+        if (n == 0) return "No result in these logs";
+        string[] keys = { "delivered", "sent", "failed", "dropped", "delayed", "handed", "open" };
+        var by = new Dictionary<string,List<RcptState>>();
+        foreach (var k in keys) by[k] = all.FindAll(s => s.State == k);
+        level = by["failed"].Count > 0 || by["dropped"].Count > 0 ? 2
+              : by["delayed"].Count + by["handed"].Count + by["open"].Count > 0 ? 1 : 0;
+
+        foreach (var k in keys)
+        {
+            if (by[k].Count != n) continue;
+            string i = Names(by[k]), cnt = n > 1 ? " (" + n + ")" : "";
+            switch (k)
+            {
+                case "delivered": return "Delivered" + cnt;
+                case "sent":      return "Sent to " + i + cnt;
+                case "failed":    return "Failed" + cnt + ": " + i;
+                case "dropped":   return "Dropped" + cnt + ": " + i;
+                case "delayed":   return "Delayed" + cnt + ": " + i;
+                case "handed":    return "Handed to " + i + ", no delivery in these logs";
+                default:          return "No result in these logs";
+            }
+        }
+        var parts = new List<string>();
+        foreach (var k in keys)
+        {
+            int c = by[k].Count;
+            if (c == 0) continue;
+            string word = k == "handed" || k == "open" ? "without result" : k;
+            parts.Add(parts.Count == 0 ? char.ToUpperInvariant(word[0]) + word.Substring(1) + " " + c + " of " + n : c + " " + word);
+        }
+        return string.Join(", ", parts.ToArray());
+    }
+
+    // Klartext je Ereignis, nach der Ereignisliste in der Microsoft-Dokumentation. Unbekannte
+    // Ereignisse erscheinen mit ihrem Rohnamen statt mit einer Vermutung.
+    public static string Describe(TrackEvent e, List<TrackEvent> ev)
+    {
+        string to = e.Get("server-hostname"), from = e.Get("client-hostname");
+        if (from.Length == 0) from = e.Get("client-ip");
+        switch (e.Event)
+        {
+            case "RECEIVE":
+                switch (e.Source)
+                {
+                    case "SMTP":        return from.Length > 0 ? "Received from " + from : "Received by SMTP";
+                    case "STOREDRIVER": return "Submitted from the sender's mailbox";
+                    case "DSN":         return "Delivery report created";
+                    case "MAILBOXRULE": return "Created by an inbox rule";
+                    case "AGENT":       return "Created by a transport agent";
+                    case "APPROVAL":    return "Created by the approval process";
+                    case "PICKUP":      return "Picked up from the Pickup or Replay directory";
+                    default:            return "Received (" + e.Source + ")";
+                }
+            case "SUBMIT":            return "Handed to the transport service on " + TrackEvent.Short(to);
+            case "SEND":              return IsInternalSend(e, ev) ? "Handed to " + TrackEvent.Short(to) : "Sent to " + to;
+            case "SENDEXTERNAL":      return "Sent to " + to;
+            case "DELIVER":           return "Delivered to the mailbox";
+            case "DUPLICATEDELIVER":  return "Duplicate, already in the mailbox";
+            case "DELIVERFAIL":       return "Target folder in the mailbox does not exist";
+            case "FAIL":              return "Delivery failed";
+            case "DEFER":             return "Delivery delayed";
+            case "DROP":              return "Dropped without a report to the sender";
+            case "DSN":               return "Delivery report generated";
+            case "EXPAND":            return "Group expanded";
+            case "DUPLICATEEXPAND":   return "Duplicate recipient found while expanding a group";
+            case "REDIRECT":          return "Redirected to another recipient";
+            case "DUPLICATEREDIRECT": return "Alternate recipient already is a recipient";
+            case "RESOLVE":           return "Recipient address resolved to another one";
+            case "TRANSFER":          return "Copy split off for some recipients";
+            case "AGENTINFO":         return "Transport agent information";
+            case "NOTIFYMAPI":        return "Message found in the Outbox";
+            case "CLIENTSUBMISSION":  return "Submitted from the Outbox";
+            case "SUBMITDEFER":       return "Handover to the transport service delayed";
+            case "SUBMITFAIL":        return "Handover to the transport service failed";
+            case "HAREDIRECT":        return "Shadow copy created";
+            case "HAREDIRECTFAIL":    return "No shadow copy created";
+            case "HARECEIVE":         return "Shadow copy received";
+            case "HADISCARD":         return "Shadow copy discarded";
+            case "RESUBMIT":          return "Resubmitted from Safety Net";
+            case "RESUBMITDEFER":     return "Resubmission from Safety Net delayed";
+            case "RESUBMITFAIL":      return "Resubmission from Safety Net failed";
+            case "INITMESSAGECREATED": return "Sent for approval";
+            case "MODERATORAPPROVE":  return "Approved by the moderator";
+            case "MODERATORREJECT":   return "Rejected by the moderator";
+            case "MODERATIONEXPIRE":  return "Approval request expired";
+            case "MODERATORSALLNDR":  return "No moderator could be reached";
+            case "POISONMESSAGE":     return "Poison message queue";
+            case "BADMAIL":           return "Cannot be delivered or returned";
+            case "THROTTLE":          return "Throttled";
+            case "SUPPRESSED":        return "Transmission suppressed";
+            case "PROCESSMEETINGMESSAGE": return "Meeting message processed";
+            case "PROCESS":           return "Processed";
+            case "LOAD":              return "Loaded at service start";
+            default:                  return e.Event;
+        }
+    }
+
+    public static string Details(TrackEvent e)
+    {
+        string c = e.Get("connector-id");
+        switch (e.Event)
+        {
+            case "RECEIVE": return c;
+            case "SEND": case "SENDEXTERNAL":
+                string r = e.Reason(0, Math.Max(1, e.Recipients.Length));
+                return c.Length > 0 && r.Length > 0 ? c + " | " + r : c + r;
+            case "EXPAND": case "REDIRECT": case "RESOLVE":
+                return "was: " + string.Join("; ", e.List("related-recipient-address"));
+            case "FAIL": case "DEFER": case "SUBMITDEFER": case "SUBMITFAIL": case "RESUBMITDEFER": case "RESUBMITFAIL":
+                return e.Reason(0, Math.Max(1, e.Recipients.Length));
+            case "DSN": case "THROTTLE": case "TRANSFER":
+                string f = e.Get("reference");
+                return f.Length > 0 ? f : e.Get("source-context");
+        }
+        return e.Get("source-context");
+    }
+
+    // Prueft Ordner gleichzeitig und wartet hoechstens ms: Eine Freigabe auf einem ausgeschalteten
+    // Server haelt sonst das Fenster fuer lange Sekunden an.
+    public static bool[] DirectoriesExist(string[] dirs, int ms)
+    {
+        var t = new Task<bool>[dirs.Length];
+        for (int i = 0; i < dirs.Length; i++) { string d = dirs[i]; t[i] = Task.Factory.StartNew(() => Directory.Exists(d), TaskCreationOptions.LongRunning); }
+        if (t.Length > 0) Task.WaitAll(t, ms);
+        return Array.ConvertAll(t, x => x.IsCompleted && x.Result);
+    }
+
+    // Zeilen fuer die Tabellen. Zeit in Ortszeit, Zahlen als Zahlen, damit die Sortierung stimmt.
+    public static object[] HitRow(MailTrace m, int index)
+    {
+        return new object[] { index, m.Level, m.FirstUtc.ToLocalTime(), m.Sender, m.Recipients, m.Subject, m.Result,
+            m.Seconds >= 0 ? (object)Math.Round(m.Seconds, 3) : DBNull.Value,
+            m.Bytes > 0 ? (object)Math.Round(m.Bytes / 1024.0, 1) : DBNull.Value,
+            m.ClientIp, m.Servers, m.Events.Count, m.MessageId };
+    }
+    public static object[] EventRow(TrackEvent e, List<TrackEvent> ev)
+    {
+        return new object[] { e.Order, e.Utc.ToLocalTime(), Describe(e, ev), e.Recorder, string.Join("; ", e.Recipients),
+            Details(e), e.Note, (e.Source + " " + e.Event).Trim(), e.Get("client-hostname"), e.Get("client-ip"),
+            e.Get("server-hostname"), e.Get("server-ip"), e.Get("sender-address"), e.File + ":" + e.Line };
     }
 }
 '@ -Language CSharp
@@ -1155,6 +1801,467 @@ function Get-NoFilesText {
 }
 
 # ══════════════════════════════════════════════════════════════════════════════
+#  MESSAGE SEARCH
+# ══════════════════════════════════════════════════════════════════════════════
+$script:MaxMails      = 5000      # so viele Mails zeigt eine Suche höchstens, die neuesten zuerst
+$script:HistoryDepth  = 20        # so viele Suchen halten Back und Forward im Speicher
+$script:SearchRun     = $null
+$script:Searching     = $false
+$script:Mails         = $null     # Ergebnis der angezeigten Suche
+$script:Trace         = $null     # markierte Mail
+$script:History       = New-Object 'System.Collections.Generic.List[object]'
+$script:HistoryPos    = -1
+$script:PeriodGuard   = $false
+$script:LastPeriod    = $null
+
+$script:Periods = @(
+    @{ Name = 'Last hour';     Hours = 1 }
+    @{ Name = 'Last 24 hours'; Hours = 24 }
+    @{ Name = 'Last 7 days';   Hours = 168 }
+    @{ Name = 'Last 30 days';  Hours = 720 }
+    @{ Name = 'Custom' }
+    @{ Name = 'Any time' }
+)
+
+# N = Name, H = Überschrift, W = Breite, T = Typ, F = Format, R = rechtsbündig,
+# Off = anfangs ausgeblendet, S = Suchfeld für den Doppelklick
+$script:HitColumns = @(
+    @{ N='Time';       H='Time';         W=158; T=[datetime]; F='yyyy-MM-dd HH:mm:ss.fff' }
+    @{ N='Sender';     H='Sender';       W=180; T=[string]; S='Sender' }
+    @{ N='Recipients'; H='Recipients';   W=220; T=[string]; S='Recipient' }
+    @{ N='Subject';    H='Subject';      W=230; T=[string]; S='Subject' }
+    @{ N='Result';     H='Result';       W=210; T=[string] }
+    @{ N='Duration';   H='Duration (s)'; W=88;  T=[double]; F='N3'; R=$true }
+    @{ N='SizeKB';     H='Size (KB)';    W=78;  T=[double]; F='N1'; R=$true }
+    @{ N='ClientIp';   H='Client IP';    W=105; T=[string]; S='Ip' }
+    @{ N='Servers';    H='Servers';      W=130; T=[string]; Off=$true }
+    @{ N='Events';     H='Events';       W=60;  T=[int]; R=$true; Off=$true }
+    @{ N='MessageId';  H='Message-ID';   W=330; T=[string]; S='MessageId' }
+)
+$script:TraceColumns = @(
+    @{ N='Order';      H='#';            W=38;  T=[int]; R=$true }
+    @{ N='Time';       H='Time';         W=158; T=[datetime]; F='yyyy-MM-dd HH:mm:ss.fff' }
+    @{ N='Event';      H='What happened'; W=245; T=[string] }
+    @{ N='Server';     H='Logged by';    W=90;  T=[string] }
+    @{ N='Recipients'; H='Recipients';   W=200; T=[string]; S='Recipient' }
+    @{ N='Details';    H='Details';      W=285; T=[string] }
+    @{ N='Note';       H='Note';         W=220; T=[string] }
+    @{ N='Raw';        H='Raw event';    W=150; T=[string] }
+    @{ N='From';       H='Client host';  W=140; T=[string]; Off=$true }
+    @{ N='ClientIp';   H='Client IP';    W=105; T=[string]; S='Ip'; Off=$true }
+    @{ N='To';         H='Server host';  W=140; T=[string]; Off=$true }
+    @{ N='ServerIp';   H='Server IP';    W=105; T=[string]; Off=$true }
+    @{ N='Sender';     H='Sender';       W=180; T=[string]; S='Sender'; Off=$true }
+    @{ N='File';       H='Log file';     W=300; T=[string]; Off=$true }
+)
+$script:FieldColumns = @(
+    @{ N='Field'; H='Field'; W=150; T=[string] }
+    @{ N='Value'; H='Value'; W=270; T=[string] }
+)
+
+function New-ResultTable {
+    param($Columns, [string[]]$Hidden)
+    $t = New-Object System.Data.DataTable
+    $t.Locale = [System.Globalization.CultureInfo]::InvariantCulture
+    foreach ($h in $Hidden) { [void]$t.Columns.Add($h, [int]) }
+    foreach ($c in $Columns) { [void]$t.Columns.Add($c.N, $c.T) }
+    return , $t
+}
+
+function Get-ExchangeServerEntries {
+    # Alle Exchange-Server aus dem Konfigurationsbereich des AD. Nur lesend.
+    $root = New-Object System.DirectoryServices.DirectoryEntry('LDAP://RootDSE')
+    $base = "LDAP://CN=Microsoft Exchange,CN=Services,$($root.Properties['configurationNamingContext'].Value)"
+    $find = New-Object System.DirectoryServices.DirectorySearcher((New-Object System.DirectoryServices.DirectoryEntry($base)))
+    # objectCategory trennt die Server von ihren Unterobjekten Mailbox und Frontend.
+    $find.Filter   = '(&(objectClass=msExchExchangeServer)(objectCategory=msExchExchangeServer))'
+    $find.PageSize = 200
+    [void]$find.PropertiesToLoad.AddRange([string[]]@('name', 'msExchInstallPath', 'msExchTransportMessageTrackingPath'))
+    $list = $find.FindAll()
+    try {
+        foreach ($r in $list) {
+            [PSCustomObject]@{
+                Name        = "$($r.Properties['name'])"
+                InstallPath = "$($r.Properties['msexchinstallpath'])"
+                LogPath     = "$($r.Properties['msexchtransportmessagetrackingpath'])"
+            }
+        }
+    } finally { $list.Dispose() }
+}
+
+function Get-TrackingShare {
+    # Tracking-Ordner eines Servers: am eigenen Rechner der lokale Pfad, sonst über die Verwaltungsfreigabe.
+    param($Server)
+    $path = if ($Server.LogPath) { $Server.LogPath }
+            elseif ($Server.InstallPath) { $Server.InstallPath.TrimEnd('\') + '\TransportRoles\Logs\MessageTracking' }
+            else { return $null }
+    if ($Server.Name -eq $env:COMPUTERNAME -or $path -notmatch '^([A-Za-z]):\\(.+)$') { return $path }
+    return "\\$($Server.Name)\$($matches[1])`$\$($matches[2])"
+}
+
+function Add-AllServerDirs {
+    param($UI)
+    Set-SearchStatus $UI 'Reading the Exchange servers from Active Directory...'
+    try { $servers = @(Get-ExchangeServerEntries | Sort-Object Name) }
+    catch { Set-SearchStatus $UI "Active Directory not readable: $($_.Exception.GetBaseException().Message)"; return }
+    if ($servers.Count -eq 0) { Set-SearchStatus $UI 'No Exchange servers found in Active Directory.'; return }
+
+    $missing = @($servers | Where-Object { -not (Get-TrackingShare $_) } | ForEach-Object { $_.Name })
+    $known   = @($servers | Where-Object { Get-TrackingShare $_ })
+    $dirs    = [string[]]@($known | ForEach-Object { Get-TrackingShare $_ })
+    Set-SearchStatus $UI "Checking $($dirs.Count) servers..."
+    $there = [AnalyzerCore]::DirectoriesExist($dirs, 8000)
+    $n = 0
+    for ($i = 0; $i -lt $dirs.Count; $i++) {
+        if (-not $there[$i]) { $missing += $known[$i].Name; continue }
+        $n++
+        if ($UI.DirList.Items -notcontains $dirs[$i]) { [void]$UI.DirList.Items.Add($dirs[$i]) }
+    }
+    $text = "$n of $($servers.Count) Exchange servers available."
+    if ($missing.Count) { $text += " Not reachable or no access: $($missing -join ', ')." }
+    Set-SearchStatus $UI $text
+}
+
+function Set-SearchStatus {
+    param($UI, [string]$Text, [int]$Pct = -1)
+    $UI.Status.Text = $Text
+    $UI.Tip.SetToolTip($UI.Status, $Text)
+    if ($Pct -ge 0) { $UI.Progress.Value = [Math]::Min(100, $Pct) }
+    $UI.Status.Refresh()
+}
+
+function Select-TrackFiles {
+    # Vorauswahl über das Datum im Dateinamen (UTC, Beginn der Datei). Ein Tag Vorlauf, weil eine
+    # Datei über Mitternacht weiterlaufen kann; $DaysAfter für den Verlauf nach dem Zeitfenster.
+    param([string[]]$Files, $FromUtc, $ToUtc, [int]$DaysAfter)
+    $lo = if ($FromUtc) { $FromUtc.AddDays(-1).ToString('yyyyMMdd') } else { '' }
+    $hi = if ($ToUtc) { $ToUtc.AddDays($DaysAfter).ToString('yyyyMMdd') } else { '' }
+    foreach ($f in $Files) {
+        if ([System.IO.Path]::GetFileName($f) -match '^\D*(20\d{6})') {
+            if ($lo -and [string]::CompareOrdinal($matches[1], $lo) -lt 0) { continue }
+            if ($hi -and [string]::CompareOrdinal($matches[1], $hi) -gt 0) { continue }
+        }
+        $f
+    }
+}
+
+function Wait-SearchTask {
+    # Wartet auf einen Durchgang und hält das Fenster dabei bedienbar.
+    param($UI, $Task, $Run, [string]$Text, [int]$PctFrom, [int]$PctTo)
+    while (-not $Task.IsCompleted) {
+        $pct = $PctFrom + (Get-ReadPercent $Run.DoneBytes $Run.TotalBytes ($PctTo - $PctFrom))
+        Set-SearchStatus $UI "$Text $($Run.Done) / $($Run.Total) files, $([int]($Run.DoneBytes/1MB)) of $([int]($Run.TotalBytes/1MB)) MB" $pct
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 40
+    }
+    if ($Run.IsCancelled) { throw (New-Object System.OperationCanceledException 'Search cancelled') }
+    return , $Task.GetAwaiter().GetResult()
+}
+
+function Stop-SearchRun { if ($script:SearchRun) { $script:SearchRun.Cancel() } }
+
+function Get-SearchCriteria {
+    param($UI)
+    $c = @{
+        Sender = $UI.TxtSender.Text.Trim(); Recipient = $UI.TxtRecipient.Text.Trim(); Subject = $UI.TxtSubject.Text.Trim()
+        MessageId = $UI.TxtMessageId.Text.Trim(); Ip = $UI.TxtIp.Text.Trim()
+        Period = "$($UI.Period.SelectedItem)"; From = $UI.DtpFrom.Value; To = $UI.DtpTo.Value
+    }
+    return $c
+}
+
+function Set-SearchCriteria {
+    param($UI, $Criteria)
+    $script:PeriodGuard = $true
+    try {
+        $UI.TxtSender.Text = $Criteria.Sender; $UI.TxtRecipient.Text = $Criteria.Recipient; $UI.TxtSubject.Text = $Criteria.Subject
+        $UI.TxtMessageId.Text = $Criteria.MessageId; $UI.TxtIp.Text = $Criteria.Ip
+        $UI.DtpFrom.Value = $Criteria.From; $UI.DtpTo.Value = $Criteria.To
+        $UI.Period.SelectedItem = $Criteria.Period
+    } finally { $script:PeriodGuard = $false }
+    Update-PeriodState $UI
+}
+
+function Update-PeriodState {
+    # Zeigt zu einer Vorgabe die Grenzen an, die sie gerade bedeutet.
+    param($UI)
+    $p = $script:Periods[[Math]::Max(0, $UI.Period.SelectedIndex)]
+    $UI.DtpFrom.Enabled = $UI.DtpTo.Enabled = $p.Name -ne 'Any time'
+    if ($p.Hours) {
+        $script:PeriodGuard = $true
+        try { $UI.DtpTo.Value = Get-Date; $UI.DtpFrom.Value = (Get-Date).AddHours(-$p.Hours) } finally { $script:PeriodGuard = $false }
+    }
+}
+
+function Get-SearchWindow {
+    # Zeitfenster in UTC. Eine Vorgabe reicht bis jetzt und bleibt nach oben offen.
+    param($Criteria)
+    $p = $script:Periods | Where-Object { $_.Name -eq $Criteria.Period } | Select-Object -First 1
+    if ($p.Name -eq 'Any time') { return @{ From = $null; To = $null } }
+    if ($p.Hours) { return @{ From = (Get-Date).ToUniversalTime().AddHours(-$p.Hours); To = $null } }
+    # Die Eingabe hat Minuten; die letzte Minute zählt ganz mit.
+    $from = $Criteria.From; $to = $Criteria.To
+    @{ From = $from.Date.AddHours($from.Hour).AddMinutes($from.Minute).ToUniversalTime()
+       To   = $to.Date.AddHours($to.Hour).AddMinutes($to.Minute + 1).AddMilliseconds(-1).ToUniversalTime() }
+}
+
+function Set-SearchBusy {
+    param($UI, [bool]$Busy)
+    $script:Searching = $Busy
+    $UI.BtnSearch.Text = if ($Busy) { 'Cancel' } else { 'Search' }
+    foreach ($c in $UI.DirList, $UI.BtnAdd, $UI.BtnRemove, $UI.BtnServers, $UI.BtnClear) { $c.Enabled = -not $Busy }
+    $UI.BtnExport.Enabled  = -not $Busy -and $script:Mails -and $script:Mails.Count -gt 0
+    $UI.BtnBack.Enabled    = -not $Busy -and $script:HistoryPos -gt 0
+    $UI.BtnForward.Enabled = -not $Busy -and $script:HistoryPos -lt $script:History.Count - 1
+}
+
+function Start-MailSearch {
+    param($UI)
+    if ($script:Searching) { return }
+    if ($UI.DirList.Items.Count -eq 0) { Set-SearchStatus $UI 'Add at least one log folder first.' 0; return }
+    $crit   = Get-SearchCriteria $UI
+    $window = Get-SearchWindow $crit
+    if ($window.From -and $window.To -and $window.From -gt $window.To) { Set-SearchStatus $UI '"From" is later than "To".' 0; return }
+
+    Save-SearchPosition $UI
+    Set-SearchBusy $UI $true
+    $text = ''; $pct = 0
+    try {
+        Set-SearchStatus $UI 'Collecting log files...' 0
+        [System.Windows.Forms.Application]::DoEvents()
+        $dirs  = [string[]]@($UI.DirList.Items)
+        $there = [AnalyzerCore]::DirectoriesExist($dirs, 8000)
+        $away  = @(for ($i = 0; $i -lt $dirs.Count; $i++) { if (-not $there[$i]) { $dirs[$i] } })
+        $found = Get-LogFiles -Directory @($dirs | Where-Object { $away -notcontains $_ }) -Recurse $true
+        $away += @($found.Unreadable | ForEach-Object { $_.Path })
+        # HashSet statt Select-Object -Unique: Mehrere Server bringen schnell zehntausend Stundendateien.
+        $set   = New-Object 'System.Collections.Generic.HashSet[string]' -ArgumentList ([System.StringComparer]::OrdinalIgnoreCase)
+        $all   = [string[]]@(foreach ($f in $found.Files) { if ($set.Add($f)) { $f } })
+        if ($all.Count -eq 0) {
+            $text = if ($away.Count) { "Folder not readable: $($away -join ', '). Check the path, or run as administrator." } else { 'No .log files found.' }
+            return
+        }
+
+        $q = New-Object MailQuery
+        foreach ($n in 'Sender', 'Recipient', 'Subject', 'MessageId', 'Ip') { $q.$n = $crit[$n] }
+        $iso = 'yyyy-MM-ddTHH:mm:ss.fff'; $inv = [System.Globalization.CultureInfo]::InvariantCulture
+        if ($window.From) { $q.FromUtc = $window.From.ToString($iso, $inv) }
+        if ($window.To)   { $q.ToUtc   = $window.To.ToString($iso, $inv) }
+        $cpu = [Environment]::ProcessorCount
+
+        # 1. Durchgang: Welche Mails passen?
+        $files = [string[]]@(Select-TrackFiles $all $window.From $window.To 1)
+        $run   = New-Object ParseRun (, $files)
+        $script:SearchRun = $run
+        $hits  = Wait-SearchTask $UI ([AnalyzerCore]::FindMailsAsync($files, $q, $script:MaxMails, $cpu, $run)) $run 'Searching:' 0 50
+        $failed = @($run.FailedFiles)
+
+        # 2. Durchgang: alle Einträge dieser Mails, auch die außerhalb des Zeitfensters
+        $mails = New-Object 'System.Collections.Generic.List[MailTrace]'
+        if ($hits.Ids.Count -gt 0) {
+            if (-not $crit.MessageId) { $files = [string[]]@(Select-TrackFiles $all $window.From $window.To 3) } else { $files = $all }
+            $run = New-Object ParseRun (, $files)
+            $script:SearchRun = $run
+            $mails = Wait-SearchTask $UI ([AnalyzerCore]::CollectMailsAsync($files, $hits, $cpu, $run)) $run "Reading the path of $($hits.Ids.Count) mails:" 50 95
+            $failed = @(@($failed) + @($run.FailedFiles) | Select-Object -Unique)
+        }
+
+        $entries = 0; foreach ($m in $mails) { $entries += $m.Events.Count }
+        $text = if ($hits.Found -gt $mails.Count) { "Showing the newest $($mails.Count) of $($hits.Found) mails - narrow the search to see the rest." }
+                elseif ($mails.Count -eq 0) { 'No mail matches.' }
+                elseif ($mails.Count -eq 1) { "1 mail, $entries log entries." }
+                else { "$($mails.Count) mails, $entries log entries." }
+        $text += " $($files.Count) of $($all.Count) files read."
+        if ($mails.Count -eq 0) {
+            $first = $all | ForEach-Object { if ([System.IO.Path]::GetFileName($_) -match '^\D*(20\d\d)(\d\d)(\d\d)') { "$($matches[1])-$($matches[2])-$($matches[3])" } } |
+                     Sort-Object | Select-Object -First 1
+            if ($first) { $text += " The logs start on $first." }
+        }
+        if ($failed.Count) { $text += " Incomplete: $($failed.Count) file(s) not readable ($([System.IO.Path]::GetFileName($failed[0]))$(if ($failed.Count -gt 1) { ', ...' }))." }
+        if ($away.Count)   { $text += " Incomplete, folder not readable: $($away -join ', ')." }
+
+        if ($script:HistoryPos -lt $script:History.Count - 1) {
+            $script:History.RemoveRange($script:HistoryPos + 1, $script:History.Count - $script:HistoryPos - 1)
+        }
+        $script:History.Add(@{ Criteria = $crit; Mails = $mails; Status = $text; Selected = '' })
+        if ($script:History.Count -gt $script:HistoryDepth) { $script:History.RemoveAt(0) }
+        $script:HistoryPos = $script:History.Count - 1
+        Show-SearchResult $UI $mails ''
+        $pct = 100
+    } catch [System.OperationCanceledException] { $text = 'Search cancelled.' }
+    catch { $text = "Search failed: $($_.Exception.GetBaseException().Message)" }
+    finally {
+        $script:SearchRun = $null
+        if (-not $UI.Status.IsDisposed) { Set-SearchBusy $UI $false; Set-SearchStatus $UI $text $pct }
+    }
+}
+
+function Save-SearchPosition {
+    param($UI)
+    if ($script:HistoryPos -ge 0 -and $script:Trace) { $script:History[$script:HistoryPos].Selected = $script:Trace.MessageId }
+}
+
+function Move-SearchHistory {
+    param($UI, [int]$Step)
+    $to = $script:HistoryPos + $Step
+    if ($script:Searching -or $to -lt 0 -or $to -ge $script:History.Count) { return }
+    Save-SearchPosition $UI
+    $script:HistoryPos = $to
+    $h = $script:History[$to]
+    Set-SearchCriteria $UI $h.Criteria
+    Show-SearchResult $UI $h.Mails $h.Selected
+    Set-SearchBusy $UI $false
+    Set-SearchStatus $UI $h.Status 100
+}
+
+function Show-SearchResult {
+    param($UI, $Mails, [string]$Selected)
+    $script:Mails = $Mails
+    $t = New-ResultTable $script:HitColumns @('_i', '_level')
+    $t.BeginLoadData()
+    for ($i = 0; $i -lt $Mails.Count; $i++) { [void]$t.Rows.Add([AnalyzerCore]::HitRow($Mails[$i], $i)) }
+    $t.EndLoadData()
+    $UI.Hits.DataSource = $t.DefaultView
+    if ($Selected) {
+        foreach ($r in $UI.Hits.Rows) {
+            if ($r.Cells['MessageId'].Value -ceq $Selected) { $UI.Hits.CurrentCell = $r.Cells['Time']; break }
+        }
+    }
+    Show-MailTrace $UI
+}
+
+function Get-BoundRow { param($Grid) if ($Grid.CurrentRow) { $Grid.CurrentRow.DataBoundItem } }
+
+function Show-MailTrace {
+    param($UI)
+    $row  = Get-BoundRow $UI.Hits
+    $mail = if ($row) { $script:Mails[[int]$row['_i']] } else { $null }
+    if ($mail -and $UI.Trace.DataSource -and [object]::ReferenceEquals($mail, $script:Trace)) { return }
+    $script:Trace = $mail
+    $t = New-ResultTable $script:TraceColumns @()
+    if ($mail) { foreach ($e in $mail.Events) { [void]$t.Rows.Add([AnalyzerCore]::EventRow($e, $mail.Events)) } }
+    $UI.Trace.DataSource = $t.DefaultView
+    $UI.TraceTitle.Text = if ($mail) { "Path of the selected mail: $($mail.Events.Count) entries, $($mail.Result)" } else { 'Path of the selected mail' }
+    Show-EntryFields $UI
+}
+
+function Show-EntryFields {
+    param($UI)
+    if (-not $UI.ChkFields.Checked) { return }
+    $t   = New-ResultTable $script:FieldColumns @()
+    $row = Get-BoundRow $UI.Trace
+    if ($row -and $script:Trace) {
+        $e = $script:Trace.Events[[int]$row['Order'] - 1]
+        for ($i = 0; $i -lt $e.Layout.Names.Count; $i++) { [void]$t.Rows.Add($e.Layout.Names[$i], $e.Values[$i]) }
+        [void]$t.Rows.Add('(log file)', "$($e.File), line $($e.Line)")
+    }
+    $UI.Fields.DataSource = $t.DefaultView
+}
+
+# ── Zellen: suchen, kopieren, ausgeben ───────────────────────────────────────────
+function Get-CellText {
+    param($Cell)
+    if ($null -eq $Cell -or $null -eq $Cell.Value -or $Cell.Value -is [DBNull]) { return '' }
+    if ($Cell.Value -is [datetime]) { return $Cell.Value.ToString('yyyy-MM-dd HH:mm:ss.fff', [System.Globalization.CultureInfo]::InvariantCulture) }
+    return [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0}', $Cell.Value)
+}
+
+function Get-FollowTargets {
+    # Wonach sich von dieser Zelle aus suchen lässt: Feld und ein oder mehrere Werte.
+    param($Grid, $Cell)
+    if ($null -eq $Cell -or $Cell.RowIndex -lt 0) { return $null }
+    $field = $Grid.Columns[$Cell.ColumnIndex].Tag.S
+    $text  = Get-CellText $Cell
+    if (-not $field -or -not $text) { return $null }
+    $values = @($text)
+    if ($field -eq 'Recipient') {
+        $row = $Grid.Rows[$Cell.RowIndex].DataBoundItem
+        $values = if ($row.DataView.Table.Columns.Contains('_i')) { @($script:Mails[[int]$row['_i']].Addresses) }
+                  else { @($text -split ';\s*' | Where-Object { $_ }) }
+    }
+    return @{ Field = $field; Values = $values }
+}
+
+function Start-FollowSearch {
+    # Folgesuche: nur dieses eine Merkmal. Eine Message-ID gilt ohne Zeitfenster, alles andere
+    # im zuletzt gewählten Zeitraum.
+    param($UI, [string]$Field, [string]$Value)
+    if ($script:Searching) { return }
+    $c = Get-SearchCriteria $UI
+    if ($c.Period -ne 'Any time') { $script:LastPeriod = @{ Period = $c.Period; From = $c.From; To = $c.To } }
+    foreach ($n in 'Sender', 'Recipient', 'Subject', 'MessageId', 'Ip') { $c[$n] = '' }
+    $c[$Field] = $Value
+    if ($Field -eq 'MessageId') { $c.Period = 'Any time' }
+    elseif ($c.Period -eq 'Any time' -and $script:LastPeriod) { foreach ($n in 'Period', 'From', 'To') { $c[$n] = $script:LastPeriod[$n] } }
+    Set-SearchCriteria $UI $c
+    Start-MailSearch $UI
+}
+
+function Invoke-CellFollow {
+    param($UI, $Grid, $Cell)
+    $t = Get-FollowTargets $Grid $Cell
+    if (-not $t) { return }
+    if ($t.Values.Count -eq 1) { Start-FollowSearch $UI $t.Field $t.Values[0]; return }
+    # Mehrere Empfänger: auswählen lassen
+    Add-FollowItems $UI.PickMenu.Items $t $true
+    $UI.PickMenu.Show([System.Windows.Forms.Cursor]::Position)
+}
+
+function Add-FollowItems {
+    param($Items, $Targets, [bool]$Clear)
+    if ($Clear) { $Items.Clear() }
+    $what = @{ Sender = 'sender'; Recipient = 'recipient'; Subject = 'subject'; MessageId = 'Message-ID'; Ip = 'client IP' }[$Targets.Field]
+    foreach ($v in @($Targets.Values | Select-Object -First 25)) {
+        $short = if ($v.Length -gt 70) { $v.Substring(0, 67) + '...' } else { $v }
+        $it = New-Object System.Windows.Forms.ToolStripMenuItem("Search for $what $($short.Replace('&', '&&'))")
+        $it.Tag = @{ Field = $Targets.Field; Value = $v }
+        $it.Add_Click({ param($s) Start-FollowSearch $su $s.Tag.Field $s.Tag.Value })
+        [void]$Items.Add($it)
+    }
+}
+
+function Copy-Text {
+    param($UI, [string]$Text)
+    if (-not $Text) { return }
+    try {
+        # Mit Wiederholung: Die Zwischenablage ist oft kurz von einem anderen Programm belegt.
+        [System.Windows.Forms.Clipboard]::SetDataObject($Text, $true, 5, 80)
+        $first = ($Text -split "`r?`n")[0].Replace("`t", ' | ')
+        Set-SearchStatus $UI "Copied: $(if ($first.Length -gt 120) { $first.Substring(0, 117) + '...' } else { $first })"
+    } catch { Set-SearchStatus $UI 'Copy failed: the clipboard is in use by another program.' }
+}
+
+function Get-VisibleColumns { param($Grid) @($Grid.Columns | Where-Object { $_.Visible } | Sort-Object DisplayIndex) }
+
+function Get-RowText {
+    param($Grid, $Row)
+    $cells = foreach ($c in (Get-VisibleColumns $Grid)) { (Get-CellText $Row.Cells[$c.Index]) -replace '[\t\r\n]+', ' ' }
+    return (@($cells) -join "`t")
+}
+
+function Export-GridCsv {
+    # Schreibt die Tabelle, wie sie dasteht: sichtbare Spalten, angezeigte Reihenfolge.
+    param($Grid, [string]$Path)
+    $cols  = Get-VisibleColumns $Grid
+    $lines = New-Object 'System.Collections.Generic.List[string]'
+    $lines.Add((@($cols | ForEach-Object { '"' + $_.HeaderText + '"' }) -join ','))
+    foreach ($r in $Grid.Rows) {
+        $lines.Add((@(foreach ($c in $cols) { '"' + (Get-CellText $r.Cells[$c.Index]).Replace('"', '""') + '"' }) -join ','))
+    }
+    [System.IO.File]::WriteAllLines($Path, $lines, (New-Object System.Text.UTF8Encoding $true))
+}
+
+function Show-ExportDialog {
+    param($UI, $Grid, [string]$Name)
+    $sfd = New-Object System.Windows.Forms.SaveFileDialog
+    $sfd.Filter   = 'CSV files (*.csv)|*.csv|All files (*.*)|*.*'
+    $sfd.FileName = "$Name$(Get-Date -Format 'yyyyMMdd-HHmm').csv"
+    if ($sfd.ShowDialog($form) -ne 'OK') { return }
+    try { Export-GridCsv $Grid $sfd.FileName; Set-SearchStatus $UI "Exported $($Grid.Rows.Count) rows to $($sfd.FileName)" }
+    catch { Set-SearchStatus $UI "Export failed: $($_.Exception.GetBaseException().Message)" }
+}
+
+# ══════════════════════════════════════════════════════════════════════════════
 #  UI
 # ══════════════════════════════════════════════════════════════════════════════
 function New-MainForm {
@@ -1170,8 +2277,10 @@ function New-MainForm {
     # ── Main window ───────────────────────────────────────────────────────────
     $form = New-Object System.Windows.Forms.Form
     $form.Text          = 'Exchange Log Analyzer'
-    $form.Size          = New-Object System.Drawing.Size(980, 780)
-    $form.MinimumSize   = New-Object System.Drawing.Size(760, 580)
+    # Breit genug für die Spalten der Nachrichtensuche, aber nie größer als der Bildschirm.
+    $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $form.Size          = New-Object System.Drawing.Size([Math]::Min(1480, $area.Width), [Math]::Min(860, $area.Height))
+    $form.MinimumSize   = New-Object System.Drawing.Size(1080, 620)
     $form.StartPosition = 'CenterScreen'
     $form.Font          = $fnt
 
@@ -1203,7 +2312,7 @@ function New-MainForm {
     $btnRem.Size     = New-Object System.Drawing.Size(88, 28)
 
     $pDir.Controls.AddRange(@($lblDir, $lstDir, $btnAdd, $btnRem))
-    $pDir.Add_SizeChanged({ $lstDir.Width = $pDir.ClientSize.Width - 24 })
+    $pDir.Add_SizeChanged({ $lstDir.Width = $pDir.ClientSize.Width - 24 }.GetNewClosure())
 
     # ── Panel: Query + filters ────────────────────────────────────────────────
     $pFilter        = New-Object System.Windows.Forms.Panel
@@ -1307,7 +2416,7 @@ function New-MainForm {
         $chkConn, $txtConn, $lblConnHint,
         $chkDate, $lblVon, $dtpFrom, $lblBis, $dtpTo
     ))
-    $pFilter.Add_SizeChanged({ $sepInner.Width = $pFilter.ClientSize.Width - 24 })
+    $pFilter.Add_SizeChanged({ $sepInner.Width = $pFilter.ClientSize.Width - 24 }.GetNewClosure())
 
     # ── Panel: Actions + progress ─────────────────────────────────────────────
     $pAct        = New-Object System.Windows.Forms.Panel
@@ -1347,7 +2456,7 @@ function New-MainForm {
     $pb.Style    = 'Continuous'
 
     $pAct.Controls.AddRange(@($sepAct, $btnStart, $btnExp, $lblSt, $pb))
-    $pAct.Add_SizeChanged({ $pb.Width = $pAct.ClientSize.Width - 24 })
+    $pAct.Add_SizeChanged({ $pb.Width = $pAct.ClientSize.Width - 24 }.GetNewClosure())
 
     # ── Panel: Results grid ───────────────────────────────────────────────────
     $pGrid         = New-Object System.Windows.Forms.Panel
@@ -1390,10 +2499,18 @@ function New-MainForm {
     $dgv.AlternatingRowsDefaultCellStyle.ForeColor = [System.Drawing.Color]::Black
 
     $pGrid.Controls.AddRange(@($dgv, $lblR, $sepGrid))
-    $form.Controls.AddRange(@($pGrid, $pAct, $pFilter, $pDir))
+
+    $tabs         = New-Object System.Windows.Forms.TabControl
+    $tabs.Dock    = 'Fill'
+    $tabs.Padding = New-Object System.Drawing.Point(14, 5)
+    $pageStat     = New-Object System.Windows.Forms.TabPage 'Statistics'
+    $pageSearch   = New-Object System.Windows.Forms.TabPage 'Message search'
+    $pageStat.Controls.AddRange(@($pGrid, $pAct, $pFilter, $pDir))
+    $tabs.TabPages.AddRange([System.Windows.Forms.TabPage[]]@($pageStat, $pageSearch))
+    $form.Controls.Add($tabs)
 
     return [PSCustomObject]@{
-        Form      = $form
+        Form      = $form;     Tabs = $tabs; SearchPage = $pageSearch
         DirList   = $lstDir;   BtnAdd = $btnAdd; BtnRemove = $btnRem
         QueryBox  = $cmbQuery
         ChkSub    = $chkSub;   ChkDns = $chkDns
@@ -1401,6 +2518,163 @@ function New-MainForm {
         ChkDate   = $chkDate;  DtpFrom = $dtpFrom; DtpTo = $dtpTo
         BtnStart  = $btnStart; BtnExport = $btnExp
         Status    = $lblSt;    Progress = $pb; Grid = $dgv
+    }
+}
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  UI: MESSAGE SEARCH TAB
+# ══════════════════════════════════════════════════════════════════════════════
+function New-SearchGrid {
+    param($Columns)
+    $g = New-Object System.Windows.Forms.DataGridView
+    $g.Dock = 'Fill'; $g.ReadOnly = $true; $g.MultiSelect = $false
+    $g.AllowUserToAddRows = $false; $g.AllowUserToDeleteRows = $false; $g.AllowUserToResizeRows = $false
+    $g.AllowUserToOrderColumns = $true
+    $g.AutoGenerateColumns = $false
+    $g.SelectionMode = 'FullRowSelect'; $g.RowHeadersVisible = $false
+    $g.BorderStyle = 'FixedSingle'; $g.BackgroundColor = [System.Drawing.Color]::White
+    $g.GridColor = [System.Drawing.Color]::FromArgb(210, 215, 225)
+    $g.EnableHeadersVisualStyles = $false
+    $g.ColumnHeadersHeightSizeMode = 'DisableResizing'; $g.ColumnHeadersHeight = 25
+    $head = $g.ColumnHeadersDefaultCellStyle
+    $head.BackColor = $head.SelectionBackColor = [System.Drawing.Color]::FromArgb(228, 234, 246)
+    $head.ForeColor = $head.SelectionForeColor = [System.Drawing.Color]::FromArgb(30, 30, 30)
+    $head.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    $head.WrapMode = 'False'
+    $g.RowTemplate.Height = 22
+    $g.DefaultCellStyle.SelectionBackColor = [System.Drawing.Color]::FromArgb(0, 120, 212)
+    $g.DefaultCellStyle.SelectionForeColor = [System.Drawing.Color]::White
+    $g.AlternatingRowsDefaultCellStyle.BackColor = [System.Drawing.Color]::FromArgb(245, 247, 252)
+    # Ohne Doppelpufferung baut sich die Tabelle beim Blättern sichtbar auf.
+    [System.Windows.Forms.DataGridView].GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'Instance,NonPublic').SetValue($g, $true, $null)
+
+    foreach ($c in $Columns) {
+        $col = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
+        $col.Name = $col.DataPropertyName = $c.N; $col.HeaderText = $c.H; $col.Width = $c.W
+        $col.Visible = -not $c.Off; $col.Tag = $c; $col.SortMode = 'Automatic'
+        if ($c.F) { $col.DefaultCellStyle.Format = $c.F; $col.DefaultCellStyle.FormatProvider = [System.Globalization.CultureInfo]::InvariantCulture }
+        if ($c.R) { $col.DefaultCellStyle.Alignment = 'MiddleRight' }
+        [void]$g.Columns.Add($col)
+    }
+    return $g
+}
+
+function New-SearchTab {
+    param($Page)
+    $fntB = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    $blue = [System.Drawing.Color]::FromArgb(0, 120, 212)
+    $place = { param($c, $x, $y, $w, $h) $c.SetBounds($x, $y, $w, $h) }
+    $label = { param($t, $x, $y) $l = New-Object System.Windows.Forms.Label; $l.Text = $t; $l.AutoSize = $true
+               $l.Location = New-Object System.Drawing.Point($x, $y); $l }
+    $text  = { param($x, $y, $w) $t = New-Object System.Windows.Forms.TextBox; $t.SetBounds($x, $y, $w, 23); $t }
+    $button = { param($t, $x, $y, $w, $h) $b = New-Object System.Windows.Forms.Button; $b.Text = $t; $b.SetBounds($x, $y, $w, $h); $b }
+
+    # ── Oben: links die Kriterien, rechts die Ordner ──
+    $top = New-Object System.Windows.Forms.Panel
+    $top.Size = New-Object System.Drawing.Size(1380, 178)
+
+    $txtSender    = & $text 90 10 230
+    $txtRecipient = & $text 410 10 230
+    $txtSubject   = & $text 90 40 230
+    $txtIp        = & $text 410 40 230
+    $txtMid       = & $text 90 70 550
+    $cmbPeriod = New-Object System.Windows.Forms.ComboBox
+    & $place $cmbPeriod 90 100 130 23
+    $cmbPeriod.DropDownStyle = 'DropDownList'
+    [void]$cmbPeriod.Items.AddRange([string[]]@($script:Periods | ForEach-Object { $_.Name }))
+    $dtps = foreach ($x in 270, 465) {
+        $d = New-Object System.Windows.Forms.DateTimePicker
+        $d.Format = 'Custom'; $d.CustomFormat = 'yyyy-MM-dd HH:mm'
+        & $place $d $x 100 140 23
+        $d
+    }
+
+    $btnSearch = & $button 'Search' 90 134 100 30
+    $btnSearch.BackColor = $blue; $btnSearch.ForeColor = [System.Drawing.Color]::White
+    $btnSearch.FlatStyle = 'Flat'; $btnSearch.FlatAppearance.BorderSize = 0; $btnSearch.Font = $fntB
+    $btnBack    = & $button "$([char]0x25C4) Back" 198 134 76 30
+    $btnForward = & $button "Forward $([char]0x25BA)" 280 134 84 30
+    $btnClear   = & $button 'Clear' 370 134 64 30
+    $btnExport  = & $button 'CSV Export' 440 134 88 30
+    $btnBack.Enabled = $btnForward.Enabled = $btnExport.Enabled = $false
+    $chkFields = New-Object System.Windows.Forms.CheckBox
+    $chkFields.Text = 'All fields'; $chkFields.AutoSize = $true
+    $chkFields.Location = New-Object System.Drawing.Point(544, 140)
+
+    $lstDir = New-Object System.Windows.Forms.ListBox
+    & $place $lstDir 672 30 696 94
+    $lstDir.Anchor = 'Top,Left,Right'; $lstDir.SelectionMode = 'MultiExtended'
+    $lstDir.IntegralHeight = $false; $lstDir.HorizontalScrollbar = $true
+    $lblDir = & $label 'Log folders (message tracking):' 670 10
+    $lblDir.Font = $fntB
+    $btnAdd     = & $button '+ Add Directory' 672 134 115 30
+    $btnRemove  = & $button "$([char]0x2212) Remove" 793 134 88 30
+    $btnServers = & $button 'All Exchange servers' 887 134 145 30
+
+    $top.Controls.AddRange(@(
+        (& $label 'Sender:' 10 13), $txtSender, (& $label 'Recipient:' 340 13), $txtRecipient,
+        (& $label 'Subject:' 10 43), $txtSubject, (& $label 'Client IP:' 340 43), $txtIp,
+        (& $label 'Message-ID:' 10 73), $txtMid,
+        (& $label 'Period:' 10 103), $cmbPeriod, (& $label 'From' 232 103), $dtps[0], (& $label 'To' 440 103), $dtps[1],
+        $btnSearch, $btnBack, $btnForward, $btnClear, $btnExport, $chkFields,
+        $lblDir, $lstDir, $btnAdd, $btnRemove, $btnServers))
+    $top.Dock = 'Top'
+
+    # ── Statuszeile ──
+    $bar = New-Object System.Windows.Forms.Panel
+    $bar.Size = New-Object System.Drawing.Size(1380, 34)
+    $status = New-Object System.Windows.Forms.Label
+    & $place $status 10 0 1360 18
+    $status.Anchor = 'Top,Left,Right'; $status.AutoEllipsis = $true
+    $status.Text = 'Enter at least one criterion, or search a short period without any. Double-click a cell to search for it.'
+    $progress = New-Object System.Windows.Forms.ProgressBar
+    & $place $progress 12 21 1356 8
+    $progress.Anchor = 'Top,Left,Right'; $progress.Style = 'Continuous'
+    $bar.Controls.AddRange(@($status, $progress))
+    $bar.Dock = 'Top'
+
+    # ── Unten: Treffer, darunter der Verlauf, rechts daneben alle Felder ──
+    $title = { param($t) $l = New-Object System.Windows.Forms.Label; $l.Text = $t; $l.Font = $fntB; $l.Dock = 'Top'; $l.Height = 22
+               $l.Padding = New-Object System.Windows.Forms.Padding(0, 3, 0, 0); $l.AutoEllipsis = $true; $l.UseMnemonic = $false; $l }
+    $hits   = New-SearchGrid $script:HitColumns
+    $trace  = New-SearchGrid $script:TraceColumns
+    $fields = New-SearchGrid $script:FieldColumns
+    $fields.Columns['Value'].AutoSizeMode = 'Fill'
+    $traceTitle = & $title 'Path of the selected mail'
+
+    $lower = New-Object System.Windows.Forms.SplitContainer
+    $lower.Size = New-Object System.Drawing.Size(1356, 280)
+    $lower.SplitterDistance = 900
+    $lower.Panel1.Controls.AddRange(@($trace, $traceTitle))
+    $lower.Panel2.Controls.AddRange(@($fields, (& $title 'All fields of the selected entry')))
+    $lower.Panel2Collapsed = $true
+    $lower.Dock = 'Fill'
+
+    $split = New-Object System.Windows.Forms.SplitContainer
+    $split.Orientation = 'Horizontal'
+    $split.Size = New-Object System.Drawing.Size(1356, 560)
+    $split.SplitterDistance = 280; $split.SplitterWidth = 6
+    $split.Panel1MinSize = 90; $split.Panel2MinSize = 90
+    $split.Panel1.Controls.AddRange(@($hits, (& $title 'Mails')))
+    $split.Panel2.Controls.Add($lower)
+    $split.Dock = 'Fill'
+    $body = New-Object System.Windows.Forms.Panel
+    $body.Padding = New-Object System.Windows.Forms.Padding(12, 0, 12, 12)
+    $body.Controls.Add($split)
+    $body.Dock = 'Fill'
+
+    $Page.Controls.AddRange(@($body, $bar, $top))
+
+    return [PSCustomObject]@{
+        TxtSender = $txtSender; TxtRecipient = $txtRecipient; TxtSubject = $txtSubject; TxtMessageId = $txtMid; TxtIp = $txtIp
+        Period = $cmbPeriod; DtpFrom = $dtps[0]; DtpTo = $dtps[1]
+        BtnSearch = $btnSearch; BtnBack = $btnBack; BtnForward = $btnForward; BtnClear = $btnClear; BtnExport = $btnExport
+        ChkFields = $chkFields; DirList = $lstDir; BtnAdd = $btnAdd; BtnRemove = $btnRemove; BtnServers = $btnServers
+        Status = $status; Progress = $progress; Tip = New-Object System.Windows.Forms.ToolTip
+        Hits = $hits; Trace = $trace; Fields = $fields; TraceTitle = $traceTitle; Lower = $lower
+        CellMenu = New-Object System.Windows.Forms.ContextMenuStrip
+        HeadMenu = New-Object System.Windows.Forms.ContextMenuStrip
+        PickMenu = New-Object System.Windows.Forms.ContextMenuStrip
     }
 }
 
@@ -1476,7 +2750,7 @@ function Show-PathInputDialog {
 $ui   = New-MainForm
 $form = $ui.Form
 # Schliessen bricht einen laufenden Lesevorgang ab - sonst liest sein Task in der Konsole weiter
-$form.Add_FormClosing({ Stop-ParseRun })
+$form.Add_FormClosing({ Stop-ParseRun; Stop-SearchRun })
 
 Set-GridColumns $ui.Grid 'SmtpReceive'
 Set-DefaultDirs $ui 'SmtpReceive'
@@ -1511,7 +2785,7 @@ $ui.BtnRemove.Add_Click({
 })
 
 # Ctrl+V: paste one or more paths from clipboard; Delete: remove selected
-$ui.DirList.Add_KeyDown({
+$onDirKey = {
     param($s, $e)
     if ($e.Control -and $e.KeyCode -eq 'V') {
         $clip = [System.Windows.Forms.Clipboard]::GetText()
@@ -1525,7 +2799,8 @@ $ui.DirList.Add_KeyDown({
         @($s.SelectedItems) | ForEach-Object { $s.Items.Remove($_) }
         $e.Handled = $true
     }
-})
+}
+$ui.DirList.Add_KeyDown($onDirKey)
 
 $ui.ChkConn.Add_CheckedChanged({
     $ui.TxtConn.Enabled = $ui.ChkConn.Checked
@@ -1667,5 +2942,116 @@ $ui.BtnExport.Add_Click({
         "Exported to:`n$($sfd.FileName)", 'Export Successful', 'OK', 'Information') | Out-Null
 })
 
+# ── Reiter "Message search" ───────────────────────────────────────────────────
+$su = New-SearchTab $ui.SearchPage
+$su.Period.SelectedItem = 'Last 7 days'
+Update-PeriodState $su
+foreach ($trackDir in Find-ExchangeMessageTrackingDirs) { [void]$su.DirList.Items.Add($trackDir) }
+
+$ui.Tabs.Add_SelectedIndexChanged({
+    $onSearch = $ui.Tabs.SelectedTab -eq $ui.SearchPage
+    $form.AcceptButton = if ($onSearch) { $su.BtnSearch } else { $null }
+    if ($onSearch) { [void]$su.TxtSender.Focus() }
+})
+$su.Period.Add_SelectedIndexChanged({ if (-not $script:PeriodGuard) { Update-PeriodState $su } })
+$onDate = { if (-not $script:PeriodGuard) { $su.Period.SelectedItem = 'Custom' } }
+$su.DtpFrom.Add_ValueChanged($onDate)
+$su.DtpTo.Add_ValueChanged($onDate)
+
+$su.BtnSearch.Add_Click({ if ($script:Searching) { Stop-SearchRun } else { Start-MailSearch $su } })
+$su.BtnBack.Add_Click({ Move-SearchHistory $su -1 })
+$su.BtnForward.Add_Click({ Move-SearchHistory $su 1 })
+$su.BtnClear.Add_Click({
+    foreach ($t in $su.TxtSender, $su.TxtRecipient, $su.TxtSubject, $su.TxtMessageId, $su.TxtIp) { $t.Clear() }
+    $su.Period.SelectedItem = 'Last 7 days'
+    Update-PeriodState $su
+    [void]$su.TxtSender.Focus()
+})
+$su.BtnExport.Add_Click({ Show-ExportDialog $su $su.Hits 'Mails_' })
+$su.ChkFields.Add_CheckedChanged({
+    $su.Lower.Panel2Collapsed = -not $su.ChkFields.Checked
+    Show-EntryFields $su
+})
+$su.BtnAdd.Add_Click({
+    $path = Show-PathInputDialog $form
+    if ($path -and $su.DirList.Items -notcontains $path) { [void]$su.DirList.Items.Add($path) }
+})
+$su.BtnRemove.Add_Click({ @($su.DirList.SelectedItems) | ForEach-Object { $su.DirList.Items.Remove($_) } })
+$su.DirList.Add_KeyDown($onDirKey)
+$su.BtnServers.Add_Click({ Add-AllServerDirs $su })
+
+# CurrentCellChanged statt SelectionChanged: Letzteres kommt, bevor CurrentRow umgestellt ist.
+$su.Hits.Add_CurrentCellChanged({ if ($su.Hits.CurrentRow) { Show-MailTrace $su } })
+$su.Trace.Add_CurrentCellChanged({ Show-EntryFields $su })
+$su.Hits.Add_CellFormatting({
+    param($s, $e)
+    if ($e.RowIndex -lt 0 -or $s.Columns[$e.ColumnIndex].Name -ne 'Result') { return }
+    $level = [int]$s.Rows[$e.RowIndex].DataBoundItem['_level']
+    if ($level -eq 2)     { $e.CellStyle.ForeColor = [System.Drawing.Color]::FromArgb(180, 20, 20) }
+    elseif ($level -eq 1) { $e.CellStyle.ForeColor = [System.Drawing.Color]::FromArgb(150, 90, 0) }
+})
+# Eine Zeile, die nicht an der Stelle ihrer Uhrzeit steht, ist gelb hinterlegt.
+$su.Trace.Add_CellFormatting({
+    param($s, $e)
+    if ($e.RowIndex -ge 0 -and "$($s.Rows[$e.RowIndex].DataBoundItem['Note'])") { $e.CellStyle.BackColor = [System.Drawing.Color]::FromArgb(255, 246, 214) }
+})
+
+$onCellKey = {
+    param($s, $e)
+    if ($e.Control -and $e.KeyCode -eq 'C') { Copy-Text $su (Get-CellText $s.CurrentCell); $e.Handled = $true }
+}
+$onCellDouble = { param($s, $e) if ($e.RowIndex -ge 0) { Invoke-CellFollow $su $s $s.Rows[$e.RowIndex].Cells[$e.ColumnIndex] } }
+# Die Zelle, die Strg+C kopiert, ist in der markierten Zeile dunkler.
+$onCurrentCell = {
+    param($s)
+    if ($s.Tag) { $s.Tag.Style.SelectionBackColor = [System.Drawing.Color]::Empty; $s.Tag = $null }
+    if ($s.CurrentCell) { $s.CurrentCell.Style.SelectionBackColor = [System.Drawing.Color]::FromArgb(0, 78, 140); $s.Tag = $s.CurrentCell }
+}
+$onCellMouse = {
+    param($s, $e)
+    if ($e.Button -ne 'Right') { return }
+    if ($e.RowIndex -ge 0) {
+        $s.CurrentCell = $s.Rows[$e.RowIndex].Cells[$e.ColumnIndex]
+        Set-CellMenu $su $s
+        $su.CellMenu.Show([System.Windows.Forms.Cursor]::Position)
+    } else {
+        Set-HeadMenu $su $s
+        $su.HeadMenu.Show([System.Windows.Forms.Cursor]::Position)
+    }
+}
+function Set-CellMenu {
+    param($UI, $Grid)
+    $m = $UI.CellMenu; $m.Items.Clear(); $m.Tag = $Grid
+    $add = { param($t, $h) $i = New-Object System.Windows.Forms.ToolStripMenuItem($t); $i.Add_Click($h); [void]$m.Items.Add($i) }
+    & $add 'Copy cell' { Copy-Text $su (Get-CellText $su.CellMenu.Tag.CurrentCell) }
+    & $add 'Copy row'  { Copy-Text $su (Get-RowText $su.CellMenu.Tag $su.CellMenu.Tag.CurrentRow) }
+    $t = Get-FollowTargets $Grid $Grid.CurrentCell
+    if ($t) { [void]$m.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)); Add-FollowItems $m.Items $t $false }
+    [void]$m.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+    & $add 'Export this table to CSV...' { Show-ExportDialog $su $su.CellMenu.Tag 'Table_' }
+}
+function Set-HeadMenu {
+    param($UI, $Grid)
+    $UI.HeadMenu.Items.Clear()
+    foreach ($c in $Grid.Columns) {
+        $i = New-Object System.Windows.Forms.ToolStripMenuItem($c.HeaderText)
+        $i.Checked = $c.Visible; $i.Tag = $c
+        $i.Add_Click({
+            param($s)
+            # Die letzte sichtbare Spalte bleibt, sonst gäbe es keine Kopfzeile mehr zum Zurückholen.
+            if ($s.Tag.Visible -and @(Get-VisibleColumns $s.Tag.DataGridView).Count -le 1) { return }
+            $s.Tag.Visible = -not $s.Tag.Visible
+        })
+        [void]$UI.HeadMenu.Items.Add($i)
+    }
+}
+foreach ($g in $su.Hits, $su.Trace, $su.Fields) {
+    $g.Add_KeyDown($onCellKey)
+    $g.Add_CellMouseClick($onCellMouse)
+    $g.Add_CurrentCellChanged($onCurrentCell)
+}
+foreach ($g in $su.Hits, $su.Trace) { $g.Add_CellDoubleClick($onCellDouble) }
+
 [void]$form.ShowDialog()
+Stop-SearchRun
 Stop-ParseRun   # auch bei Ende ohne FormClosing (z. B. Fehler im Handler)

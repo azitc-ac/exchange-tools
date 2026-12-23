@@ -2,7 +2,7 @@
     Main         = 'Exchange Log Analyzer.ps1'
     Exe          = 'ExchangeLogAnalyzer.exe'
     Title        = 'Exchange Log Analyzer'
-    Description  = 'SMTP-Protokolle auswerten: EHLO/HELO je Gegenstelle, Connector- und Zeitraumfilter'
+    Description  = 'SMTP-, Tracking- und IIS-Protokolle auswerten, einzelne Mails suchen und ihren Weg über alle Server zeigen'
     SmokeTest    = $true
     Artifacts    = @('ExchangeLogAnalyzer.exe')
     Bundle       = $true
