@@ -15,7 +15,7 @@ foreach ($fn in 'ConvertFrom-DmarcAttachment', 'ConvertFrom-DmarcXml', 'Get-Dmar
                 'Get-GraphPages', 'Get-GraphAccessToken', 'ConvertTo-Base64Url', 'New-PkceVerifier',
                 'Get-PkceChallenge', 'ConvertFrom-AuthRedirect', 'Get-GraphTokenBrowser',
                 'Test-IpInCidr', 'Test-Microsoft365Ip', 'Get-ReporterTargets', 'Select-TraceCandidates',
-                'Get-TraceCandidates', 'Show-Progress', 'Get-MailboxReportAttachments', 'Get-GroupReportAttachments', 'Resolve-PtrBatch') {
+                'Get-TraceCandidates', 'Set-TraceStatus', 'Get-TraceVerdict', 'Show-Progress', 'Get-MailboxReportAttachments', 'Get-GroupReportAttachments', 'Resolve-PtrBatch') {
     $def = $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $fn }, $false)
     if (-not $def) { throw "Funktion nicht gefunden: $fn" }
     Invoke-Expression $def[0].Extent.Text
@@ -293,8 +293,25 @@ T 'Karte: Quarantäne hervorgehoben' ($vh -match "<span class='bad'>davon 3 in Q
 T 'Karte: Policy abgesetzt'      ($vh -match 'Policy: p=quarantine') $true
 T 'Verlauf: Lücken je leerem Tag' ([regex]::Matches($vh, "class='leer'").Count) 3
 T 'Verlauf: 6 Tage durchgehend'  ([regex]::Matches($vh, '<title>\d\d\.11\. ').Count) 9
-T 'Verlauf: Beschriftung jeder 2. Tag' (([regex]::Matches($vh, "text-anchor='middle'>(\d\d\.\d\d\.)<") | ForEach-Object { $_.Groups[1].Value }) -join ',') '11.11.,13.11.,15.11.'
-T 'Verlauf: Maximum an der Achse, nicht in der Legende' (($vh -match "text-anchor='end'>5<") -and ($vh -notmatch 'Fail · Maximum')) $true
+T 'Verlauf: Beschriftung jeder 2. Tag' (([regex]::Matches($vh, "<span style='left:[\d.]+%'>(\d\d\.\d\d\.)<") | ForEach-Object { $_.Groups[1].Value }) -join ',') '11.11.,13.11.,15.11.'
+T 'Verlauf: Maximum an der Achse, nicht in der Legende' (($vh -match "<span style='top:0'>5<") -and ($vh -notmatch 'Fail · Maximum')) $true
+# Der ganze Zeitraum passt in die Breite: keine feste Breite, kein Rollen, letzter Tag im Bild,
+# und bei 600 px Seitenbreite (mindestens 520 px für die Balken) stoßen die Daten nicht aneinander.
+foreach ($n in 7, 30, 120, 400) {
+    $ende = [datetime]'2026-12-12'
+    $tage = @(0..($n - 1) | ForEach-Object { [pscustomobject]@{ Begin = $ende.AddDays(-$_); Count = 10; DmarcPass = $true } })
+    $zh = New-DmarcHtmlReport -Domains $vd -Sources @() -Recommendations @() -Rows $tage -Title 'T' -Origin 'T'
+    $teil = [regex]::Match($zh, "<h2>Verlauf je Tag</h2>.*?DMARC-Pass").Value
+    $breite = [int][regex]::Match($teil, "viewBox='0 0 (\d+) 140'").Groups[1].Value
+    $balken = @([regex]::Matches($teil, "<rect[^>]* x='([\d.]+)' y='[\d.]+' width='([\d.]+)'") | ForEach-Object { [double]$_.Groups[1].Value + [double]$_.Groups[2].Value })
+    T "Verlauf $n Tage: ohne feste Breite, ohne Rollen" "$($teil -match '<svg[^>]* width=')/$($teil -match "class='wrap'")/$($teil -match "preserveAspectRatio='none'")" 'False/False/True'
+    T "Verlauf $n Tage: alle Tage im Bild" "$(@([regex]::Matches($teil, '<title>[^<]* Pass<')).Count)/$($breite -gt 0 -and ($balken | Measure-Object -Maximum).Maximum -le $breite)/$($teil -match "<title>12\.12\.\d* 10 Pass")" "$n/True/True"
+    $m = @([regex]::Matches($teil, "<span style='left:([\d.]+)%'>([^<]+)<"))
+    $platz = if ($n * 22 -lt 520) { $n * 22 } else { 520 }
+    $abstand = ([double]$m[1].Groups[1].Value - [double]$m[0].Groups[1].Value) / 100 * $platz
+    T "Verlauf $n Tage: Daten stoßen nicht aneinander" "$($m.Count -ge 4)/$($abstand -ge $m[0].Groups[2].Value.Length * 6 + 4)" 'True/True'
+    T "Verlauf $n Tage: Zeitraum ausgeschrieben" ($zh -match "$($ende.AddDays(1 - $n).ToString('dd.MM.yyyy')) bis 12\.12\.2026") $true
+}
 T 'DKIM: Kombinationen je Zeile' ($vh -match "class='small dkim'>contoso\.com=pass<br>contoso\.com=pass \+ contoso\.com=fail<") $true
 T 'Auffällig vor Zeitraum'       ($vh -match '<th>Auffällig</th><th>Zeitraum</th>') $true
 T 'Einzelheiten: Signaturen mit + wie in der Tabelle' (($vh -match '<li>[^<]*DKIM contoso\.com=pass \+ contoso\.com=fail') -and ($vh -notmatch '<li>[^<]*=pass; ')) $true
@@ -321,12 +338,12 @@ function RecVoll($ip, $count, $dkim, $spf, $to = '', $reason = '', $sel = 'selec
 "@
 }
 $ev = Rep 'google.com' 'r-ev' '2026-11-16' '2026-11-17' @(
-    (RecVoll '192.0.2.30' 3 'fail' 'pass' 'gmail.com' '' 'selector1' $false),
+    (RecVoll '192.0.2.30' 3 'fail' 'pass' 'fabrikam.com' '' 'selector1' $false),
     (RecVoll '192.0.2.31' 2 'fail' 'fail' '' 'mailing_list'),
     (RecVoll '192.0.2.32' 4 'pass' 'pass' '' '' 's2'))
 $evr = @(Get-DmarcRows -Reports @(ConvertFrom-DmarcXml -Xml $ev))
 $z30 = $evr | Where-Object SourceIp -eq '192.0.2.30'
-T 'envelope_to gelesen'          $z30.EnvelopeTo 'gmail.com'
+T 'envelope_to gelesen'          $z30.EnvelopeTo 'fabrikam.com'
 T 'Grund gelesen'                ($evr | Where-Object SourceIp -eq '192.0.2.31').Reason 'mailing_list: per Liste'
 T 'Selektor gelesen'             ($evr | Where-Object SourceIp -eq '192.0.2.32').DkimSelector 'contoso.com:s2'
 T 'Grund mailing_list -> Weiterleitung' (Get-DmarcRowFinding ($evr | Where-Object SourceIp -eq '192.0.2.31')) 'Weiterleitung'
@@ -334,7 +351,7 @@ T 'ohne Grund bleibt es NurSpf'  (Get-DmarcRowFinding $z30) 'NurSpf'
 $evs = @(Get-DmarcSources -Rows $evr)
 $eh = New-DmarcHtmlReport -Domains @(Get-DmarcDomainSummary -Rows $evr) -Sources $evs -Recommendations @() -Rows $evr -Title 'T' -Origin 'T'
 T 'Einzelheiten unter der Quelle' ($eh -match "Einzelheiten \(1 Datens") $true
-T 'Einzelheiten nennen Ziel'     ($eh -match '16\.11\.2026 &#183; google\.com &#183; 3 Mails &#183; kein DKIM, nur SPF &#183; an gmail\.com') $true
+T 'Einzelheiten nennen Ziel'     ($eh -match '16\.11\.2026 &#183; google\.com &#183; 3 Mails &#183; kein DKIM, nur SPF &#183; an fabrikam\.com') $true
 T 'ohne Signatur benannt'        ($eh -match 'DKIM: keine Signatur') $true
 T 'saubere Quelle ohne Einzelheiten' (($eh -split "<tr id='").Where({ $_ -like "$(($evs | Where-Object SourceIp -eq '192.0.2.32').Id)'*" })[0] -match "class='det'") $false
 
@@ -348,25 +365,27 @@ T 'Unsinn wirft nicht'           (Test-IpInCidr 'kaputt' '40.92.0.0/15') $false
 T 'ganze Liste'                  (Test-Microsoft365Ip '52.101.65.132' @('40.92.0.0/15', '52.100.0.0/14')) $true
 
 Write-Output "`n######## Message Trace: Kandidaten ########"
-T 'Melder Google'                ((Get-ReporterTargets 'google.com') -join ',') 'gmail.com,googlemail.com'
+# Die Postfach-Domains eines Anbieters stehen nur in der Zuordnung des Skripts.
+$google = @(Get-ReporterTargets 'google.com')
+T 'Melder Google: Postfach-Domains statt der eigenen' "$($google.Count -gt 0)/$($google -contains 'google.com')/$(@($google | Where-Object { $_ -notmatch '^[a-z0-9-]+(\.[a-z0-9-]+)+$' }).Count)" 'True/False/0'
 T 'Enterprise Outlook offen'     ($null -eq (Get-ReporterTargets 'Enterprise Outlook')) $true
-T 'Domain als Melder'            ((Get-ReporterTargets 'mail.de') -join ',') 'mail.de'
+T 'Domain als Melder'            ((Get-ReporterTargets 'mail.example') -join ',') 'mail.example'
 $tr = @(
     [pscustomobject]@{ Received = [datetime]'2026-11-16T10:00:00'; SenderAddress = 'a@contoso.com'; RecipientAddress = 'x@kunde.example'; Subject = 'alt'; Status = 'Delivered' },
-    [pscustomobject]@{ Received = [datetime]'2026-11-16T09:00:00'; SenderAddress = 'b@contoso.com'; RecipientAddress = 'y@gmail.com'; Subject = 'passt'; Status = 'Delivered' },
-    [pscustomobject]@{ Received = [datetime]'2026-11-16T11:00:00'; SenderAddress = 'c@contoso.com'; RecipientAddress = 'z@sub.gmail.com.evil.example'; Subject = 'falle'; Status = 'Delivered' })
-$k = @(Select-TraceCandidates -Trace $tr -Targets @('gmail.com'))
+    [pscustomobject]@{ Received = [datetime]'2026-11-16T09:00:00'; SenderAddress = 'b@contoso.com'; RecipientAddress = 'y@fabrikam.com'; Subject = 'passt'; Status = 'Delivered' },
+    [pscustomobject]@{ Received = [datetime]'2026-11-16T11:00:00'; SenderAddress = 'c@contoso.com'; RecipientAddress = 'z@sub.fabrikam.com.evil.example'; Subject = 'falle'; Status = 'Delivered' })
+$k = @(Select-TraceCandidates -Trace $tr -Targets @('fabrikam.com'))
 T 'passende zuerst'              $k[0].Subject 'passt'
-T 'gmail.com.evil passt nicht'   ($k | Where-Object Subject -eq 'falle').Passt $false
+T 'fabrikam.com.evil passt nicht'   ($k | Where-Object Subject -eq 'falle').Passt $false
 T 'Grenze greift'                @(Select-TraceCandidates -Trace $tr -Targets @() -Max 2).Count 2
-$nie = [pscustomobject]@{ Received = [datetime]'2026-11-16T12:00:00'; SenderAddress = 'd@contoso.com'; RecipientAddress = 'w@gmail.com'; Subject = 'abgelehnt'; Status = 'Failed' }
-T 'nie zugestellt passt nicht'   (@(Select-TraceCandidates -Trace @($nie) -Targets @('gmail.com'))[0].Passt) $false
+$nie = [pscustomobject]@{ Received = [datetime]'2026-11-16T12:00:00'; SenderAddress = 'd@contoso.com'; RecipientAddress = 'w@fabrikam.com'; Subject = 'abgelehnt'; Status = 'Failed' }
+T 'nie zugestellt passt nicht'   (@(Select-TraceCandidates -Trace @($nie) -Targets @('fabrikam.com'))[0].Passt) $false
 # HtmlEncode schreibt · als &#183; (Zeichen 160-255 werden kodiert).
 # Abfrage ohne Exchange: Get-MessageTraceV2 als Attrappe, die mitschreibt.
 $script:abgefragt = @()
 function Get-MessageTraceV2 { param($SenderAddress, $StartDate, $EndDate, $ResultSize, $ErrorAction)
     $script:abgefragt += "$SenderAddress|$($StartDate.ToString('yyyy-MM-dd'))|$($EndDate.ToString('yyyy-MM-dd'))"; $tr }
-$tc = Get-TraceCandidates -Sources $evs -Rows $evr
+$tc = Get-TraceCandidates -Sources $evs -Rows $evr -Now ([datetime]'2026-11-20')
 $id30 = ($evs | Where-Object SourceIp -eq '192.0.2.30').Id
 T 'Abfrage Absender und Tag'     ($script:abgefragt -join ';') '*@contoso.com|2026-11-16|2026-11-17'
 T 'Kandidaten je Quelle'         $tc[$id30].Mails[0].Subject 'passt'
@@ -375,8 +394,66 @@ T 'Weiterleitung ohne Abfrage'   $tc.ContainsKey(($evs | Where-Object SourceIp -
 T 'saubere Quelle ohne Abfrage'  $tc.ContainsKey(($evs | Where-Object SourceIp -eq '192.0.2.32').Id) $false
 $th = New-DmarcHtmlReport -Domains @(Get-DmarcDomainSummary -Rows $evr) -Sources $evs -Recommendations @() -Rows $evr -Title 'T' -Origin 'T' -Trace $tc
 T 'Trace im HTML'                ($th -match 'Message Trace an diesen Tagen: 3 Mails von @contoso\.com, davon 1 an') $true
-T 'Trace-Zeile mit Betreff'      ($th -match 'b@contoso\.com → y@gmail\.com &#183; Betreff: passt') $true
+T 'Trace-Zeile mit Betreff'      ($th -match 'b@contoso\.com → y@fabrikam\.com &#183; Betreff: passt') $true
+
+Write-Output "`n######## Message Trace: Abgleich je Ursache ########"
+$heute = [datetime]'2026-11-20'
+function Ab($r, $mails = @(), $max = 40) {
+    $script:abgefragt = @(); $script:antwort = $mails
+    $q = @(Get-DmarcSources -Rows @($r))
+    $null = Get-TraceCandidates -Sources $q -Rows @($r) -Now $heute -MaxAbfragen $max 3>$null
+    @(Get-DmarcCauses -Rows @($r) -Sources $q) }
+function Get-MessageTraceV2 { param($SenderAddress, $StartDate, $EndDate, $ResultSize, $ErrorAction)
+    $script:abgefragt += "$SenderAddress|$($StartDate.ToString('yyyy-MM-dd'))"
+    if ($script:antwort -is [string]) { throw $script:antwort }
+    $script:antwort }
+$treffer = [pscustomobject]@{ Received = [datetime]'2026-11-16T09:00:00'; SenderAddress = 'b@contoso.com'; RecipientAddress = 'y@fabrikam.com'; Subject = 's'; Status = 'Delivered' }
+$intern = [pscustomobject]@{ Received = [datetime]'2026-11-16T09:00:00'; SenderAddress = 'b@contoso.com'; RecipientAddress = 'chef@contoso.com'; Subject = 's'; Status = 'Delivered' }
+function St($u) { @($u | ForEach-Object { Get-TraceVerdict $_.Rows }) }
+$u = Ab (Z 3 $false $false '' 'fabrikam.com') @($treffer)
+$x = Z 3 $false $false ''; $x.Reporter = 'google.com'
+$an = [pscustomobject]@{ Received = [datetime]'2026-11-16T09:00:00'; SenderAddress = 'b@contoso.com'; RecipientAddress = "y@$($google[0])"; Subject = 's'; Status = 'Delivered' }
+T 'Melder Google ohne Empfängerdomain: über die Zuordnung gefunden' ((St (Ab $x @($an))).Status) 'Gefunden'
+T 'im Trace: gefunden'           ((St $u).Titel) 'Passende Mail im eigenen Message Trace (3 gemeldete Mails)'
+$u = Ab (Z 3 $false $false '' 'fabrikam.com') @()
+T 'nicht im Trace: nicht gefunden' ((St $u).Status) 'NichtGefunden'
+T 'nicht gefunden ist kein Beweis' ((St $u).Text -match 'kein Beweis für eine Fälschung') $true
+$html = New-DmarcHtmlReport -Domains @(D 0 'reject' 30) -Sources @() -Recommendations $u -Rows @(Z 3 $false $false '' 'fabrikam.com') -Title 'T' -Origin 'T'
+T 'Abgleich steht im Bericht'    ($html -match "class='small trace'><b>Nicht im eigenen Message Trace gefunden \(3 gemeldete Mails\):") $true
+$frage = 'Ging an diesem Tag eine Mail dorthin'
+$ohne = @(Get-DmarcCauses -Rows @(Z 1 $false $false 'contoso.com=fail' 'fabrikam.com') -Sources @()); $mit = Ab (Z 1 $false $false 'contoso.com=fail' 'fabrikam.com') @($treffer)
+$h = @($ohne, $mit | ForEach-Object { New-DmarcHtmlReport -Domains @(D 0 'reject' 30) -Sources @() -Recommendations $_ -Rows @(Z 1 $false $false '' 'fabrikam.com') -Title 'T' -Origin 'T' })
+T 'Frage nach der Mail nur ohne Abgleich' "$($h[0] -match $frage)/$($h[1] -match $frage)" 'True/False'
+$u = Ab (Z 3 $false $false '' 'fabrikam.com' '2026-08-01') @($treffer)
+T 'älter als 90 Tage: nicht prüfbar, keine Abfrage' "$((St $u).Status)/$((St $u).Text -match '90 Tage')/$($script:abgefragt.Count)" 'NichtPruefbar/True/0'
+$u = Ab (Z 3 $false $false '' 'fabrikam.com') 'Drosselung'
+T 'Abfrage gescheitert: nicht prüfbar' ((St $u).Status) 'NichtPruefbar'
+$u = Ab (Z 3 $false $false '' 'fabrikam.com') @(1..5000 | ForEach-Object { $intern })
+T 'unvollständige Abfrage: nicht prüfbar' ((St $u).Status) 'NichtPruefbar'
+$u = Ab (Z 3 $false $false '' 'contoso.com') @($intern)
+T 'eigene Domain als Empfänger: nicht prüfbar' ((St $u).Status) 'NichtPruefbar'
+$x = Z 3 $false $false ''; $x.Reporter = 'Enterprise Outlook'
+$u = Ab $x @($treffer)
+T 'Empfänger unbekannt: nicht prüfbar' "$((St $u).Status)/$((St $u).Text -match 'keine Empfängerdomain')" 'NichtPruefbar/True'
+$x = Z 3 $false $false '' 'fabrikam.com'; $x.Begin = [datetime]'2026-11-16T08:00:00'; $x.End = [datetime]'2026-11-17T08:00:00'; $x.HeaderFrom = 'news.contoso.com'
+$u = Ab $x @()
+T 'fragt alle Tage des Reports und die Absenderdomain' ($script:abgefragt -join ';') '*@news.contoso.com|2026-11-16;*@news.contoso.com|2026-11-17'
+$u = Ab $x @() 1
+T 'Grenze erreicht: nicht prüfbar' ((St $u).Status) 'NichtPruefbar'
+T 'ohne Abgleich keine Aussage'  @(St @(Get-DmarcCauses -Rows @(Z 3 $false $false '') -Sources @())).Count 0
 Remove-Item Function:\Get-MessageTraceV2
+
+Write-Output "`n######## Subdomain-Policy ########"
+function Sub($p, $sp, $dom = 'contoso.com') { $x = D 99.5 $p 20; $x.Domain = $dom; $x | Add-Member SubPolicy $sp -PassThru }
+function Lu($d) { @(Get-DmarcRecommendation -Domains @($d) -Rows @() -Sources @() | Where-Object { $_.Kurz -match 'Subdomains' }) }
+T 'reject mit sp=none: Lücke'    (Lu (Sub 'reject' 'none')).Stufe 'Mittel'
+T 'reject mit sp=quarantine: Lücke' (Lu (Sub 'reject' 'quarantine')).Kurz 'Lücke bei Subdomains: p=reject, aber sp=quarantine'
+T 'ohne sp gilt p: keine Lücke'  (Lu (Sub 'reject' '')).Count 0
+T 'sp=reject: keine Lücke'       (Lu (Sub 'reject' 'reject')).Count 0
+T 'sp strenger als p: keine Lücke' (Lu (Sub 'none' 'reject')).Count 0
+T 'sp einer Subdomain ist wirkungslos' ((Lu @((Sub 'reject' 'reject'), (Sub 'reject' 'none' 'news.contoso.com'))).Count) 0
+$spx = @(Get-DmarcRows -Reports @(ConvertFrom-DmarcXml -Xml ((Rep 'google.com' 'r-sp' '2026-11-16' '2026-11-17' @((Rec '192.0.2.40' 1 'pass' 'pass'))) -replace '<sp>[^<]*</sp>', '' -replace '</p>', '</p><sp>none</sp>')))
+T 'sp kommt aus dem Report an'   (Get-DmarcDomainSummary -Rows $spx).SubPolicy 'none'
 
 Write-Output "`n######## Graph-Seiten: unsortiert, ältere nur überspringen ########"
 # Attrappe für Invoke-Graph: zwei Seiten, die Daten NICHT absteigend sortiert (Gruppen-Unterhaltungen

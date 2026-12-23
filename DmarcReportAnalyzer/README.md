@@ -1,12 +1,10 @@
 # DmarcReportAnalyzer
 
-Wertet DMARC-Aggregate-Reports (RUA) aus und schreibt einen **HTML-Bericht** samt **CSV** mit
-allen Einzeldatensätzen. Der Bericht beantwortet: Wer sendet in meinem Namen? Besteht das DMARC –
-und woran hängt es, an DKIM oder nur an SPF? Ist die Domain reif für die nächste Policy-Stufe?
+Wertet DMARC-Aggregate-Reports (RUA) aus und zeigt in einem Bericht, wer in deinem Namen sendet und ob
+das DMARC besteht. Er sagt auch, woran es hängt – an DKIM oder nur an SPF – und ob die Domain reif
+für die nächste Policy-Stufe ist.
 
-Die Reports werden dort gelesen, wo sie ohnehin ankommen. Ein externer Dienst ist nicht nötig, und
-die Daten verlassen den Rechner nicht. Abgerufen wird nur die öffentliche Liste der
-Exchange-Online-Adressbereiche von Microsoft (abschaltbar mit `-NoMicrosoftRanges`).
+## Starten
 
 ```powershell
 .\Invoke-DmarcReportAnalyzer.ps1                                               # fragt Quelle und Zeitraum ab
@@ -19,7 +17,7 @@ Exchange-Online-Adressbereiche von Microsoft (abschaltbar mit `-NoMicrosoftRange
 | Parameter | Bedeutung |
 |---|---|
 | `-Path` | Ordner, Unterordner eingeschlossen, oder eine einzelne Datei |
-| `-GroupMailbox` | Gruppenpostfach einer Microsoft-365-Gruppe; delegiert `Group.Read.All` (einmalig Administratorzustimmung, siehe unten) |
+| `-GroupMailbox` | Gruppenpostfach einer Microsoft-365-Gruppe; delegiert `Group.Read.All` (einmalig Administratorzustimmung, siehe Voraussetzungen) |
 | `-Mailbox` | persönliches oder freigegebenes Postfach mit Vollzugriff; delegiert `Mail.Read.Shared` |
 | `-Days` | Zeitraum, Standard 30 |
 | `-OutputPath` | HTML-Datei; die CSV entsteht daneben. Fehlende Ordner werden angelegt. Standard: `DMARC-Bericht-<Datum>.html` im aktuellen Ordner, mit Uhrzeit, wenn es den Bericht schon gibt |
@@ -28,38 +26,34 @@ Exchange-Online-Adressbereiche von Microsoft (abschaltbar mit `-NoMicrosoftRange
 | `-NoReverseDns` | keine PTR-Abfragen – schneller, aber ohne Zuordnung zu Diensten |
 | `-NoRuaCheck` | rua-Ziele nicht prüfen. Standard: DMARC-Eintrag per DNS lesen und bei Zielen auf fremden Domains die Freigabe `<domain>._report._dmarc.<ziel>` prüfen (RFC 9990); fehlt sie, kommen keine Berichte an |
 | `-NoMicrosoftRanges` | die Adressbereiche von Exchange Online nicht laden; Microsoft 365 wird dann nur am Rückwärtsnamen erkannt |
-| `-MessageTrace` | zu jeder auffälligen Quelle die passenden Mails aus dem Message Trace suchen, siehe unten; braucht `ExchangeOnlineManagement`, das Skript installiert es bei Bedarf für den angemeldeten Benutzer |
+| `-MessageTrace` | zu jeder auffälligen Quelle die passenden Mails aus dem Message Trace suchen, siehe Ergebnis; braucht `ExchangeOnlineManagement`, das Skript installiert es bei Bedarf für den angemeldeten Benutzer |
 
-**Anmeldung.** Bei `-GroupMailbox` und `-Mailbox` öffnet das Skript den Browser zur Anmeldung,
-und zwar mit der App *Microsoft Graph Command Line Tools*. Die Antwort nimmt es auf
-`http://localhost` an einem freien Port entgegen; der Port lauscht nur lokal, braucht keine
-Adminrechte und keine Firewall-Freigabe und schließt nach der Anmeldung wieder. Der Ablauf ist
-der Autorisierungscode mit PKCE. Öffnet sich kein Browser, steht die Adresse auch im Fenster.
-Nach 5 Minuten ohne Anmeldung bricht das Skript mit einem Hinweis ab.
+## Was sich ändert
 
-Auf Rechnern ohne Browser, etwa auf einem Server Core oder in einer Sitzung ohne Desktop, gibt
-es den Gerätecode als Ausweichweg mit `-UseDeviceCode`. Dann meldest du dich auf einem
-beliebigen Gerät unter microsoft.com/devicelogin mit dem angezeigten Code an. Der Code gilt etwa
-15 Minuten.
+Nichts: Das Skript **liest nur**. Es verschiebt, löscht und markiert keine Mails und ändert weder den
+Tenant noch das DNS. Auf dem Rechner entstehen die Berichtsdateien (siehe Ergebnis).
 
-Anmelden muss sich in beiden Fällen **der Benutzer, der Zugriff auf die Gruppe bzw. das Postfach
-hat**, kein Administrator. Ein Graph-Modul ist nicht nötig.
+Die Reports werden dort gelesen, wo sie ohnehin ankommen. Ein externer Dienst ist nicht nötig, und
+ihr Inhalt wird nirgends hochgeladen. Nach außen gehen nur diese Abfragen:
 
-**Einmalige Administratorzustimmung bei `-GroupMailbox`.** `Group.Read.All` braucht laut
-Microsoft auch delegiert eine Administratorzustimmung. Hat im Tenant noch niemand der App
-*Microsoft Graph Command Line Tools* dieses Recht gewährt, muss ein Administrator einmal
-zustimmen, z. B. bei seiner eigenen ersten Anmeldung mit „Im Namen der Organisation zustimmen“.
-Danach genügt jedem berechtigten Benutzer die eigene Anmeldung. `Mail.Read.Shared` für
-`-Mailbox` braucht keine Administratorzustimmung.
+- DNS: Rückwärtsnamen der Quell-IP-Adressen (abschaltbar mit `-NoReverseDns`) und der DMARC-Eintrag
+  samt rua-Freigabe (`-NoRuaCheck`)
+- die öffentliche Liste der Exchange-Online-Adressbereiche von Microsoft (`-NoMicrosoftRanges`)
+- bei `-GroupMailbox`, `-Mailbox` und `-MessageTrace` die Anmeldung und das Lesen bei Microsoft 365
 
-Beide Anmeldewege laufen bewusst über REST statt über das Graph-Modul, weil `Connect-MgGraph` in
-Hosts ohne Konsole mit „An error occurred when writing to a listener“ scheitert.
+Zwei Dinge können bleiben: die Administratorzustimmung für die App bei `-GroupMailbox` und bei
+`-MessageTrace` das Modul `ExchangeOnlineManagement`, installiert für den angemeldeten Benutzer.
+
+## Ergebnis
+
+Ein **HTML-Bericht** und daneben eine **CSV** mit allen Einzeldatensätzen, mit `-MessageTrace` dazu
+`<Bericht>.trace.csv` mit den gefundenen Mails. Den Ort legt `-OutputPath` fest.
 
 **Exitcodes.** `0` = Bericht geschrieben, `1` = Abbruch, `2` = keine DMARC-Daten im Zeitraum. Bei `2` sagt die
 Meldung, wie viele Reports gelesen wurden und welcher Zeitraum den neuesten einschließt. Ohne Quelle fragt
 das Skript nach; in einer geplanten Aufgabe bricht es dann ab.
 
-## Den Bericht lesen
+### Den Bericht lesen
 
 Die Lesehilfe steht auch im Bericht selbst, aufklappbar unter „So liest du den Bericht“.
 
@@ -94,18 +88,34 @@ ungültigen Signaturen, während mindestens drei andere Empfängerdomains gülti
 oder mehr Empfängerdomains betroffen, heißt es „bei dir“, sonst „unklar“. Das bleibt eine
 Einschätzung. Empfänger, die keine Empfängerdomain melden, lassen sich so nicht zuordnen.
 
-**Welche Mail war es? (`-MessageTrace`)** Mit dem Schalter sucht das Skript zu jeder auffälligen
+### Welche Mail war es? (`-MessageTrace`)
+
+Mit dem Schalter sucht das Skript zu jeder auffälligen
 Quelle (DMARC fail, nur SPF, DKIM gebrochen) im Message Trace von Exchange Online die Mails mit
 Absender `@Domain` an den Tagen des Befunds. Oben stehen die zugestellten Mails an Empfänger, die
-zum Melder passen: die Empfängerdomain aus dem Report, sonst die Domains des Anbieters (etwa
-`gmail.com` für Google). „Enterprise Outlook“ (Microsoft 365) lässt sich keiner Domain zuordnen,
+zum Melder passen: die Empfängerdomain aus dem Report, sonst die bekannten
+Postfach-Domains des Anbieters (etwa von Google). „Enterprise Outlook“ (Microsoft 365) lässt sich keiner Domain zuordnen,
 dann stehen alle Mails des Tages da. Das ist eine Kandidatenliste, kein Nachweis. Der Message
 Trace kennt nur Mails, die durch den eigenen Tenant liefen, und reicht 90 Tage zurück. Das Skript
 nutzt eine bestehende Verbindung (`Connect-ExchangeOnline`), sonst meldet es sich selbst an; nötig
 ist ein Recht zum Lesen des Message Trace. Je Lauf fragt es höchstens 40 Tage ab. Die Kandidaten
 stehen im HTML unter „Einzelheiten“ und zusätzlich in `<Bericht>.trace.csv`.
 
-**Policy-Empfehlung.** Stufen nach RFC 9989: `p=none` → `p=quarantine; t=y` → `p=quarantine` →
+Unter jeder Empfehlung steht das Ergebnis des Abgleichs:
+
+| Ergebnis | Bedeutung |
+|---|---|
+| Passende Mail im eigenen Message Trace | Am gemeldeten Tag gibt es eine passende Mail: Absender deiner Domain, Empfänger beim Melder. Das spricht dafür, dass sie aus deiner Organisation kam |
+| Nicht im eigenen Message Trace gefunden | **Kein Beweis für eine Fälschung.** Die Mail kann über einen Dienst gegangen sein, der nicht durch deinen Tenant läuft, oder weitergeleitet worden sein |
+| Im Message Trace nicht prüfbar | Tag älter als 90 Tage, Empfängerdomain unbekannt, Empfänger ist die eigene Domain, mehr als 5000 Mails am Tag, Abfrage gescheitert oder Grenze von 40 Abfragen erreicht. Der Grund steht dabei |
+
+Ohne `-MessageTrace` fragt das Skript beim Start ohne Parameter nach, ob es abgleichen soll (Vorgabe
+Nein). Ohne deine Zustimmung meldet es sich nie an Exchange Online an. `Get-MessageTraceV2` braucht
+das Modul `ExchangeOnlineManagement` ab 3.7.0.
+
+### Policy-Empfehlung und Subdomains
+
+Stufen nach RFC 9989: `p=none` → `p=quarantine; t=y` → `p=quarantine` →
 `p=reject; t=y` → `p=reject`. `t=y` ist ein Testmodus ohne Durchsetzung (Empfänger wenden eine Stufe
 milder an); einen prozentualen Teilrollout gibt es nicht mehr, `pct` ist historisch und wird ignoriert.
 Der nächste Schritt wird erst
@@ -113,7 +123,44 @@ empfohlen, wenn über mindestens 14 Tage 98 % bzw. 99 % bestehen **und** keine M
 SPF hängt. Was beim Empfänger entsteht, zählt dabei nicht mit. Unter einer strengeren Policy würde eine solche Mail nach jeder Weiterleitung
 abgewiesen.
 
-**Wie oft?** Wöchentlich, solange an der Policy gedreht wird. Sonst monatlich und nach jeder
+`sp` legt die Policy für Subdomains ohne eigenen DMARC-Eintrag fest; fehlt es, gilt `p`
+(RFC 7489, Abschnitt 6.3). Ist `sp` schwächer als `p`, etwa `p=reject; sp=none`, nennt der Bericht die Lücke:
+Fremde können dann mit beliebigen Subdomains als Absender auftreten.
+
+## Voraussetzungen
+
+- Windows PowerShell 5.1; für Ordner und Dateien (`-Path`) sonst nichts
+- `-GroupMailbox`, `-Mailbox`: ein Benutzer mit Zugriff auf die Gruppe bzw. das Postfach
+- `-MessageTrace`: `ExchangeOnlineManagement` ab 3.7.0 und ein Recht zum Lesen des Message Trace
+
+**Anmeldung.** Bei `-GroupMailbox` und `-Mailbox` öffnet das Skript den Browser zur Anmeldung,
+und zwar mit der App *Microsoft Graph Command Line Tools*. Die Antwort nimmt es auf
+`http://localhost` an einem freien Port entgegen; der Port lauscht nur lokal, braucht keine
+Adminrechte und keine Firewall-Freigabe und schließt nach der Anmeldung wieder. Der Ablauf ist
+der Autorisierungscode mit PKCE. Öffnet sich kein Browser, steht die Adresse auch im Fenster.
+Nach 5 Minuten ohne Anmeldung bricht das Skript mit einem Hinweis ab.
+
+Auf Rechnern ohne Browser, etwa auf einem Server Core oder in einer Sitzung ohne Desktop, gibt
+es den Gerätecode als Ausweichweg mit `-UseDeviceCode`. Dann meldest du dich auf einem
+beliebigen Gerät unter microsoft.com/devicelogin mit dem angezeigten Code an. Der Code gilt etwa
+15 Minuten.
+
+Anmelden muss sich in beiden Fällen **der Benutzer, der Zugriff auf die Gruppe bzw. das Postfach
+hat**, kein Administrator. Ein Graph-Modul ist nicht nötig.
+
+**Einmalige Administratorzustimmung bei `-GroupMailbox`.** `Group.Read.All` braucht laut
+Microsoft auch delegiert eine Administratorzustimmung. Hat im Tenant noch niemand der App
+*Microsoft Graph Command Line Tools* dieses Recht gewährt, muss ein Administrator einmal
+zustimmen, z. B. bei seiner eigenen ersten Anmeldung mit „Im Namen der Organisation zustimmen“.
+Danach genügt jedem berechtigten Benutzer die eigene Anmeldung. `Mail.Read.Shared` für
+`-Mailbox` braucht keine Administratorzustimmung.
+
+Beide Anmeldewege laufen bewusst über REST statt über das Graph-Modul, weil `Connect-MgGraph` in
+Hosts ohne Konsole mit „An error occurred when writing to a listener“ scheitert.
+
+## Wie oft auswerten?
+
+Wöchentlich, solange an der Policy gedreht wird. Sonst monatlich und nach jeder
 Änderung am Mailfluss, etwa an einem Connector, einem Gateway oder einem neuen Versanddienst.
 
 ## Sicherheit

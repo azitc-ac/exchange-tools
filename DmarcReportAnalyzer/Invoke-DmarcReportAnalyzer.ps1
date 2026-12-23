@@ -61,7 +61,8 @@
 .PARAMETER MessageTrace
     Zu jeder auffälligen Quelle die Mails aus dem Message Trace von Exchange Online suchen:
     Absender @Domain an den Tagen des Befunds, passende Empfänger (Empfängerdomain aus dem
-    Report, sonst die Domains des meldenden Anbieters) zuerst. Braucht das Modul
+    Report, sonst die Domains des meldenden Anbieters) zuerst. Der Bericht sagt je Ursache, ob die
+    Mails im eigenen Trace stehen, nicht gefunden wurden oder nicht prüfbar waren. Braucht das Modul
     ExchangeOnlineManagement und eine Anmeldung mit Leserecht auf den Message Trace; eine
     bestehende Verbindung wird genutzt. Findet nur Mails, die durch den eigenen Tenant liefen.
 
@@ -95,7 +96,7 @@ param(
     [switch]$MessageTrace
 )
 
-# Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
+# Einzige Stelle für die Versionsnummer; Build und Release-Tag lesen sie hier aus.
 $script:Version = '1.3.0'
 
 # Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
@@ -393,7 +394,7 @@ function Get-DmarcRows {
         foreach ($rec in $r.Records) {
             [pscustomobject]@{
                 Reporter = $r.Reporter; ReportId = $r.ReportId; Begin = $begin; End = $r.End
-                Domain = $r.Domain; Policy = $r.Policy; Pct = $r.Pct; Np = $r.Np; Testing = $r.Testing
+                Domain = $r.Domain; Policy = $r.Policy; SubPolicy = $r.SubPolicy; Pct = $r.Pct; Np = $r.Np; Testing = $r.Testing
                 SourceIp = $rec.SourceIp; Count = $rec.Count; Disposition = $rec.Disposition
                 DkimAligned = $rec.DkimAligned; SpfAligned = $rec.SpfAligned; DmarcPass = $rec.DmarcPass
                 HeaderFrom = $rec.HeaderFrom; EnvelopeFrom = $rec.EnvelopeFrom
@@ -600,6 +601,7 @@ function Get-DmarcDomainSummary {
             Pass     = $pass
             PassPct  = $(if ($total) { [math]::Round(100.0 * $pass / $total, 1) } else { 0 })
             Policy   = $latest.Policy
+            SubPolicy = $latest.SubPolicy
             Pct      = $latest.Pct
             Np       = $latest.Np
             Testing  = $latest.Testing
@@ -631,7 +633,7 @@ function Get-DmarcCauses {
         $neu = { param($key, $ort, $stufe, $betroffen, $kurz, $text)
             $tage = @($betroffen | ForEach-Object { & $tag $_ } | Sort-Object -Unique)
             $a = @($betroffen | ForEach-Object { $ids["$($_.Domain)|$($_.SourceIp)"] } | Where-Object { $_ } | Select-Object -Unique)
-            [pscustomobject]@{ Domain = $dg.Name; Key = $key; Ort = $ort; Stufe = $stufe; Count = (& $sum $betroffen); Days = $tage
+            [pscustomobject]@{ Domain = $dg.Name; Key = $key; Ort = $ort; Stufe = $stufe; Count = (& $sum $betroffen); Days = $tage; Rows = @($betroffen)
                                Kurz = $kurz; Text = $text.Replace('{tage}', "(am $(Format-DayList $tage))"); Anchors = $a; Anchor = "$($a | Select-Object -First 1)" } }
         # Dienst, sonst die einzelne Adresse: zehn Adressen von Microsoft 365 sind eine Quelle.
         $jeQuelle = { param($r) $r | Group-Object { if ($_.Service) { $_.Service } else { $_.SourceIp } } }
@@ -749,6 +751,14 @@ function Get-DmarcRecommendation {
                 if ($test -and $d.PassPct -ge 99 -and $tage -ge 14) { & $stufe 't=y entfernen, dann gilt p=reject.' }
             }
         }
+        # sp gilt für Subdomains ohne eigenen DMARC-Eintrag; fehlt es, gilt p (RFC 7489, 6.3).
+        # Unterhalb einer anderen ausgewerteten Domain ist sp wirkungslos.
+        $rang = @{ none = 1; quarantine = 2; reject = 3 }
+        $istSub = @($Domains | Where-Object { $d.Domain -like "*.$($_.Domain)" }).Count -gt 0
+        if (-not $istSub -and $d.SubPolicy -and $rang["$($d.Policy)"] -gt [int]$rang["$($d.SubPolicy)"]) {
+            [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Mittel'; Ort = 'bei dir'; Kurz = "Lücke bei Subdomains: p=$($d.Policy), aber sp=$($d.SubPolicy)"; Anchors = @(); Anchor = ''
+                Text = "p=$($d.Policy) gilt nur für $($d.Domain) selbst. Für alle Subdomains ohne eigenen DMARC-Eintrag gilt sp=$($d.SubPolicy), auch für erfundene wie rechnung.$($d.Domain). Sind die Versandwege deiner Subdomains geprüft: sp aus dem Eintrag entfernen, dann gilt dort ebenfalls p=$($d.Policy)." }
+        }
         if ($d.Pct -and $d.Pct -ne '100') {
             [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Ort = ''; Kurz = ''; Anchors = @(); Text = "pct=$($d.Pct) ist nach RFC 9989 historisch und wird ignoriert. Für eine Testphase t=y verwenden, pct aus dem Eintrag entfernen. Empfänger, die noch nach RFC 7489 arbeiten, werten pct gegebenenfalls weiter aus."; Anchor = '' }
         }
@@ -858,50 +868,94 @@ function Select-TraceCandidates {
     @($out | Sort-Object @{ Expression = 'Passt'; Descending = $true }, @{ Expression = 'Received'; Descending = $true } | Select-Object -First $Max)
 }
 
+function Set-TraceStatus {
+    <# Vermerkt an einem Datensatz das Ergebnis des Abgleichs: Gefunden, NichtGefunden oder NichtPruefbar. #>
+    param($Row, [string]$Status, [string]$Grund = '', [int]$Treffer = 0)
+    $Row | Add-Member -Force -NotePropertyMembers @{ TraceStatus = $Status; TraceGrund = $Grund; TraceTreffer = $Treffer }
+}
+
 function Get-TraceCandidates {
     <#
         Je auffälliger Quelle (DMARC fail, nur SPF, DKIM gebrochen) die Mails aus dem Message Trace:
-        Absender *@Domain an den Tagen des Befunds (je Tag eine Abfrage, je Domain und Tag nur
-        einmal). Ergebnis: Hashtable Quellen-Id -> @{ Anzahl; Passend; Eingrenzbar; Mails }.
+        Absender *@Absenderdomain an allen Tagen, die der Report abdeckt (je Tag eine Abfrage, je Domain
+        und Tag nur einmal). Ergebnis: Hashtable Quellen-Id -> @{ Anzahl; Passend; Eingrenzbar; Absender; Mails }.
+        Jeder Datensatz bekommt über Set-TraceStatus sein Ergebnis. "NichtGefunden" nur, wenn alle Tage
+        vollständig abgefragt sind; der Trace reicht 90 Tage zurück, eine Abfrage liefert höchstens 5000 Zeilen.
     #>
-    param([object[]]$Sources, [object[]]$Rows, [int]$MaxAbfragen = 40)
-    $ergebnis = @{}; $cache = @{}; $abfragen = 0; $i = 0
+    param([object[]]$Sources, [object[]]$Rows, [int]$MaxAbfragen = 40, [datetime]$Now = (Get-Date).ToUniversalTime())
+    $ergebnis = @{}; $cache = @{}; $abfragen = 0; $i = 0; $grenze = $false
     foreach ($s in $Sources) {
         $i++
         Show-Progress -Activity 'Message Trace' -Status ("Quelle {0} von {1}, Abfragen {2}" -f $i, @($Sources).Count, $abfragen) -Current $i -Total @($Sources).Count
-        if ("$($s.Service)" -like 'Weiterleitung*' -or -not $s.Findings) { continue }
-        $tage = @(); foreach ($k in 'Fail', 'DkimGebrochen', 'NurSpf') { if ($s.Findings[$k]) { $tage += @($s.FindingDays[$k]) } }
-        $tage = @($tage | Where-Object { $_ } | Sort-Object -Unique)
-        if (-not $tage) { continue }
         $eigene = @($Rows | Where-Object { $_.Domain -eq $s.Domain -and $_.SourceIp -eq $s.SourceIp -and (Get-DmarcRowFinding $_) -in 'Fail', 'DkimGebrochen', 'NurSpf' })
-        $ziele = @(); $offen = $false
+        if (-not $eigene) { continue }
+        $alleZiele = @(); $offen = $false; $alleTage = @()
         foreach ($r in $eigene) {
-            if ($r.EnvelopeTo) { $ziele += $r.EnvelopeTo; continue }
-            $z = Get-ReporterTargets $r.Reporter
-            if ($null -eq $z) { $offen = $true } else { $ziele += $z }
-        }
-        $trace = @()
-        foreach ($tag in $tage) {
-            $key = "$($s.Domain)|$tag"
-            if (-not $cache.ContainsKey($key)) {
-                if ($abfragen -ge $MaxAbfragen) { Write-Warning "Message Trace: höchstens $MaxAbfragen Abfragen je Lauf, weitere Tage ausgelassen."; $cache[$key] = @(); continue }
+            $von = if ($r.HeaderFrom) { $r.HeaderFrom } else { $r.Domain }
+            $schluessel = @()
+            $letzter = if ($r.End -and $r.End -gt $r.Begin) { $r.End.AddSeconds(-1).Date } else { $r.Begin.Date }
+            for ($t = $r.Begin.Date; $t -le $letzter -and $schluessel.Count -le $MaxAbfragen; $t = $t.AddDays(1)) {
+                $key = "$von|$($t.ToString('yyyy-MM-dd'))"; $schluessel += $key
+                if ($cache.ContainsKey($key)) { continue }
+                $start = [datetime]::SpecifyKind($t, [DateTimeKind]::Utc)
+                if ($start -lt $Now.AddDays(-90)) { $cache[$key] = @{ Mails = @(); Grund = 'älter als 90 Tage, so weit reicht der Message Trace nicht zurück' }; continue }
+                if ($abfragen -ge $MaxAbfragen) {
+                    if (-not $grenze) { $grenze = $true; Write-Warning "Message Trace: höchstens $MaxAbfragen Abfragen je Lauf, weitere Tage ausgelassen." }
+                    $cache[$key] = @{ Mails = @(); Grund = "Grenze von $MaxAbfragen Abfragen je Lauf erreicht" }; continue
+                }
                 $abfragen++
-                $von = [datetime]::SpecifyKind([datetime]$tag, [DateTimeKind]::Utc)
                 try {
-                    $cache[$key] = @(Get-MessageTraceV2 -SenderAddress "*@$($s.Domain)" -StartDate $von -EndDate $von.AddDays(1) -ResultSize 5000 -ErrorAction Stop)
+                    $m = @(Get-MessageTraceV2 -SenderAddress "*@$von" -StartDate $start -EndDate $start.AddDays(1) -ResultSize 5000 -ErrorAction Stop)
+                    $cache[$key] = @{ Mails = $m; Grund = $(if ($m.Count -ge 5000) { 'an dem Tag mehr als 5000 Mails, die Abfrage ist unvollständig' } else { '' }) }
                 } catch {
-                    Write-Warning "Message Trace für $($s.Domain) am $tag gescheitert: $($_.Exception.Message)"; $cache[$key] = @()
+                    Write-Warning "Message Trace für $von am $($t.ToString('dd.MM.yyyy')) gescheitert: $($_.Exception.Message)"
+                    $cache[$key] = @{ Mails = @(); Grund = 'die Abfrage ist gescheitert' }
                 }
             }
-            $trace += $cache[$key]
+            $alleTage += $schluessel
+
+            $ziele = @(if ($r.EnvelopeTo) { $r.EnvelopeTo } else { Get-ReporterTargets $r.Reporter }) | Where-Object { $_ }
+            if (-not $ziele) { $offen = $true; Set-TraceStatus $r 'NichtPruefbar' "$($r.Reporter) nennt keine Empfängerdomain"; continue }
+            $alleZiele += $ziele
+            # Mails an die eigene Domain stehen auch dann im Trace, wenn ein Fremder sie geschickt hat.
+            $fremd = @($ziele | Where-Object { -not (Test-DomainRelated $_ $r.Domain) })
+            if (-not $fremd) { Set-TraceStatus $r 'NichtPruefbar' 'Empfänger ist die eigene Domain, dort stehen auch eingehende Fälschungen im Trace'; continue }
+            $mails = @($schluessel | ForEach-Object { $cache[$_].Mails })
+            $treffer = @(Select-TraceCandidates -Trace $mails -Targets $fremd -Max ([int]::MaxValue) | Where-Object Passt).Count
+            $grund = @($schluessel | ForEach-Object { $cache[$_].Grund } | Where-Object { $_ } | Select-Object -Unique) -join '; '
+            if ($treffer) { Set-TraceStatus $r 'Gefunden' '' $treffer }
+            elseif ($grund) { Set-TraceStatus $r 'NichtPruefbar' $grund }
+            else { Set-TraceStatus $r 'NichtGefunden' }
         }
-        $ziele = @($ziele | Sort-Object -Unique)
-        $kand = @(Select-TraceCandidates -Trace $trace -Targets $ziele)
+        $trace = @($alleTage | Sort-Object -Unique | ForEach-Object { $cache[$_].Mails })
+        $alleZiele = @($alleZiele | Sort-Object -Unique)
+        $kand = @(Select-TraceCandidates -Trace $trace -Targets $alleZiele)
         $ergebnis[$s.Id] = [pscustomobject]@{ Anzahl = $trace.Count; Passend = @($kand | Where-Object Passt).Count
-                                               Eingrenzbar = ($ziele.Count -gt 0 -and -not $offen); Mails = $kand }
+                                               Eingrenzbar = ($alleZiele.Count -gt 0 -and -not $offen); Mails = $kand
+                                               Absender = @($eigene | ForEach-Object { if ($_.HeaderFrom) { $_.HeaderFrom } else { $_.Domain } } | Sort-Object -Unique) }
     }
     Show-Progress -Activity 'Message Trace' -Completed
     return $ergebnis
+}
+
+function Get-TraceVerdict {
+    <# Datensätze einer Ursache -> je vorkommendem Ergebnis des Abgleichs Titel und Erklärung. Ohne Abgleich leer. #>
+    param([object[]]$Rows)
+    $mit = @($Rows | Where-Object { $_ -and $_.TraceStatus })
+    foreach ($st in 'Gefunden', 'NichtGefunden', 'NichtPruefbar') {
+        $g = @($mit | Where-Object TraceStatus -eq $st)
+        if (-not $g) { continue }
+        $n = [int](($g | Measure-Object Count -Sum).Sum)
+        $n = if ($n -eq 1) { '1 gemeldete Mail' } else { "$n gemeldete Mails" }
+        switch ($st) {
+            'Gefunden' { [pscustomobject]@{ Status = $st; Titel = "Passende Mail im eigenen Message Trace ($n)"
+                Text = 'An den gemeldeten Tagen steht dort mindestens eine passende Mail: Absender deiner Domain, Empfänger beim Melder. Das spricht dafür, dass die Mails aus deiner Organisation kamen.' } }
+            'NichtGefunden' { [pscustomobject]@{ Status = $st; Titel = "Nicht im eigenen Message Trace gefunden ($n)"
+                Text = 'Das ist kein Beweis für eine Fälschung. Die Mails können auch über einen Dienst gegangen sein, der nicht durch deinen Tenant läuft (Newsletter, Webserver, eigener Mailserver), oder unterwegs weitergeleitet worden sein.' } }
+            'NichtPruefbar' { [pscustomobject]@{ Status = $st; Titel = "Im Message Trace nicht prüfbar ($n)"
+                Text = "Grund: $(@($g.TraceGrund | Sort-Object -Unique) -join '; ')." } }
+        }
+    }
 }
 
 function Connect-MessageTrace {
@@ -909,9 +963,10 @@ function Connect-MessageTrace {
     if (Get-Command Get-MessageTraceV2 -ErrorAction SilentlyContinue) {
         try { if (Get-ConnectionInformation -ErrorAction Stop | Where-Object State -eq 'Connected') { return $true } } catch { }
     }
+    # Get-MessageTraceV2 gibt es laut Microsoft ab Modulversion 3.7.0.
     try {
-        $null = Install-ToolModule -Name ExchangeOnlineManagement -MinimumVersion 3.6.0
-        Import-Module ExchangeOnlineManagement -MinimumVersion 3.6.0 -ErrorAction Stop
+        $null = Install-ToolModule -Name ExchangeOnlineManagement -MinimumVersion 3.7.0
+        Import-Module ExchangeOnlineManagement -MinimumVersion 3.7.0 -ErrorAction Stop
         Connect-ExchangeOnline -ShowBanner:$false -ErrorAction Stop
     } catch {
         Write-Warning "Der Bericht entsteht ohne Message Trace. Exchange Online ist nicht erreichbar: $($_.Exception.Message)"
@@ -943,7 +998,7 @@ function New-DmarcHtmlReport {
 tr.hl td{background:var(--hl)}tr.det td{border-bottom:1px solid var(--line);padding-top:0}tr.det details{margin:2px 0;box-sizing:border-box;max-width:min(100%,calc(100vw - 56px));position:sticky;left:0}tr.det li,tr.det p{white-space:normal;overflow-wrap:anywhere}tr:target td{outline:2px solid var(--warn)}a{color:inherit}
 details{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 14px;margin:14px 0}summary{cursor:pointer;font-weight:600}
 .fazit{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin:8px 0}.fazit ul{margin:2px 0 6px;padding-left:20px}
-details li{margin:3px 0}.small{font-size:12px}
+details li{margin:3px 0}.trace{margin-top:4px}.small{font-size:12px}
 body{background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,Segoe UI,sans-serif;margin:0;padding:16px;max-width:1200px;margin:auto}
 h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:28px 0 8px;border-bottom:1px solid var(--line);padding-bottom:4px}
 .mut{color:var(--mut)}table{border-collapse:collapse;width:100%;margin:6px 0}th,td{text-align:left;padding:5px 6px;border-bottom:1px solid var(--line);vertical-align:top}
@@ -951,7 +1006,8 @@ th{font-weight:600;color:var(--mut)}td.n{text-align:right;font-variant-numeric:t
 .ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
 .cards{display:flex;flex-wrap:wrap;gap:10px}.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 14px;min-width:150px}
 .card b{display:block;font-size:20px}.tag{font-size:12px;padding:1px 6px;border-radius:10px;border:1px solid var(--line)}
-svg text{fill:var(--mut);font-size:10px}
+.verlauf{box-sizing:border-box;padding-right:28px;margin-top:14px;font-size:10px;line-height:12px;color:var(--mut);break-inside:avoid}.balken{position:relative;height:140px;border-top:1px dashed var(--line);border-bottom:1px solid var(--line)}
+.balken svg{display:block;width:100%;height:140px}.balken span{position:absolute;right:100%;margin-right:4px;transform:translateY(-50%)}.tage{position:relative;height:18px}.tage span{position:absolute;top:4px;transform:translateX(-50%);white-space:nowrap}
 td.dkim{overflow-wrap:anywhere;min-width:8em}td.auff{min-width:7em}td.wo{min-width:5.5em}td.dom{min-width:6em}td.dom,td.hin{overflow-wrap:anywhere}details.q{margin:4px 0;padding:2px 10px}details.q summary{font-weight:400;font-size:12px}
 @media (max-width:1100px){table{font-size:13px}th,td{padding:4px 5px}}@media (max-width:700px){body{padding:10px}}
 </style></head><body>
@@ -987,7 +1043,7 @@ td.dkim{overflow-wrap:anywhere;min-width:8em}td.auff{min-width:7em}td.wo{min-wid
 <li><b>Spalte &bdquo;Auffällig&ldquo;</b> (gelb hinterlegte Zeilen): <i>kein DKIM, nur SPF</i> - der Versandweg signiert nicht; <i>DKIM gebrochen, nur SPF</i> - signiert, aber die Mail wurde danach verändert, bei dir oder beim Empfänger; <i>gültig signiert, alte Signatur ungültig</i> - DMARC besteht, nichts zu tun; <i>Weiterleitung</i> - jemand hat deine Mail weitergeleitet, kein fremder Absender; <i>DMARC fail</i> - nicht bestanden: fremder Dienst, vergessener eigener Dienst oder Missbrauch.</li>
 <li><b>Spalte &bdquo;DKIM-Ergebnis&ldquo;:</b> je Zeile eine Kombination, wie sie in den Datensätzen vorkam (Signaturdomain=Ergebnis). Trug eine Mail mehrere Signaturen, sind sie mit &bdquo;+&ldquo; verbunden.</li>
 <li><b>Übersicht je Domain:</b> &bdquo;ausgewertet&ldquo; ist die Zahl der gemeldeten Mails; wie viele davon tatsächlich in Quarantäne kamen oder abgewiesen wurden, steht darunter. Die Policy ist nur die veröffentlichte Regel.</li>
-<li><b>Einzelheiten</b> unter einer auffälligen Quelle: je Datensatz Tag, Melder, Anzahl, Empfängerdomain (falls gemeldet), SPF, DKIM mit Selektor, Return-Path und Grund (etwa <i>forwarded</i>). Mit <code>-MessageTrace</code> stehen darunter die passenden Mails aus dem Message Trace des eigenen Tenants.</li>
+<li><b>Einzelheiten</b> unter einer auffälligen Quelle: je Datensatz Tag, Melder, Anzahl, Empfängerdomain (falls gemeldet), SPF, DKIM mit Selektor, Return-Path und Grund (etwa <i>forwarded</i>). Mit <code>-MessageTrace</code> stehen darunter die passenden Mails aus dem Message Trace des eigenen Tenants, und jede Empfehlung sagt, ob die Mails dort zu finden waren.</li>
 <li><b>Empfehlungen</b> fassen zusammen, was dieselbe Ursache hat, nennen die Tage und verlinken die betroffenen Quellen. Alle Einzeldatensätze (je Report und Tag) stehen in der CSV daneben, mit derselben Spalte &bdquo;Auffaellig&ldquo;.</li>
 <li><b>Begriffe:</b> <i>Selektor</i> - Name des Schlüssels, mit dem signiert wurde; <i>Return-Path</i> - technische Absenderadresse, an die Fehlermeldungen gehen und die SPF prüft; <i>rua</i> - Adresse im DMARC-Eintrag, an die die Berichte gehen; <i>Message Trace</i> - Nachrichtenverfolgung in Exchange Online.</li>
 <li><b>Policy-Stufen:</b> p=none beobachtet nur, p=quarantine schickt Fehlschläge in den Junk-Ordner, p=reject weist sie ab. Eine Stufe weiter erst, wenn über mindestens 14 Tage nahezu alles besteht und keine Mail mehr allein an SPF hängt.</li>
@@ -1001,7 +1057,7 @@ td.dkim{overflow-wrap:anywhere;min-width:8em}td.auff{min-width:7em}td.wo{min-wid
         # Menge und Policy getrennt, sonst liest sich "40 Mails · p=quarantine" wie "40 Mails in Quarantäne".
         $hart = [int]$d.Quarantined + [int]$d.Rejected
         $hartCls = if ($hart -gt 0) { 'bad' } else { 'mut' }
-        [void]$sb.Append("<div class='card'><span class='mut'>$(& $e $d.Domain)</span><b class='$cls'>$($d.PassPct) % Pass</b>$(Format-MailCount $d.Count) ausgewertet<br><span class='$hartCls'>davon $hart in Quarantäne/abgewiesen</span><br>Policy: p=$(& $e $d.Policy)$(if ($d.Testing -eq 'y') { "; t=y (Test)" })$(if ($d.Np) { "; np=$(& $e $d.Np)" })$(if ($d.Pct -and $d.Pct -ne '100') { ", pct=$(& $e $d.Pct) (historisch)" })<br><span class='mut'>$(& $fmtDate $d.From) – $(& $fmtDate $d.To) · $($d.Reports) Reports · $($d.Sources) Quellen</span><br><span class='mut'>Berichtet von: $(& $e $d.Reporters)</span></div>")
+        [void]$sb.Append("<div class='card'><span class='mut'>$(& $e $d.Domain)</span><b class='$cls'>$($d.PassPct) % Pass</b>$(Format-MailCount $d.Count) ausgewertet<br><span class='$hartCls'>davon $hart in Quarantäne/abgewiesen</span><br>Policy: p=$(& $e $d.Policy)$(if ($d.SubPolicy -and $d.SubPolicy -ne $d.Policy) { "; sp=$(& $e $d.SubPolicy)" })$(if ($d.Testing -eq 'y') { "; t=y (Test)" })$(if ($d.Np) { "; np=$(& $e $d.Np)" })$(if ($d.Pct -and $d.Pct -ne '100') { ", pct=$(& $e $d.Pct) (historisch)" })<br><span class='mut'>$(& $fmtDate $d.From) – $(& $fmtDate $d.To) · $($d.Reports) Report$(if ($d.Reports -ne 1) { 's' }) · $($d.Sources) Quelle$(if ($d.Sources -ne 1) { 'n' })</span><br><span class='mut'>Berichtet von: $(& $e $d.Reporters)</span></div>")
     }
     [void]$sb.Append('</div>')
 
@@ -1015,7 +1071,10 @@ td.dkim{overflow-wrap:anywhere;min-width:8em}td.auff{min-width:7em}td.wo{min-wid
             $link = if ($a.Count -eq 1) { " <a class='small' href='#$(& $e $a[0])'>&rarr; Zeile</a>" }
                     elseif ($a.Count) { $ip = @{}; foreach ($q in $Sources) { $ip[$q.Id] = $q.SourceIp }
                         "<details class='q'><summary>$($a.Count) Quellen</summary>$(@($a | ForEach-Object { "<a class='small' href='#$(& $e $_)'>$(& $brk $ip[$_])</a>" }) -join '<br>')</details>" } else { '' }
-            [void]$sb.Append("<tr><td class='$cls'>$(& $e $r.Stufe)</td><td class='dom'>$(& $e $r.Domain)</td><td class='wo'>$(& $e $r.Ort)</td><td class='hin'>$(& $e $r.Text)$link</td></tr>")
+            $abgleich = -join @(Get-TraceVerdict $r.Rows | ForEach-Object { "<div class='small trace'><b>$(& $e $_.Titel):</b> $(& $e $_.Text)</div>" })
+            # Ist abgeglichen, beantwortet das Ergebnis darunter die Frage nach der Mail.
+            $text = if ($abgleich) { $r.Text -replace ' Prüfen: Ging an diesem Tag eine Mail dorthin \(-MessageTrace\)\?', '' } else { $r.Text }
+            [void]$sb.Append("<tr><td class='$cls'>$(& $e $r.Stufe)</td><td class='dom'>$(& $e $r.Domain)</td><td class='wo'>$(& $e $r.Ort)</td><td class='hin'>$(& $e $text)$link$abgleich</td></tr>")
         }
         [void]$sb.Append('</table></div>')
     }
@@ -1033,31 +1092,35 @@ td.dkim{overflow-wrap:anywhere;min-width:8em}td.auff{min-width:7em}td.wo{min-wid
         $span = @(for ($t = $first; $t -le $last; $t = $t.AddDays(1)) { $t })
         $max = ($daily | ForEach-Object { $_.Pass + $_.Fail } | Measure-Object -Maximum).Maximum
         if (-not $max) { $max = 1 }
-        $pitch = 22; $left = 34; $h = 140; $top = 8
-        # Beschriftung höchstens alle 44 px - "dd.MM." braucht etwa 34 px.
-        $step = [math]::Max(1, [math]::Ceiling(44 / $pitch))
-        $w = [math]::Max(300, $left + $span.Count * $pitch + 4)
-        [void]$sb.Append("<h2>Verlauf je Tag</h2><div class='wrap'><svg width='$w' height='$($top + $h + 24)' role='img' aria-label='Mails je Tag'>")
-        $yb = $top + $h
-        [void]$sb.Append("<line x1='$left' y1='$top' x2='$($w - 2)' y2='$top' stroke='var(--line)' stroke-dasharray='3 3'/><line x1='$left' y1='$yb' x2='$($w - 2)' y2='$yb' stroke='var(--line)'/>")
-        [void]$sb.Append("<text x='$($left - 4)' y='$($top + 4)' text-anchor='end'>$max</text><text x='$($left - 4)' y='$($yb + 4)' text-anchor='end'>0</text>")
+        # Die Balken liegen in einem SVG ohne feste Breite: Es dehnt sich auf die Seite, höchstens 22 px je Tag.
+        # Zahlen und Datum stehen als HTML daneben, sonst würden sie mit den Balken gestaucht.
+        $n = $span.Count; $pitch = 22; $h = 140
+        $left = [math]::Max(34, "$max".Length * 6 + 10)
+        # Höchstens acht Beschriftungen, das reicht auch bei 600 px; bei wenigen Tagen jede zweite.
+        $step = [math]::Max(2, [math]::Ceiling($n / 8))
+        $format = if ($n -gt 180) { 'dd.MM.yy' } else { 'dd.MM.' }
+        # Bei vielen Tagen ohne Lücke zwischen den Balken, sie wäre schmaler als ein Bildpunkt.
+        $bx, $bw = if ($n -gt 120) { 0, 22 } else { 3, 16 }
+        [void]$sb.Append("<h2>Verlauf je Tag</h2><div class='verlauf' style='max-width:$($left + $n * $pitch + 28)px;padding-left:${left}px'><div class='balken'><span style='top:0'>$max</span><span style='top:100%'>0</span>")
+        [void]$sb.Append("<svg viewBox='0 0 $($n * $pitch) $h' preserveAspectRatio='none' role='img' aria-label='Mails je Tag'>")
+        $marken = New-Object System.Text.StringBuilder
         $i = 0
         foreach ($t in $span) {
-            $key = $t.ToString('yyyy-MM-dd'); $label = $t.ToString('dd.MM.')
-            $x = $left + $i * $pitch + 3
+            $key = $t.ToString('yyyy-MM-dd'); $label = $t.ToString($format)
+            $x = $i * $pitch + $bx
             $day = $byDay[$key]
             if ($day) {
                 $hp = [math]::Round($h * $day.Pass / $max); $hf = [math]::Round($h * $day.Fail / $max)
-                [void]$sb.Append("<rect x='$x' y='$($yb - $hp - $hf)' width='16' height='$hf' fill='var(--bad)'><title>$label $($day.Fail) Fail</title></rect>")
-                [void]$sb.Append("<rect x='$x' y='$($yb - $hp)' width='16' height='$hp' fill='var(--ok)'><title>$label $($day.Pass) Pass</title></rect>")
+                [void]$sb.Append("<rect x='$x' y='$($h - $hp - $hf)' width='$bw' height='$hf' fill='var(--bad)'><title>$label $($day.Fail) Fail</title></rect>")
+                [void]$sb.Append("<rect x='$x' y='$($h - $hp)' width='$bw' height='$hp' fill='var(--ok)'><title>$label $($day.Pass) Pass</title></rect>")
             } else {
-                [void]$sb.Append("<rect class='leer' x='$x' y='$($yb - 3)' width='16' height='3' fill='var(--line)'><title>$label kein Report</title></rect>")
+                [void]$sb.Append("<rect class='leer' x='$x' y='$($h - 3)' width='$bw' height='3' fill='var(--line)'><title>$label kein Report</title></rect>")
             }
-            if ($i % $step -eq 0) { [void]$sb.Append("<text x='$($x + 8)' y='$($yb + 16)' text-anchor='middle'>$label</text>") }
+            if ($i % $step -eq 0) { [void]$marken.Append("<span style='left:$([math]::Round(100 * ($i + 0.5) / $n, 2))%'>$label</span>") }
             $i++
         }
-        [void]$sb.Append("</svg></div><div class='mut'><span class='ok'>■</span> DMARC-Pass &nbsp; <span class='bad'>■</span> DMARC-Fail &nbsp; <span style='color:var(--line)'>▬</span> Tag ohne Report</div>")
-        [void]$sb.Append("<div class='mut small'>Höhe: Mails je Tag nach Beginn des Report-Zeitraums, alle Domains zusammen; die gestrichelte Linie ist der höchste Tag ($max Mails).</div>")
+        [void]$sb.Append("</svg></div><div class='tage'>$marken</div></div><div class='mut'><span class='ok'>■</span> DMARC-Pass &nbsp; <span class='bad'>■</span> DMARC-Fail &nbsp; <span style='color:var(--line)'>▬</span> Tag ohne Report</div>")
+        [void]$sb.Append("<div class='mut small'>$($first.ToString('dd.MM.yyyy')) bis $($last.ToString('dd.MM.yyyy')). Höhe: Mails je Tag nach Beginn des Report-Zeitraums, alle Domains zusammen; die gestrichelte Linie ist der höchste Tag ($max Mails).</div>")
     }
 
     [void]$sb.Append('<h2>Quellen</h2><p class="mut small">&bdquo;Passt&ldquo; heißt: Prüfung bestanden, und die geprüfte Domain gehört zum Absender. Für DMARC genügt eins von beiden, DKIM oder SPF.</p><div class="wrap"><table><tr><th>Domain</th><th>Quelle</th><th>Dienst</th><th>Auffällig</th><th>Zeitraum</th><th class="n">Mails</th><th class="n">DMARC-Pass</th><th class="n">DKIM passt</th><th class="n">SPF passt</th><th class="n">Quarantäne/<wbr>Reject</th><th>DKIM-Ergebnis</th><th>Berichtet von</th></tr>')
@@ -1083,7 +1146,7 @@ td.dkim{overflow-wrap:anywhere;min-width:8em}td.auff{min-width:7em}td.wo{min-wid
         # Einzelheiten: die auffälligen Datensätze dieser Quelle - wann, wer meldet, wohin, wie.
         $det = @($Rows | Where-Object { $_.Domain -eq $s.Domain -and $_.SourceIp -eq $s.SourceIp -and (Get-DmarcRowFinding $_) } | Sort-Object Begin -Descending)
         if ($det.Count) {
-            [void]$sb.Append("<tr class='det'><td colspan='12'><details><summary>Einzelheiten ($($det.Count) Datensätze)</summary><ul class='small'>")
+            [void]$sb.Append("<tr class='det'><td colspan='12'><details><summary>Einzelheiten ($($det.Count) $(if ($det.Count -eq 1) { 'Datensatz' } else { 'Datensätze' }))</summary><ul class='small'>")
             foreach ($r in ($det | Select-Object -First 50)) {
                 $teile = @($r.Begin.ToString('dd.MM.yyyy'), $r.Reporter, "$($r.Count) Mails", (Get-FindingLabel (Get-DmarcRowFinding $r)))
                 $teile += $(if ($r.EnvelopeTo) { "an $($r.EnvelopeTo)" } else { 'Empfängerdomain nicht gemeldet' })
@@ -1099,8 +1162,8 @@ td.dkim{overflow-wrap:anywhere;min-width:8em}td.auff{min-width:7em}td.wo{min-wid
             [void]$sb.Append('</ul>')
             $tr = $Trace[$s.Id]
             if ($tr) {
-                $wie = if ($tr.Eingrenzbar) { "davon $($tr.Passend) an Empfänger, die zum Melder passen (oben)" } else { 'der Melder lässt sich keiner Empfängerdomain zuordnen' }
-                [void]$sb.Append("<p class='mut small'>Message Trace an diesen Tagen: $($tr.Anzahl) Mails von @$(& $e $s.Domain), $(& $e $wie). Kandidaten, kein Nachweis - der Report nennt keine einzelne Mail.</p>")
+                $wie = if ($tr.Eingrenzbar) { "davon $($tr.Passend) an Empfänger, die zum Melder passen$(if ($tr.Passend) { ' (oben)' })" } else { 'der Melder lässt sich keiner Empfängerdomain zuordnen' }
+                [void]$sb.Append("<p class='mut small'>Message Trace an diesen Tagen: $($tr.Anzahl) Mails von @$(& $e ($tr.Absender -join ', @')), $(& $e $wie). Kandidaten, kein Nachweis - der Report nennt keine einzelne Mail.</p>")
                 if ($tr.Mails) {
                     [void]$sb.Append('<ul class="small">')
                     foreach ($m in $tr.Mails) {
@@ -1433,6 +1496,9 @@ if ($quelle -eq 'Folder' -and -not $Path) {
         $Days = [int](Read-ToolValue -Prompt 'Zeitraum in Tagen' -Default 30 -ParameterName 'Days' `
             -Check { param($v) $n = 0; if (-not [int]::TryParse($v, [ref]$n) -or $n -lt 1 -or $n -gt 400) { 'Bitte eine Zahl von 1 bis 400.' } })
     }
+    if (-not $PSBoundParameters.ContainsKey('MessageTrace')) {
+        $MessageTrace = Read-ToolYesNo -Prompt 'Auffällige Mails im Message Trace deines Tenants suchen? Dazu meldest du dich an Exchange Online an.'
+    }
 }
 
 if (-not $OutputPath) { $OutputPath = Get-DefaultReportPath -Folder (Get-Location).ProviderPath }
@@ -1513,6 +1579,8 @@ if ($MessageTrace) {
     if (Connect-MessageTrace) {
         Write-Host 'Message Trace für auffällige Quellen ...' -ForegroundColor Gray
         $trace = Get-TraceCandidates -Sources $sources -Rows $rows
+    } else {
+        foreach ($r in $rows) { if ((Get-DmarcRowFinding $r) -in 'Fail', 'DkimGebrochen', 'NurSpf') { Set-TraceStatus $r 'NichtPruefbar' 'keine Verbindung zum Message Trace' } }
     }
 }
 
@@ -1520,7 +1588,7 @@ $html = New-DmarcHtmlReport -Domains $domains -Sources $sources -Recommendations
 [IO.File]::WriteAllText($OutputPath, $html, (New-Object Text.UTF8Encoding($true)))
 $csv = [IO.Path]::ChangeExtension($OutputPath, '.csv')
 $rows | Select-Object Domain, Reporter, ReportId, @{ n = 'Begin'; e = { $_.Begin.ToString('yyyy-MM-dd HH:mm') } }, @{ n = 'End'; e = { $_.End.ToString('yyyy-MM-dd HH:mm') } },
-    SourceIp, Ptr, Service, Count, DmarcPass, DkimAligned, SpfAligned, @{ n = 'Auffaellig'; e = { Get-FindingLabel (Get-DmarcRowFinding $_) } }, Disposition, HeaderFrom, EnvelopeFrom, EnvelopeTo, Reason, DkimAuth, DkimSelector, SpfAuth, Policy, Pct |
+    SourceIp, Ptr, Service, Count, DmarcPass, DkimAligned, SpfAligned, @{ n = 'Auffaellig'; e = { Get-FindingLabel (Get-DmarcRowFinding $_) } }, Disposition, HeaderFrom, EnvelopeFrom, EnvelopeTo, Reason, DkimAuth, DkimSelector, SpfAuth, Policy, Pct, SubPolicy, TraceStatus, TraceGrund |
     Export-Csv -LiteralPath $csv -NoTypeInformation -Encoding UTF8 -Delimiter ';'
 if ($trace.Count) {
     $traceCsv = [IO.Path]::ChangeExtension($OutputPath, '.trace.csv')
@@ -1535,7 +1603,7 @@ Write-Host "Bericht: $OutputPath" -ForegroundColor Green
 Write-Host "CSV:     $csv" -ForegroundColor Green
 foreach ($r in ($recs | Where-Object Stufe -eq 'Hoch')) { Write-Warning "$($r.Domain): $($r.Text)" }
 if ($abgefragt) {
-    $befehl = ".\Invoke-DmarcReportAnalyzer.ps1 -$($abgefragt.Parameter) '$($abgefragt.Wert.Replace("'", "''"))' -Days $Days"
+    $befehl = ".\Invoke-DmarcReportAnalyzer.ps1 -$($abgefragt.Parameter) '$($abgefragt.Wert.Replace("'", "''"))' -Days $Days$(if ($MessageTrace) { ' -MessageTrace' })"
     Write-Host "`nBeim nächsten Mal direkt: $befehl" -ForegroundColor Cyan
     Open-ToolResult $OutputPath
 }

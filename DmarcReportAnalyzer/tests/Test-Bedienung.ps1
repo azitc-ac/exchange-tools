@@ -89,6 +89,9 @@ try {
         $attrappe = "# </prolog:start>`nfunction Test-ToolInteractive { `$$Bediener }`nfunction Wait-ToolWindow { }`n" +
             "`$script:antw = New-Object Collections.Queue; foreach (`$a in @($liste)) { `$script:antw.Enqueue(`$a) }`n" +
             "function Read-Host { param(`$Prompt) [Console]::WriteLine('FRAGE ' + `$Prompt); if (`$script:antw.Count) { `$script:antw.Dequeue() } else { throw 'keine Antwort mehr' } }`n" +
+            "function Install-ToolModule { param(`$Name, `$MinimumVersion) }`nfunction Import-Module { [CmdletBinding()] param(`$Name, `$MinimumVersion) }`nfunction Get-ConnectionInformation { }`n" +
+            "function Connect-ExchangeOnline { [CmdletBinding()] param([switch]`$ShowBanner) [Console]::WriteLine('ANMELDUNG') }`n" +
+            "function Get-MessageTraceV2 { [CmdletBinding()] param(`$SenderAddress, `$StartDate, `$EndDate, `$ResultSize) }`n" +
             "function Invoke-Item { param(`$LiteralPath) [Console]::WriteLine('OFFEN ' + `$LiteralPath) }"
         [IO.File]::WriteAllText($kopie, $text.Replace('# </prolog:start>', $attrappe), (New-Object Text.UTF8Encoding $true))
         $start = Join-Path $ordner 'start.ps1'
@@ -108,11 +111,18 @@ try {
     Check 'nur ältere Reports: Exitcode 2, Vorschlag, keine Frage' ($script:code -eq 2 -and $script:aus -match '-Days 5[12]' -and $script:aus -cnotmatch 'FRAGE')
     Start-Lauf $true "-Path '$(Join-Path $r 'a.xml')' -Days 60 $netz"
     Check 'einzelne Datei als Quelle' ($script:code -eq 0 -and $script:aus -match 'Bericht: ' -and $script:aus -cnotmatch 'FRAGE')
-    Start-Lauf $true $netz @('1', $leer, $reports, '999', '60', 'j')
+    Start-Lauf $true $netz @('1', $leer, $reports, '999', '60', '', 'j')
     Check 'Abfrage: leerer Ordner und falscher Zeitraum werden erklärt' ($script:aus -match 'Dort liegt keine' -and $script:aus -match 'von 1 bis 400')
     Check 'Abfrage: Bericht entsteht und wird geöffnet' ($script:code -eq 0 -and $script:aus -match 'OFFEN .*DMARC-Bericht-[\d-]+\.html')
+    Check 'Abfrage: ohne Zustimmung keine Anmeldung' ($script:aus -match 'Message Trace deines Tenants' -and $script:aus -cnotmatch 'ANMELDUNG')
     Check 'Abfrage: fertiger Aufruf stimmt' ($script:aus.Contains("direkt: .\Invoke-DmarcReportAnalyzer.ps1 -Path '$r' -Days 60"))
     Check 'zweiter Lauf am selben Tag lässt den ersten Bericht stehen' (@(Get-ChildItem $leer -Filter 'DMARC-Bericht-*.html').Count -eq 2)
+    Start-Lauf $true "-Path '$r' -Days 60 $netz"
+    Check 'ohne -MessageTrace keine Anmeldung' ($script:code -eq 0 -and $script:aus -cnotmatch 'ANMELDUNG')
+    [IO.File]::WriteAllText((Join-Path $reports 'a.xml'), $xml.Replace('<dkim>pass</dkim><spf>pass</spf>', '<dkim>fail</dkim><spf>fail</spf>').Replace('<header_from>', '<envelope_to>fabrikam.com</envelope_to><header_from>'))
+    Start-Lauf $true $netz @('1', $reports, '60', 'j', 'n')
+    $b = Get-ChildItem $leer -Filter 'DMARC-Bericht-*.html' | Sort-Object LastWriteTime | Select-Object -Last 1
+    Check 'mit Zustimmung: Anmeldung, Abgleich im Bericht, Aufruf mit -MessageTrace' ($script:aus -cmatch 'ANMELDUNG' -and $script:aus -match 'direkt: .*-MessageTrace' -and [IO.File]::ReadAllText($b.FullName) -match 'Nicht im eigenen Message Trace gefunden')
     $datei = Join-Path $ordner 'datei.txt'; [IO.File]::WriteAllText($datei, 'x')
     Start-Lauf $true "-Path '$r' -Days 60 -OutputPath '$(Join-Path $datei 'b.html')' $netz"
     Check 'Ausgabeort gesperrt: Abbruch vor dem Lesen' ($script:code -ne 0 -and $script:aus -match 'nicht schreiben' -and $script:aus -notmatch 'gelesen')
