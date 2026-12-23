@@ -25,7 +25,7 @@ foreach ($name in 'Get-LauncherCommand', 'Get-AssocKeys', 'Register-FileTypes', 
     Set-Item -Path "function:script:$name" -Value $def.Body.GetScriptBlock()
 }
 $script:ProgId = 'LogViewer.Test'
-$script:T = @{ WindowTitle = 'Log Viewer'; Open = 'Öffnen' }
+$script:T = @{ WindowTitle = 'Log Viewer'; Open = 'Öffnen…'; MenuOpen = 'Mit LogViewer öffnen' }
 
 $pass = 0; $fail = 0
 function T([string]$Name, [bool]$Ok) {
@@ -53,6 +53,7 @@ try {
     T 'EXE neben dem Skript: EXE wird eingetragen' ((Get-LauncherCommand).Command -eq "`"$exe`" -Path `"%1`"")
     T 'alter Eintrag wird erkannt' ((Update-OutdatedRegistration -Ext '.lvtest') -eq 1)
     T 'alter Eintrag ist umgestellt' ((Get-Eintrag) -eq "`"$exe`" -Path `"%1`"")
+    T 'Kontextmenü heißt wie in Rückfrage und README' ((Get-ItemProperty (Get-AssocKeys '.lvtest')).MUIVerb -eq 'Mit LogViewer öffnen')
     T 'zweiter Lauf ändert nichts mehr' ((Update-OutdatedRegistration -Ext '.lvtest') -eq 0)
 
     Unregister-FileTypes -Ext '.lvtest'

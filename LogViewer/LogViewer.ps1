@@ -54,6 +54,7 @@ $script:TextTable = @{
     de = @{
         WindowTitle    = 'Log Viewer'
         Open           = 'Öffnen…'
+        MenuOpen       = 'Mit LogViewer öffnen'
         Smtp           = 'Exchange-SMTP…'
         SmtpTip        = 'Liest die Ordner der SMTP-Protokolle aus Exchange und öffnet das neueste Protokoll.'
         SmtpTitle      = 'SMTP-Protokolle aus Exchange'
@@ -63,7 +64,7 @@ $script:TextTable = @{
         SmtpNewest     = 'Neuestes öffnen'
         SmtpChoose     = 'Datei wählen…'
         SmtpReading    = 'Protokollordner werden aus Exchange gelesen…'
-        SmtpNoShell    = "Auf diesem Rechner ist keine Exchange-Verwaltungsshell installiert.`n`nDie Protokollordner lassen sich nur auf einem Exchange-Server oder einem Rechner mit den Exchange-Verwaltungswerkzeugen auslesen. Protokolldateien können Sie weiterhin über 'Öffnen…' laden."
+        SmtpNoShell    = "Auf diesem Rechner ist keine Exchange-Verwaltungsshell installiert.`n`nDie Protokollordner lassen sich nur auf einem Exchange-Server oder einem Rechner mit den Exchange-Verwaltungswerkzeugen auslesen. Protokolldateien kannst du weiterhin über 'Öffnen…' laden."
         SmtpNoRight    = "Die Exchange-Verwaltungsshell ist geladen, aber '{0}' fehlt. Das ist eine Frage der Exchange-Berechtigung (RBAC)."
         SmtpNoFolder   = 'Exchange nennt keinen Ordner für SMTP-Protokolle.'
         SmtpFailed     = "Die Protokollordner konnten nicht aus Exchange gelesen werden:`n{0}"
@@ -102,7 +103,7 @@ Soll LogViewer künftig für {0} angeboten werden?
 
 Dann erscheint "Mit LogViewer öffnen" im Kontextmenü, und LogViewer steht unter "Öffnen mit" zur Auswahl.
 
-Hinweis: Welches Programm beim Doppelklick startet, entscheidet Windows selbst - das lässt sich von außen nicht mehr setzen. Die Umstellung nehmen Sie bei Bedarf einmalig über "Öffnen mit > Andere App auswählen" vor.
+Hinweis: Welches Programm beim Doppelklick startet, entscheidet Windows selbst - das lässt sich von außen nicht mehr setzen. Bei Bedarf stellst du das einmalig über "Öffnen mit > Andere App auswählen" um.
 '@
         AssocDone      = 'Eingetragen für: {0}'
         AssocFailed    = 'Das Eintragen ist fehlgeschlagen:{0}{1}'
@@ -124,6 +125,7 @@ Hinweis: Welches Programm beim Doppelklick startet, entscheidet Windows selbst -
     en = @{
         WindowTitle    = 'Log Viewer'
         Open           = 'Open…'
+        MenuOpen       = 'Open with LogViewer'
         Smtp           = 'Exchange SMTP…'
         SmtpTip        = 'Reads the SMTP log folders from Exchange and opens the newest log.'
         SmtpTitle      = 'SMTP logs from Exchange'
@@ -259,7 +261,7 @@ function Register-FileTypes {
     foreach ($e in $Ext) {
         $k = "HKCU:\Software\Classes\SystemFileAssociations\$e\shell\OpenWithLogViewer"
         New-Item -Path "$k\command" -Force | Out-Null
-        Set-ItemProperty -Path $k -Name 'MUIVerb' -Value ('{0} {1}' -f $script:T.Open.TrimEnd([char]0x2026), $script:T.WindowTitle)
+        Set-ItemProperty -Path $k -Name 'MUIVerb' -Value $script:T.MenuOpen
         Set-ItemProperty -Path $k -Name 'Icon' -Value $l.Icon
         Set-Item -Path "$k\command" -Value $l.Command
         $owp = "HKCU:\Software\Classes\$e\OpenWithProgids"

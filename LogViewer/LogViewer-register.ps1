@@ -35,7 +35,9 @@ $ps1 = Join-Path $root 'LogViewer.ps1'
 
 $action = if ($Remove) { '-Unregister' } else { '-Register' }
 
-if (-not (Test-Path $ps1)) { throw "LogViewer.ps1 nicht gefunden in $root" }
+if (-not (Test-Path $ps1)) {
+    throw $(if ((Get-UICulture).TwoLetterISOLanguageName -eq 'de') { "LogViewer.ps1 nicht gefunden in $root" } else { "LogViewer.ps1 not found in $root" })
+}
 
 # Ausgeführt wird immer das Skript - eine mit ps2exe erzeugte EXE beendet sich bei dieser
 # Aufgabe nicht zuverlässig. Eingetragen wird trotzdem die EXE, sofern sie vorhanden ist.

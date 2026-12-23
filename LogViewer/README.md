@@ -26,6 +26,23 @@ powershell.exe -ExecutionPolicy Bypass -File .\LogViewer.ps1 -Path "D:\Logs\app.
 | `-Language` | `de`, `en` oder `auto` (Standard: folgt der Anzeigesprache von Windows, sonst Englisch) |
 | `-Register` / `-Unregister` | Trägt die Dateitypen ein bzw. entfernt sie, ohne das Fenster zu öffnen |
 
+## Was sich ändert
+
+Protokolldateien werden nur gelesen. Geschrieben wird in die Registry des angemeldeten Benutzers:
+
+- `HKCU\Software\LogViewer` merkt sich, dass die Frage nach den Dateitypen beantwortet ist
+- unter `HKCU\Software\Classes` stehen Kontextmenü und „Öffnen mit“, aber nur, wenn du zustimmst oder `-Register`
+  verwendest, siehe [Dateitypen eintragen](#dateitypen-eintragen). `-Unregister` entfernt sie wieder
+
+## Ergebnis
+
+Ein Fenster mit den Zeilen der Datei in Spalten. Die Statuszeile nennt Zeilenzahl, Format und bei gesetztem Filter,
+wie viele Zeilen passen. Ausgewählte Zeilen lassen sich kopieren, gespeichert wird nichts.
+
+## Voraussetzungen
+
+Windows PowerShell 5.1 und .NET Framework 4.x – beides auf jedem aktuellen Windows vorhanden.
+
 ## Was es kann
 
 - **Fünf Formate.** CMTrace mit farbiger Kennzeichnung von Warnungen und Fehlern, CSV nach
@@ -90,8 +107,8 @@ das hält Suche und Filter schnell.
 ## Dateitypen eintragen
 
 Beim ersten Start fragt der LogViewer einmalig, ob er für `.log`, `.csv` und `.txt` angeboten
-werden soll. Danach steht "Mit LogViewer öffnen" im Kontextmenü und der LogViewer unter
-"Öffnen mit". Nachholen oder rückgängig machen:
+werden soll. Nach einem Ja steht „Mit LogViewer öffnen“ im Kontextmenü und der LogViewer
+unter „Öffnen mit“. Nachholen oder rückgängig machen:
 
 ```powershell
 .\LogViewer-register.ps1
@@ -132,7 +149,3 @@ powershell.exe -STA -ExecutionPolicy Bypass -File .\tests\Test-GrowingUtf16.ps1 
 Der Test lädt den echten Code (nur ohne Fenster) und lässt eine UTF-16-Datei wachsen, die beim
 Öffnen noch leer war. Mit `-Rueckbau` werden die beiden Gegenmaßnahmen im geladenen Code
 zurückgenommen – dann muss er fehlschlagen, sonst prüft er nichts.
-
-## Voraussetzungen
-
-Windows PowerShell 5.1 und .NET Framework 4.x – beides auf jedem aktuellen Windows vorhanden.
