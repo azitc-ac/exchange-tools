@@ -1,10 +1,13 @@
 ﻿#Requires -Version 5.1
+
 <#
 .SYNOPSIS
-    Exchange AutoDiscover Tester
+    Finds out why AutoDiscover, a mailbox migration or free/busy does not work.
 .DESCRIPTION
-    Mirrors Outlook's "Test E-Mail AutoConfiguration" function (Ctrl+right-click tray icon).
-    Tests AutoDiscover endpoints, shows HTTP sequence, redirects and the resulting XML.
+    Opens a window that asks what does not work and runs the matching test:
+    AutoDiscover like Outlook's "Test E-Mail AutoConfiguration", the migration endpoint (MRS proxy),
+    free/busy between on-premises and Exchange Online, or all endpoints at once.
+    Shows every step with its request and answer.
 .NOTES
     No installation required.
     Run: powershell.exe -ExecutionPolicy Bypass -File ExchangeTester.ps1
@@ -212,8 +215,8 @@ $txtTenantId.Font      = New-Object System.Drawing.Font("Consolas", 8.5)
 $form.Controls.Add($txtTenantId)
 
 $toolTip = New-Object System.Windows.Forms.ToolTip
-$toolTip.SetToolTip($lblClientId, "Application (client) ID of your 'Exchange Tester' app registration in Azure AD.")
-$toolTip.SetToolTip($txtClientId, "Application (client) ID of your 'Exchange Tester' app registration in Azure AD.")
+$toolTip.SetToolTip($lblClientId, "Application (client) ID of your 'Exchange Tester' app registration in Entra ID.")
+$toolTip.SetToolTip($txtClientId, "Application (client) ID of your 'Exchange Tester' app registration in Entra ID.")
 $toolTip.SetToolTip($lblTenantId, "Directory (tenant) ID — GUID or domain, e.g. contoso.onmicrosoft.com.")
 $toolTip.SetToolTip($txtTenantId, "Directory (tenant) ID — GUID or domain, e.g. contoso.onmicrosoft.com.")
 $ignoreCertTip = "Accept untrusted / self-signed certificates on the probed servers and also allow TLS 1.0/1.1 for very old Exchange servers. Unchecked: TLS 1.2 only, certificates validated."
@@ -1803,6 +1806,11 @@ function Complete-Test {
     } else {
         $form.Text = "Test E-Mail AutoConfiguration  —  No configuration found"
         $rtbLog.AppendText("`r`nAutoDiscover failed for all tested methods.`r`n")
+        if ($script:CurrentSync.ModernAuth) {
+            $rtbLog.AppendText("Mailbox on-premises? Select 'Windows Integrated Auth' and test again.`r`n")
+        } else {
+            $rtbLog.AppendText("Mailbox in Exchange Online? Select 'Modern Auth (OAuth2)' and test again.`r`n")
+        }
         $tabCtrl.SelectedTab = $tabLog
     }
 
@@ -2239,7 +2247,7 @@ $btnCreateApp.Add_Click({
         "App registration 'Exchange Tester' created successfully.`n`nClient ID:`n$newId`n`n" +
         "Saved to ExchangeTester.config.`n`n" +
         "Note: admin consent could not be granted automatically:`n$consentErr`n`n" +
-        "Please grant consent manually in the Azure portal."
+        "Please grant consent manually in the Entra admin center."
     }
     [System.Windows.Forms.MessageBox]::Show(
         $summaryMsg, "App Registration Created",
@@ -3340,6 +3348,8 @@ $script:HybridTestScript = {
                 & $addRow "EXO sign-in" "FAIL" "Could not determine tenant from token"
             }
         }
+    } elseif (-not $runExo -and -not $abort -and -not $sync.Cancel) {
+        & $addRow "Check from Exchange Online" "SKIP" "Not checked from Exchange Online. Tick 'Verify from Exchange Online' to prove that Microsoft can reach this endpoint."
     }
 
     & $setPct 100
@@ -3725,7 +3735,7 @@ function Add-FbExplain {
         Add-FbLog "    Steps 2-5 run server-to-server and leave no trace in this log — only their outcome does." 'dim'
     } else {
         Add-FbLog "  What happens behind this single request:" 'dim'
-        Add-FbLog "    1. we sign in as the EXO mailbox user (device code, see above)" 'dim'
+        Add-FbLog "    1. we sign in with an account that has an Exchange Online mailbox (device code, see above)" 'dim'
         Add-FbLog "    2. we ask Microsoft Graph (getSchedule); Exchange Online gets the on-prem address" 'dim'
         Add-FbLog "    3. it resolves the target via its organisation relationship to the on-prem org" 'dim'
         Add-FbLog "    4. it calls the on-prem EWS endpoint published to the internet and asks there" 'dim'
@@ -3805,6 +3815,8 @@ function Add-FbWhereToLook {
             Add-FbLog "        EXNL-GraphWebRequestProcessingException (Graph route) and the target address" 'dim'
             Add-FbLog "      outbound HTTPS from the Exchange server to login.microsoftonline.com and" 'dim'
             Add-FbLog "        graph.microsoft.com (proxy, firewall, TLS inspection)" 'dim'
+            Add-FbLog "    - HybridFreeBusyCheck (same tool collection) runs all these checks on the Exchange server and" 'dim'
+            Add-FbLog "      names the first broken step: .\Test-HybridFreeBusy.ps1" 'dim'
         } elseif ($txt -match '(?i)proxy|partner|oauth|token|unauthoriz|access denied|RBAC') {
             Add-FbLog "    - hybrid OAuth is the usual cause for this wording. On the on-prem side:" 'dim'
             Add-FbLog "      Get-PartnerApplication | fl Name,Enabled,LinkedAccount   <- an empty LinkedAccount" 'dim'
@@ -4086,7 +4098,7 @@ function Get-OnPremEwsUrl {
 function Get-FbGraphToken {
     Add-FbLog "Exchange Online sign-in: device code flow (Microsoft Office, public client)" 'step'
     $signIn = Invoke-DeviceCodeSignIn -ClientId 'd3590ed6-52b3-4102-aeff-aad2292ab01c' -Scope 'https://graph.microsoft.com/.default' `
-        -Tenant 'organizations' -Title 'Sign in to Exchange Online (Microsoft Graph)' -As 'the EXO mailbox user' -Log { param($t) Add-FbLog "  $t" 'dim' }
+        -Tenant 'organizations' -Title 'Sign in to Exchange Online (Microsoft Graph)' -As 'any account with an Exchange Online mailbox, e.g. your own' -Log { param($t) Add-FbLog "  $t" 'dim' }
     if ($signIn.Error) {
         Add-FbLog "  Sign-in failed." 'fail'
         [System.Windows.Forms.MessageBox]::Show("Sign-in error: $($signIn.Error)", "Auth Error", 0, 16) | Out-Null
@@ -4230,7 +4242,7 @@ function Add-FbRow {
             $hint = "  Hint: Microsoft Graph refused the request itself, the on-prem side was not tested. Sign in with an account whose mailbox is in Exchange Online."
         } elseif ($Direction -eq 'A') {
             if ("$($R.ResponseCode) $($R.Message)" -notmatch '(?i)not found|no mailbox|recipient|InvalidUser') {
-                $hint = "  Hint: the on-prem server could not query Exchange Online — check the dedicated hybrid app on-prem (Get-SettingOverride ExchangeOnpremAsThirdPartyAppId, Get-AuthServer, Test-OAuthConnectivity). Details in the Log tab."
+                $hint = "  Hint: the on-prem server could not query Exchange Online — check the dedicated hybrid app on-prem (Get-SettingOverride ExchangeOnpremAsThirdPartyAppId, Get-AuthServer, Test-OAuthConnectivity). HybridFreeBusyCheck runs these checks on the Exchange server: .\Test-HybridFreeBusy.ps1. Details in the Log tab."
             }
         } elseif ($R.ResponseCode -match 'Proxy' -or "$($R.Message)" -match 'linked account|RBAC|OAuth|partner') {
             $hint = "  Hint: hybrid OAuth/free-busy authorization issue on the target side — verify the on-prem OAuth config (IntraOrganizationConnector, AuthServer, and especially the partner application's LinkedAccount / RBAC role assignments); run Test-OAuthConnectivity, and recycle the EWS app pool after any change."
@@ -4279,6 +4291,8 @@ $fbBtnTest.Add_Click({
     $fbLvw.Items.Clear()
     $fbRtbLog.Clear()
     $fbBtnTest.Enabled = $false
+    # The requests run on the UI thread, the log shows what the window is waiting for.
+    $fbTabCtrl.SelectedTab = $fbTabLog
     $fbForm.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
     Add-FbLog "Free/Busy cross-premises test started." 'step'
     Add-FbLog "  on-prem mailbox : $onpMbx" 'dim'
@@ -4335,6 +4349,7 @@ $fbBtnTest.Add_Click({
         }
         Add-FbLog "" ''
         Add-FbLog "Test finished. The Results tab holds the verdict per direction." 'step'
+        $fbTabCtrl.SelectedTab = $fbTabResults
     } finally {
         $fbForm.Cursor = [System.Windows.Forms.Cursors]::Default
         $fbBtnTest.Enabled = $true
@@ -4350,7 +4365,7 @@ if ($upn) { $fbTxtOnp.Text = $upn }
 #==============================================================================
 
 $lForm = New-Object System.Windows.Forms.Form
-$lForm.Text            = "Exchange Tester"
+$lForm.Text            = "Exchange Tester $script:Version"
 $lForm.ClientSize      = New-Object System.Drawing.Size(408, 318)
 $lForm.StartPosition   = [System.Windows.Forms.FormStartPosition]::CenterScreen
 $lForm.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
@@ -4358,38 +4373,38 @@ $lForm.MaximizeBox     = $false
 $lForm.MinimizeBox     = $false
 
 $lLbl = New-Object System.Windows.Forms.Label
-$lLbl.Text     = "Please select a test:"
+$lLbl.Text     = "What does not work?"
 $lLbl.Location = New-Object System.Drawing.Point(12, 12)
 $lLbl.AutoSize = $true
 $lLbl.Font     = New-Object System.Drawing.Font($lForm.Font, [System.Drawing.FontStyle]::Bold)
 $lForm.Controls.Add($lLbl)
 
 $lBtnAuto = New-Object System.Windows.Forms.Button
-$lBtnAuto.Text     = "E-Mail AutoConfiguration`nAutoDiscover test — like Outlook's 'Test E-Mail AutoConfiguration'"
+$lBtnAuto.Text     = "Outlook cannot find Exchange`nAutoDiscover, step by step like Outlook does it"
 $lBtnAuto.Location = New-Object System.Drawing.Point(12, 40)
 $lBtnAuto.Size     = New-Object System.Drawing.Size(384, 58)
 $lBtnAuto.TabIndex = 0
 $lForm.Controls.Add($lBtnAuto)
 
 $lBtnHyb = New-Object System.Windows.Forms.Button
-$lBtnHyb.Text     = "Hybrid Deployment`nMigration endpoint availability — MRS Proxy, on-prem mailbox"
+$lBtnHyb.Text     = "Mailbox migration to or from Exchange Online fails`nMigration endpoint of the on-prem server (MRS proxy)"
 $lBtnHyb.Location = New-Object System.Drawing.Point(12, 104)
 $lBtnHyb.Size     = New-Object System.Drawing.Size(384, 58)
 $lBtnHyb.TabIndex = 1
 $lForm.Controls.Add($lBtnHyb)
 
 $lBtnHcon = New-Object System.Windows.Forms.Button
-$lBtnHcon.Text     = "Hybrid Connectivity`nAutoDiscover · OAuth · Free/Busy (EWS) · vdir health — on-prem + EXO"
-$lBtnHcon.Location = New-Object System.Drawing.Point(12, 168)
+$lBtnHcon.Text     = "Not sure? Check all endpoints`nOn-prem and Exchange Online: AutoDiscover, OAuth, EWS, health pages"
+$lBtnHcon.Location = New-Object System.Drawing.Point(12, 248)
 $lBtnHcon.Size     = New-Object System.Drawing.Size(384, 58)
-$lBtnHcon.TabIndex = 2
+$lBtnHcon.TabIndex = 3
 $lForm.Controls.Add($lBtnHcon)
 
 $lBtnFb = New-Object System.Windows.Forms.Button
-$lBtnFb.Text     = "Free/Busy (Cross-Premises)`nAvailability both directions with real mailboxes — On-Prem ↔ EXO"
-$lBtnFb.Location = New-Object System.Drawing.Point(12, 232)
+$lBtnFb.Text     = "Free/busy is missing`nBetween on-premises and Exchange Online, in both directions"
+$lBtnFb.Location = New-Object System.Drawing.Point(12, 168)
 $lBtnFb.Size     = New-Object System.Drawing.Size(384, 58)
-$lBtnFb.TabIndex = 3
+$lBtnFb.TabIndex = 2
 $lForm.Controls.Add($lBtnFb)
 
 $script:LauncherChoice = $null

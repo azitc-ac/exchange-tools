@@ -1,11 +1,11 @@
 # Exchange Tester
 
-A standalone Windows tool for diagnosing Exchange connectivity — no Outlook, no installation required. It opens on a **start screen** offering four tools:
+A standalone Windows tool for diagnosing Exchange connectivity — no Outlook, no installation required. It opens on a **start screen** that asks what does not work and offers four tools:
 
-1. **E-Mail AutoConfiguration** — replicates Outlook's "Test E-Mail AutoConfiguration" (Ctrl + right-click the Outlook tray icon), plus a per-endpoint connectivity tester.
-2. **Hybrid Deployment (MRS Proxy)** — a step-by-step diagnostic of the on-premises mailbox-migration endpoint used by hybrid mailbox moves.
-3. **Hybrid Connectivity** — a broad reachability sweep of on-prem + Exchange Online coexistence endpoints (AutoDiscover, OAuth, Free/Busy, vdir health).
-4. **Free/Busy (Cross-Premises)** — an authenticated availability test in both directions with real mailboxes (On-Prem ↔ Exchange Online).
+1. **Outlook cannot find Exchange** (E-Mail AutoConfiguration) — replicates Outlook's "Test E-Mail AutoConfiguration" (Ctrl + right-click the Outlook tray icon), plus a per-endpoint connectivity tester.
+2. **Mailbox migration to or from Exchange Online fails** (Hybrid Deployment, MRS proxy) — a step-by-step diagnostic of the on-premises mailbox-migration endpoint used by hybrid mailbox moves.
+3. **Free/busy is missing** (Free/Busy, cross-premises) — an authenticated availability test in both directions with real mailboxes (On-Prem ↔ Exchange Online).
+4. **Not sure? Check all endpoints** (Hybrid Connectivity) — a broad reachability sweep of on-prem + Exchange Online coexistence endpoints (AutoDiscover, OAuth, Free/Busy, vdir health).
 
 Closing any tool returns to the start screen; closing the start screen exits.
 
@@ -59,6 +59,8 @@ When **Use SCP** is checked (default on domain-joined machines), the tool runs i
 A step only counts as a success if the answer really holds AutoDiscover settings. A web page or an AutoDiscover error with HTTP 200 is logged as a failure, and the next step runs. If the server redirects the mailbox to another **address** (`redirectAddr`, common for mailboxes moved to Exchange Online), the title shows that address; enter it and test again.
 
 Redirects are followed over HTTPS only, at most five in a row. If the target does not belong to the mail domain, the tool asks before it sends a password or your Windows sign-in there; with **No** the request goes out without sign-in. Exchange Online hosts are exempt from the question.
+
+If every step fails, the log ends with the other sign-in type to try: **Windows Integrated Auth** for on-premises mailboxes, **Modern Auth** for Exchange Online.
 
 Each step is logged with HTTP status codes identical to Outlook's protocol log (`GetLastError=0; httpStatus=401.` etc.). The request sends `X-MapiHttpCapability: 1`, so Exchange returns the **MAPI/HTTP** (`mapiHttp`) protocol block with the MailStore and AddressBook URLs, just like Outlook.
 
@@ -134,7 +136,7 @@ Diagnoses the on-premises **migration endpoint** (`/EWS/mrsproxy.svc`) that Exch
 
 **Endpoint discovery → DNS resolution → TCP 443 → TLS handshake → Certificate trust / name match / validity → MRS Proxy endpoint → MRS Proxy authentication → MRS Proxy SOAP.**
 
-Each step reports **OK / WARN / FAIL / INFO** with details. The title says **OK** only if every step is confirmed, otherwise **Issues found** (a step failed) or **Not fully confirmed** (e.g. the sign-in returned 401 or the Exchange Online check was skipped). The window is resizable; **hover** a row for a tooltip and **double-click** it to read the full text (also copied to the clipboard). A Log tab shows the raw sequence.
+Each step reports **OK / WARN / FAIL / INFO** with details. The title says **OK** only if every step is confirmed, otherwise **Issues found** (a step failed) or **Not fully confirmed** (e.g. the sign-in returned 401, or **Verify from Exchange Online** was not ticked: only that check proves that Microsoft can reach the endpoint). The window is resizable; **hover** a row for a tooltip and **double-click** it to read the full text (also copied to the clipboard). A Log tab shows the raw sequence.
 
 **How the auth check reads results:**
 
@@ -156,33 +158,18 @@ A successful `New-MigrationEndpoint` in Exchange Online runs the same server-sid
 
 ---
 
-## 3. Hybrid Connectivity
-
-A broad reachability sweep across on-prem + Exchange Online coexistence endpoints, using the **current Windows user**. Enter an e-mail (its domain drives discovery) and optionally an on-prem host, then **Test**:
-
-| Category | Endpoints |
-|---|---|
-| AutoDiscover | on-prem (`autodiscover.<domain>` + root), Exchange Online V1 and V2 (`autodiscover.json`) |
-| OAuth | on-prem auth-metadata (`/autodiscover/metadata/json/1`), tenant OpenID configuration |
-| Free/Busy (EWS) | on-prem and Exchange Online `EWS/Exchange.asmx` |
-| Health | `/<vdir>/healthcheck.htm` for the standard on-prem virtual directories |
-
-Results use the same reachability verdict, colouring and CSV export as Additional Tests. On-prem endpoints authenticate with the current Windows user (**200 OK**); **Exchange Online** endpoints return **"Reachable — auth required"** (401 with a Bearer challenge) — this is the expected, healthy result for an unauthenticated probe, not an error. To probe Exchange Online endpoints *authenticated*, use the E-Mail AutoConfiguration test's Modern Auth + Additional Tests.
-
----
-
-## 4. Free/Busy (Cross-Premises)
+## 3. Free/Busy (Cross-Premises)
 
 Tests hybrid **availability sharing** with real mailboxes, in both directions, using documented calls: EWS `GetUserAvailability` on-premises and Microsoft Graph `getSchedule` for Exchange Online. Enter just **two mailboxes** — one on-premises and one Exchange Online — then **Test**. Everything else is worked out automatically:
 
 - The **on-prem EWS URL** is discovered via AutoDiscover from the on-prem mailbox. If it can't be determined, the tool asks you for the on-prem host.
 - **On-Prem → EXO** runs as the **logged-in Windows user**.
-- **EXO → On-Prem** signs you in once via **device code** (as the EXO mailbox user).
+- **EXO → On-Prem** signs you in once via **device code**. Any account with an Exchange Online mailbox will do, e.g. your own; you do not need the password of the EXO mailbox.
 
 | Direction | How | Auth |
 |---|---|---|
 | **On-Prem → EXO** | on-prem EWS queries the free/busy of the **EXO mailbox** | logged-in Windows user (NTLM/Negotiate via WinHTTP — handles Extended Protection) |
-| **EXO → On-Prem** | Microsoft Graph (`getSchedule`) has Exchange Online query the free/busy of the **on-prem mailbox** | OAuth — device-code sign-in as the EXO mailbox user |
+| **EXO → On-Prem** | Microsoft Graph (`getSchedule`) has Exchange Online query the free/busy of the **on-prem mailbox** | OAuth — device-code sign-in with any account that has an Exchange Online mailbox |
 
 **EXO → On-Prem** does not use EWS in Exchange Online, which Microsoft switches off for good on 1 April 2027. Behind the scenes Exchange Online still asks the on-prem server through its EWS endpoint, so that one has to stay published. The sign-in uses the Microsoft app *Microsoft Office* with the Graph permissions Microsoft has preset for it. They include more than reading calendars; the tool only sends this one read request and does not keep the token.
 
@@ -199,7 +186,7 @@ Each row interprets the response:
 | Tab | Content |
 |-----|---------|
 | **Results** | One row per direction with the verdict (OK / WARN / FAIL / SKIP) |
-| **Log** | What actually happened on the wire — same style as the AutoConfiguration log |
+| **Log** | What actually happened on the wire — same style as the AutoConfiguration log. Shown while the test runs, then the window returns to **Results** |
 
 The **Log** tab records every step with a timestamp, colour-coded by outcome:
 
@@ -278,7 +265,8 @@ For a hard error the hints depend on the direction:
   `Test-OAuthConnectivity -Service EWS -TargetUri https://outlook.office365.com` (`Detail.FullId`
   contains `L:<app ID>-AS:`), the EWS log for `EXNL-GraphWebRequestProcessingException`, and
   outbound HTTPS to `login.microsoftonline.com` and `graph.microsoft.com`. Partner application
-  and `LinkedAccount` do not apply to this direction.
+  and `LinkedAccount` do not apply to this direction. [HybridFreeBusyCheck](../HybridFreeBusyCheck/)
+  runs all these checks on the Exchange server and names the first broken step.
 - **EXO → On-Prem**: wording with proxy, partner, OAuth or access denied points at hybrid OAuth
   on-prem (`Get-PartnerApplication | fl Name,Enabled,LinkedAccount` — an empty `LinkedAccount`
   breaks exactly this call, plus `Test-OAuthConnectivity` to verify and the app-pool recycle that
@@ -291,6 +279,21 @@ A 401 means the request never got past authentication, and no HTTP response at a
 name resolution, firewall or TLS.
 
 Hover a row for the raw response; **double-click** to view it in full (and copy it to the clipboard). The On-Prem → EXO direction runs as your logged-in Windows user.
+
+---
+
+## 4. Hybrid Connectivity
+
+A broad reachability sweep across on-prem + Exchange Online coexistence endpoints, using the **current Windows user**. Enter an e-mail (its domain drives discovery) and optionally an on-prem host, then **Test**:
+
+| Category | Endpoints |
+|---|---|
+| AutoDiscover | on-prem (`autodiscover.<domain>` + root), Exchange Online V1 and V2 (`autodiscover.json`) |
+| OAuth | on-prem auth-metadata (`/autodiscover/metadata/json/1`), tenant OpenID configuration |
+| Free/Busy (EWS) | on-prem and Exchange Online `EWS/Exchange.asmx` |
+| Health | `/<vdir>/healthcheck.htm` for the standard on-prem virtual directories |
+
+Results use the same reachability verdict, colouring and CSV export as Additional Tests. On-prem endpoints authenticate with the current Windows user (**200 OK**); **Exchange Online** endpoints return **"Reachable — auth required"** (401 with a Bearer challenge) — this is the expected, healthy result for an unauthenticated probe, not an error. To probe Exchange Online endpoints *authenticated*, use the E-Mail AutoConfiguration test's Modern Auth + Additional Tests.
 
 ---
 
