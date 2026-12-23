@@ -101,7 +101,9 @@ Write-Output "`n######## Quoting ########"
 T 'Apostroph verdoppelt'              (ConvertTo-PsLiteral "contoso.com/Users/O'Brien") "'contoso.com/Users/O''Brien'"
 $script:Fx['DB5'] = @{ '' = @((Mbx "O'Brien")) }
 $r = @(Get-DatabaseOccupant -Database 'DB5')
-T 'Befehl mit sicherem Quoting'       ($r[0].Befehl -match "'contoso\.com/Users/O''Brien'") $true
+T 'letzte Datenbank: Hinweis mit sicherem Quoting' ($r[0].Hinweis -match "'contoso\.com/Users/O''Brien'") $true
+$r = @(Get-DatabaseOccupant -Database 'DB5' -MoveTarget "DB'9")
+T 'Umzug mit sicherem Quoting'        $r[0].Befehl "New-MoveRequest -Identity 'contoso.com/Users/O''Brien' -TargetDatabase 'DB''9'"
 
 Write-Output "`n================ Bestanden: $pass   Fehlgeschlagen: $fail ================"
 if ($fail -gt 0) { exit 1 }

@@ -6,12 +6,19 @@ heißt mehr als Benutzerpostfächer. Das Skript sucht alle Arten zusammen und sc
 den Befehl vor, der ihn entfernt. Es ändert selbst nichts.
 
 ```powershell
-.\Test-MailboxDatabaseEmpty.ps1                          # Auswahl im Dialog, Mehrfachauswahl mit Strg
+.\Test-MailboxDatabaseEmpty.ps1                          # Auswahl im Dialog, auf Server Core als nummerierte Liste
 .\Test-MailboxDatabaseEmpty.ps1 -Database DB01, DB02     # ohne Dialog, auch auf Server Core
 .\Test-MailboxDatabaseEmpty.ps1 -Database DB01 -PassThru | Export-Csv rest.csv -NoTypeInformation -Encoding UTF8
 ```
 
+Ohne Parameter fragt das Skript, welche Datenbanken es prüfen soll, und nennt danach den Befehl für
+das nächste Mal. In einer geplanten Aufgabe fragt es nie: Ohne `-Database` endet es dort mit Exitcode 2.
+
 ## Was geprüft wird
+
+Gibt es eine weitere eingehängte Datenbank, die nicht mitgeprüft wird, lautet der Vorschlag Umzug mit
+`New-MoveRequest`. Das Ziel darin ist nur ein Vorschlag. Die Spalte „Vorschlag“ gilt, wenn keine
+andere Datenbank bleibt, also beim Rückbau des letzten Servers.
 
 | Typ | Abfrage | Blockiert | Vorschlag |
 |---|---|---|---|
@@ -35,9 +42,10 @@ Doppelte einmal. Für den zweiten Weg wird die Organisation einmal gelesen, nich
 
 ## Ausgabe und Exitcode
 
-Je Datenbank eine Tabelle (Typ, Detail, Name, Blockiert) und darunter die Befehle zum Kopieren.
+Je Datenbank eine Tabelle (Typ, Detail, Name, Blockiert), die Anzahl der blockierenden und der unklaren
+Postfächer und darunter die Befehle zum Kopieren. Hinweise stehen in eigenen Zeilen mit `#`.
 Mit `-PassThru` kommen die Funde zusätzlich als Objekte mit `Database`, `Typ`, `Detail`, `Name`,
-`Identity`, `Blockiert` und `Befehl`.
+`Identity`, `Blockiert`, `Befehl` und `Hinweis`. `Befehl` ist leer, wo nur ein Hinweis passt.
 
 | Exitcode | Bedeutung |
 |---|---|
@@ -62,4 +70,5 @@ Prolog prüft Snap-in und Cmdlets vorab.
 `tests\Test-OccupantLogik.ps1` prüft die Sammellogik mit Attrappen statt Exchange: Discovery nur
 einmal, Archive über beide Wege ohne Doppelte, Befehle je Typ, getrennte Postfächer nicht
 blockierend, keine Statistikabfrage bei ausgehängter Datenbank, Quoting von Apostrophen.
-`tests\Test-Abfragefehler.ps1` lässt jede Abfrage einzeln scheitern.
+`tests\Test-Abfragefehler.ps1` lässt jede Abfrage einzeln scheitern. `tests\Test-Vorschlaege.ps1` prüft
+Auswahl, Urteil und dass jede vorgeschlagene Zeile gültiges PowerShell ist.
