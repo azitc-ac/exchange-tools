@@ -103,7 +103,7 @@ $txtClientId.Text = 'eigene-app'; $txtTenantId.Text = 'eigener-mandant'
 $btnTest.PerformClick(); $lauf = $script:CurrentSync
 [void](Warte { $btnTest.Enabled })
 Pruefe 'öffentliche Office-App gewählt: Angaben der eigenen App zählen nicht' { $lauf.UseDeviceCode -and $lauf.ClientId -eq '' -and $lauf.TenantId -eq '' }
-Pruefe 'Gerätecode nimmt überall fest die Office-App' { [regex]::Matches($text, "\`$(clientId|dcClientId2)\s*=\s*'d3590ed6-").Count -eq 3 -and $text -notmatch "else \{ 'd3590ed6-" }
+Pruefe 'Gerätecode nimmt überall fest die Office-App' { [regex]::Matches($text, "'d3590ed6-").Count -eq 3 -and $text -notmatch "else \{ 'd3590ed6-" }
 $txtEmail.Text = 'ohne-domaene@'; $radACF.Checked = $true
 $txtEmail.Text = 'eva@contoso.example'; $txtTenantId.Text = 'eigener-mandant'
 $btnTest.PerformClick(); $lauf = $script:CurrentSync

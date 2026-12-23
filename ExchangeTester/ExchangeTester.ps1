@@ -687,8 +687,136 @@ function New-MigrationTestRequest {
     } | ConvertTo-Json -Depth 5
 }
 
+# Tenant ID of the mail domain, or 'organizations' if it cannot be determined.
+function Get-MailTenant {
+    param([string]$Email)
+    $dom = ($Email -split '@')[1]
+    if ($dom) {
+        try {
+            $rq = [System.Net.HttpWebRequest]::Create("https://login.microsoftonline.com/$([Uri]::EscapeDataString($dom))/.well-known/openid-configuration")
+            $rq.Timeout = 8000
+            $rp = $rq.GetResponse()
+            $j  = (New-Object System.IO.StreamReader($rp.GetResponseStream())).ReadToEnd() | ConvertFrom-Json
+            $rp.Close()
+            if ($j.token_endpoint -match '/([0-9a-fA-F-]{36})/') { return $Matches[1] }
+        } catch {}
+    }
+    'organizations'
+}
+
+# Device code sign-in with its dialog, for the main window and for background tests.
+# Returns Token ("Bearer ..."), Error, or neither of them if the user cancelled.
+# The .default scope does not work with the tenant "common" (AADSTS50059).
+function Invoke-DeviceCodeSignIn {
+    param(
+        [string]$ClientId, [string]$Scope, [string]$Tenant,
+        [string]$Title = 'Sign in to Microsoft', [string]$As = '',
+        [scriptblock]$Log = {}, [string]$LoginUrl = 'https://login.microsoftonline.com'
+    )
+    $result = @{ Token = $null; Error = $null }
+    $base   = "$LoginUrl/$([Uri]::EscapeDataString($Tenant))/oauth2/v2.0"
+
+    # HTTP POST of a form. An error answer of Microsoft is returned like a normal one.
+    $post = {
+        param([string]$Url, [string]$Form, [int]$Timeout)
+        $b  = [System.Text.Encoding]::UTF8.GetBytes($Form)
+        $rq = [System.Net.HttpWebRequest]::Create($Url)
+        $rq.Method = 'POST'; $rq.ContentType = 'application/x-www-form-urlencoded'
+        $rq.ContentLength = $b.Length; $rq.Timeout = $Timeout
+        $st = $rq.GetRequestStream(); $st.Write($b, 0, $b.Length); $st.Close()
+        try { $rp = $rq.GetResponse() }
+        catch [System.Net.WebException] { $rp = $_.Exception.Response; if (-not $rp) { throw } }
+        try { (New-Object System.IO.StreamReader($rp.GetResponseStream())).ReadToEnd() | ConvertFrom-Json } finally { $rp.Close() }
+    }
+
+    & $Log "client_id $ClientId, scope $Scope"
+    & $Log "POST $base/devicecode, then $base/token"
+    try {
+        $dc = & $post "$base/devicecode" "client_id=$([Uri]::EscapeDataString($ClientId))&scope=$([Uri]::EscapeDataString($Scope))" 15000
+        if (-not $dc.device_code) { $result.Error = "$($dc.error): $($dc.error_description)" }
+    } catch { $result.Error = $_.Exception.Message }
+    if ($result.Error) { & $Log "device code request failed — $($result.Error)"; return $result }
+
+    $verifyUri = if ($dc.verification_uri) { $dc.verification_uri } else { $dc.verification_url }
+    & $Log "visit $verifyUri — enter code: $($dc.user_code)"
+
+    $dcForm = New-Object System.Windows.Forms.Form
+    $dcForm.Text            = $Title
+    $dcForm.Size            = New-Object System.Drawing.Size(450, 210)
+    $dcForm.StartPosition   = [System.Windows.Forms.FormStartPosition]::CenterScreen
+    $dcForm.MinimizeBox     = $false
+    $dcForm.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+
+    $lbl1 = New-Object System.Windows.Forms.Label
+    $lbl1.Text     = "1.  Open a browser and go to:"
+    $lbl1.Location = New-Object System.Drawing.Point(12, 14)
+    $lbl1.AutoSize = $true
+
+    $lnk = New-Object System.Windows.Forms.LinkLabel
+    $lnk.Text     = $verifyUri
+    $lnk.Location = New-Object System.Drawing.Point(28, 34)
+    $lnk.AutoSize = $true
+    $lnk.Add_LinkClicked({ [System.Diagnostics.Process]::Start($lnk.Text) })
+
+    $lbl2 = New-Object System.Windows.Forms.Label
+    $lbl2.Text     = if ($As) { "2.  Enter this code (sign in as $As):" } else { "2.  Enter this code:" }
+    $lbl2.Location = New-Object System.Drawing.Point(12, 62)
+    $lbl2.AutoSize = $true
+
+    $lblCode = New-Object System.Windows.Forms.Label
+    $lblCode.Text      = $dc.user_code
+    $lblCode.Font      = New-Object System.Drawing.Font("Consolas", 22, [System.Drawing.FontStyle]::Bold)
+    $lblCode.Location  = New-Object System.Drawing.Point(28, 80)
+    $lblCode.AutoSize  = $true
+    $lblCode.ForeColor = [System.Drawing.Color]::DarkBlue
+
+    $btnCopy = New-Object System.Windows.Forms.Button
+    $btnCopy.Text     = "Copy"
+    $btnCopy.Location = New-Object System.Drawing.Point(348, 82)
+    $btnCopy.Size     = New-Object System.Drawing.Size(72, 26)
+    $btnCopy.Add_Click({ [System.Windows.Forms.Clipboard]::SetText($dc.user_code) })
+
+    $lblWait = New-Object System.Windows.Forms.Label
+    $lblWait.Text      = "Waiting for sign-in…"
+    $lblWait.Location  = New-Object System.Drawing.Point(12, 144)
+    $lblWait.AutoSize  = $true
+    $lblWait.ForeColor = [System.Drawing.Color]::Gray
+
+    $btnCancelDC = New-Object System.Windows.Forms.Button
+    $btnCancelDC.Text     = "Cancel"
+    $btnCancelDC.Location = New-Object System.Drawing.Point(348, 140)
+    $btnCancelDC.Size     = New-Object System.Drawing.Size(72, 26)
+    $btnCancelDC.Add_Click({ $dcForm.Close() })
+
+    $dcForm.Controls.AddRange(@($lbl1, $lnk, $lbl2, $lblCode, $btnCopy, $lblWait, $btnCancelDC))
+
+    # The timer runs on the thread of the dialog, so the timeout of a request stays short.
+    $pollTimer = New-Object System.Windows.Forms.Timer
+    $pollTimer.Interval = [Math]::Max(5, [int]$dc.interval) * 1000
+    $pollTimer.Add_Tick({
+        if ($result.Token -or $result.Error) { return }
+        try {
+            $tk = & $post "$base/token" "grant_type=urn:ietf:params:oauth:grant-type:device_code&client_id=$([Uri]::EscapeDataString($ClientId))&device_code=$([Uri]::EscapeDataString($dc.device_code))" 4000
+            if ($tk.access_token) { $result.Token = "Bearer $($tk.access_token)" }
+            elseif ($tk.error -eq 'slow_down') { $pollTimer.Interval += 5000 }
+            elseif ($tk.error -and $tk.error -ne 'authorization_pending') { $result.Error = "$($tk.error): $($tk.error_description)" }
+        } catch {}   # network trouble: try again with the next tick
+        if ($result.Token -or $result.Error) { $dcForm.Close() }
+    })
+    $dcForm.Add_Shown({ $pollTimer.Start() })
+    $dcForm.Add_FormClosed({ $pollTimer.Stop() })
+    [void]$dcForm.ShowDialog()
+    $pollTimer.Dispose(); $dcForm.Dispose()
+
+    if ($result.Error)     { & $Log "sign-in error — $($result.Error)" }
+    elseif ($result.Token) { & $Log "access token acquired." }
+    else                   { & $Log "sign-in cancelled." }
+    return $result
+}
+
 $script:SharedFunctions = @('Test-ExoTokenUrl', 'Test-HostInDomain', 'Get-AutodiscoverAnswer', 'ConvertTo-XmlText',
-    'Get-CertificateValidity', 'Test-PublicRoot', 'Test-SignInProven', 'Get-MrsSoapKind', 'New-MigrationTestRequest')
+    'Get-CertificateValidity', 'Test-PublicRoot', 'Test-SignInProven', 'Get-MrsSoapKind', 'New-MigrationTestRequest',
+    'Get-MailTenant', 'Invoke-DeviceCodeSignIn')
 
 function Show-EndpointTestDialog {
     param($Title, $Entries, $AuthHeader, $UseWinAuth, $NetCred, $IgnoreCert, $Owner, $CsvName = 'endpoint-tests.csv')
@@ -1163,199 +1291,20 @@ $script:TestScript = {
     $useSCP        = $sync.UseSCP
 
     # Token acquisition: Device Code Flow or Auth Code Flow + PKCE
+    $officeClientId = 'd3590ed6-52b3-4102-aeff-aad2292ab01c'   # Microsoft Office (public client)
+    $ewsScope       = 'https://outlook.office365.com/EWS.AccessAsUser.All offline_access'
     $getToken = {
         param([string]$wwwAuthHeader)
 
         if ($sync.UseDeviceCode) {
             # ── Device Code Flow ──────────────────────────────────────────────
-            # Determine the authority. The .default scope cannot be combined with
-            # the /common endpoint (AADSTS50059: no tenant-identifying info), so
-            # resolve a concrete tenant where possible and use a specific EWS
-            # delegated scope. Order: known TenantId → OIDC discovery on the
-            # e-mail domain → /organizations fallback.
-            $tenant = $sync.TenantId
-            if (-not $tenant) {
-                $dom = ($sync.Email -split '@')[1]
-                if ($dom) {
-                    try {
-                        $oidcReq = [System.Net.HttpWebRequest]::Create(
-                            "https://login.microsoftonline.com/$([Uri]::EscapeDataString($dom))/.well-known/openid-configuration")
-                        $oidcReq.Method = "GET"; $oidcReq.Timeout = 8000
-                        $oidcRp = $oidcReq.GetResponse()
-                        $oidcJ  = (New-Object System.IO.StreamReader($oidcRp.GetResponseStream())).ReadToEnd() | ConvertFrom-Json
-                        $oidcRp.Close()
-                        if ($oidcJ.token_endpoint -match '/([0-9a-fA-F-]{36})/') { $tenant = $Matches[1] }
-                    } catch {}
-                }
-            }
-            $authUri = if ($tenant) {
-                "https://login.microsoftonline.com/$([Uri]::EscapeDataString($tenant))/oauth2/v2.0/authorize"
-            } else {
-                'https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize'
-            }
-            if ($wwwAuthHeader -match 'authorization_uri\s*=\s*"(https://login\.microsoftonline\.com/[^"]+)"') {
-                $authUri = $Matches[1] -replace '/oauth2(?:/v2\.0)?/authorize.*', '/oauth2/v2.0/authorize'
-            }
-            $deviceCodeUrl = $authUri -replace '/authorize', '/devicecode'
-            $tokenUrl      = $authUri -replace '/authorize', '/token'
-            $clientId      = 'd3590ed6-52b3-4102-aeff-aad2292ab01c'   # Microsoft Office (public client)
-            $scope         = 'https://outlook.office365.com/EWS.AccessAsUser.All offline_access'
-
+            $tenant = if ($wwwAuthHeader -match 'authorization_uri\s*=\s*"https://login\.microsoftonline\.com/([^/"]+)/') { $Matches[1] } else { Get-MailTenant $sync.Email }
             & $logLine "Modern Auth: requesting device code…"
-
-            # Step 1 — get device code
-            $dcBytes = [System.Text.Encoding]::UTF8.GetBytes(
-                "client_id=$([Uri]::EscapeDataString($clientId))&scope=$([Uri]::EscapeDataString($scope))")
-            $dcJson = $null
-            try {
-                $rq = [System.Net.HttpWebRequest]::Create($deviceCodeUrl)
-                $rq.Method        = "POST"
-                $rq.ContentType   = "application/x-www-form-urlencoded"
-                $rq.ContentLength = $dcBytes.Length
-                $rq.Timeout       = 15000
-                $ss = $rq.GetRequestStream(); $ss.Write($dcBytes, 0, $dcBytes.Length); $ss.Close()
-                $rp = $rq.GetResponse()
-                $dcJson = (New-Object System.IO.StreamReader($rp.GetResponseStream())).ReadToEnd() | ConvertFrom-Json
-                $rp.Close()
-            } catch [System.Net.WebException] {
-                $exT = $_.Exception
-                if ($exT.Response) {
-                    try {
-                        $ej = (New-Object System.IO.StreamReader($exT.Response.GetResponseStream())).ReadToEnd() | ConvertFrom-Json
-                        $exT.Response.Close()
-                        & $logLine "Modern Auth: device code request failed — $($ej.error): $($ej.error_description)"
-                    } catch { & $logLine "Modern Auth: device code request failed — $($exT.Message)" }
-                } else { & $logLine "Modern Auth: device code request failed — $($exT.Message)" }
-                return $null
-            } catch {
-                & $logLine "Modern Auth: device code request error — $($_.Exception.Message)"
-                return $null
-            }
-
-            $userCode   = $dcJson.user_code
-            $deviceCode = $dcJson.device_code
-            $verifyUri  = if ($dcJson.verification_uri) { $dcJson.verification_uri } else { $dcJson.verification_url }
-            $pollSec    = [int]$dcJson.interval; if ($pollSec -lt 5) { $pollSec = 5 }
-
-            & $logLine "Modern Auth: visit $verifyUri — enter code: $userCode"
-
-            $sync.DeviceToken  = $null
-            $sync.DeviceError  = $null
-            $sync.DeviceCancel = $false
-
-            # Step 2 — show dialog with code while polling
-            $dcForm = New-Object System.Windows.Forms.Form
-            $dcForm.Text            = "Sign in to Microsoft"
-            $dcForm.Size            = New-Object System.Drawing.Size(440, 210)
-            $dcForm.StartPosition   = [System.Windows.Forms.FormStartPosition]::CenterScreen
-            $dcForm.MinimizeBox     = $false
-            $dcForm.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
-
-            $lbl1 = New-Object System.Windows.Forms.Label
-            $lbl1.Text     = "1.  Open a browser and go to:"
-            $lbl1.Location = New-Object System.Drawing.Point(12, 14)
-            $lbl1.AutoSize = $true
-
-            $lnk = New-Object System.Windows.Forms.LinkLabel
-            $lnk.Text     = $verifyUri
-            $lnk.Location = New-Object System.Drawing.Point(28, 34)
-            $lnk.AutoSize = $true
-            $lnk.Add_LinkClicked({ [System.Diagnostics.Process]::Start($lnk.Text) })
-
-            $lbl2 = New-Object System.Windows.Forms.Label
-            $lbl2.Text     = "2.  Enter this code:"
-            $lbl2.Location = New-Object System.Drawing.Point(12, 62)
-            $lbl2.AutoSize = $true
-
-            $lblCode = New-Object System.Windows.Forms.Label
-            $lblCode.Text      = $userCode
-            $lblCode.Font      = New-Object System.Drawing.Font("Consolas", 22, [System.Drawing.FontStyle]::Bold)
-            $lblCode.Location  = New-Object System.Drawing.Point(28, 80)
-            $lblCode.AutoSize  = $true
-            $lblCode.ForeColor = [System.Drawing.Color]::DarkBlue
-
-            $btnCopy = New-Object System.Windows.Forms.Button
-            $btnCopy.Text     = "Copy"
-            $btnCopy.Location = New-Object System.Drawing.Point(340, 82)
-            $btnCopy.Size     = New-Object System.Drawing.Size(72, 26)
-            $btnCopy.Add_Click({ [System.Windows.Forms.Clipboard]::SetText($userCode) })
-
-            $lblWait = New-Object System.Windows.Forms.Label
-            $lblWait.Text      = "Waiting for sign-in…"
-            $lblWait.Location  = New-Object System.Drawing.Point(12, 144)
-            $lblWait.AutoSize  = $true
-            $lblWait.ForeColor = [System.Drawing.Color]::Gray
-
-            $btnCancelDC = New-Object System.Windows.Forms.Button
-            $btnCancelDC.Text     = "Cancel"
-            $btnCancelDC.Location = New-Object System.Drawing.Point(340, 140)
-            $btnCancelDC.Size     = New-Object System.Drawing.Size(72, 26)
-            $btnCancelDC.Add_Click({ $sync.DeviceCancel = $true; $dcForm.Close() })
-
-            $dcForm.Controls.AddRange(@($lbl1, $lnk, $lbl2, $lblCode, $btnCopy, $lblWait, $btnCancelDC))
-
-            # Poll token endpoint on a timer; runs on UI thread so keep HTTP timeout short
-            $pollTimer = New-Object System.Windows.Forms.Timer
-            $pollTimer.Interval = $pollSec * 1000
-            $pollTimer.Add_Tick({
-                if ($sync.DeviceToken -or $sync.DeviceError -or $sync.DeviceCancel) { return }
-                $pb = [System.Text.Encoding]::UTF8.GetBytes(
-                    "grant_type=urn:ietf:params:oauth:grant-type:device_code" +
-                    "&client_id=$([Uri]::EscapeDataString($clientId))" +
-                    "&device_code=$([Uri]::EscapeDataString($deviceCode))")
-                try {
-                    $rq2 = [System.Net.HttpWebRequest]::Create($tokenUrl)
-                    $rq2.Method        = "POST"
-                    $rq2.ContentType   = "application/x-www-form-urlencoded"
-                    $rq2.ContentLength = $pb.Length
-                    $rq2.Timeout       = 4000
-                    $ss2 = $rq2.GetRequestStream(); $ss2.Write($pb, 0, $pb.Length); $ss2.Close()
-                    try {
-                        $rp2  = $rq2.GetResponse()
-                        $tokJ = (New-Object System.IO.StreamReader($rp2.GetResponseStream())).ReadToEnd() | ConvertFrom-Json
-                        $rp2.Close()
-                        if ($tokJ.access_token) {
-                            $sync.DeviceToken = "Bearer $($tokJ.access_token)"
-                            $dcForm.Close()
-                        }
-                    } catch [System.Net.WebException] {
-                        $ex2 = $_.Exception
-                        if ($ex2.Response) {
-                            $ej2 = (New-Object System.IO.StreamReader($ex2.Response.GetResponseStream())).ReadToEnd() | ConvertFrom-Json
-                            $ex2.Response.Close()
-                            switch ($ej2.error) {
-                                'authorization_pending' {}
-                                'slow_down'             { $pollTimer.Interval += 5000 }
-                                default {
-                                    $sync.DeviceError = "$($ej2.error): $($ej2.error_description)"
-                                    $dcForm.Close()
-                                }
-                            }
-                        }
-                    }
-                } catch {}
-            })
-
-            $dcForm.Add_Shown({ $pollTimer.Start() })
-            $dcForm.Add_FormClosed({ $pollTimer.Stop() })
-            [void]$dcForm.ShowDialog()
-            $pollTimer.Dispose()
-            $dcForm.Dispose()
-
-            if ($sync.DeviceCancel -or (-not $sync.DeviceToken -and -not $sync.DeviceError)) {
-                & $logLine "Modern Auth: sign-in cancelled."
-                return $null
-            }
-            if ($sync.DeviceError) {
-                & $logLine "Modern Auth: sign-in error — $($sync.DeviceError)"
-                $sync.DeviceError = $null
-                return $null
-            }
-            & $logLine "Modern Auth: access token acquired."
-            $tok = $sync.DeviceToken; $sync.DeviceToken = $null
-            $sync.LastToken       = $tok
+            $signIn = Invoke-DeviceCodeSignIn -ClientId $officeClientId -Scope $ewsScope -Tenant $tenant -Log { param($t) & $logLine "Modern Auth: $t" }
+            if (-not $signIn.Token) { return $null }
+            $sync.LastToken       = $signIn.Token
             $sync.LastTokenExpiry = (Get-Date).AddMinutes(55)
-            return $tok
+            return $signIn.Token
 
         } else {
             # ── Authorization Code Flow + PKCE ────────────────────────────────
@@ -2438,96 +2387,13 @@ $btnAddTests.Add_Click({
             # Token absent or expired — re-acquire
             if ($radDCF.Checked) {
                 # ── Device Code Flow ─────────────────────────────────────────
-                $dcClientId2 = 'd3590ed6-52b3-4102-aeff-aad2292ab01c'   # Microsoft Office (public client)
-                $dcUrl2 = 'https://login.microsoftonline.com/common/oauth2/v2.0/devicecode'
-                $dtUrl2 = 'https://login.microsoftonline.com/common/oauth2/v2.0/token'
-                $dcBytes2 = [System.Text.Encoding]::UTF8.GetBytes(
-                    "client_id=$([Uri]::EscapeDataString($dcClientId2))&scope=$([Uri]::EscapeDataString($maScope))")
-                $dcJson2 = $null
-                try {
-                    $rqD = [System.Net.HttpWebRequest]::Create($dcUrl2)
-                    $rqD.Method = "POST"; $rqD.ContentType = "application/x-www-form-urlencoded"
-                    $rqD.ContentLength = $dcBytes2.Length; $rqD.Timeout = 15000
-                    $ssD = $rqD.GetRequestStream(); $ssD.Write($dcBytes2, 0, $dcBytes2.Length); $ssD.Close()
-                    $rpD = $rqD.GetResponse()
-                    $dcJson2 = (New-Object System.IO.StreamReader($rpD.GetResponseStream())).ReadToEnd() | ConvertFrom-Json
-                    $rpD.Close()
-                } catch {
-                    [System.Windows.Forms.MessageBox]::Show(
-                        "Device code request failed:`n$($_.Exception.Message)", "Auth Error",
+                $signIn = Invoke-DeviceCodeSignIn -ClientId 'd3590ed6-52b3-4102-aeff-aad2292ab01c' -Scope $maScope -Tenant (Get-MailTenant $txtEmail.Text.Trim()) -Title 'Sign in to Microsoft  —  Additional Tests'
+                if ($signIn.Error) {
+                    [System.Windows.Forms.MessageBox]::Show("Sign-in error: $($signIn.Error)", "Auth Error",
                         [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
-                    return
                 }
-                $dcUserCode2   = $dcJson2.user_code
-                $dcDevCode2    = $dcJson2.device_code
-                $dcVerify2     = if ($dcJson2.verification_uri) { $dcJson2.verification_uri } else { $dcJson2.verification_url }
-                $dcPoll2       = [int]$dcJson2.interval; if ($dcPoll2 -lt 5) { $dcPoll2 = 5 }
-                # Use hashtable to share state with timer/button closures (plain variables don't mutate across scriptblock scopes)
-                $dcState = @{ Tok = $null; Err = $null; Cancel = $false }
-
-                $dcF2 = New-Object System.Windows.Forms.Form
-                $dcF2.Text            = "Sign in to Microsoft  —  Additional Tests"
-                $dcF2.Size            = New-Object System.Drawing.Size(440, 210)
-                $dcF2.StartPosition   = [System.Windows.Forms.FormStartPosition]::CenterScreen
-                $dcF2.MinimizeBox     = $false
-                $dcF2.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
-                $dL1 = New-Object System.Windows.Forms.Label;    $dL1.Text = "1.  Open a browser and go to:"; $dL1.Location = New-Object System.Drawing.Point(12,14); $dL1.AutoSize = $true
-                $dLnk = New-Object System.Windows.Forms.LinkLabel; $dLnk.Text = $dcVerify2; $dLnk.Location = New-Object System.Drawing.Point(28,34); $dLnk.AutoSize = $true
-                $dLnk.Add_LinkClicked({ [System.Diagnostics.Process]::Start($dLnk.Text) })
-                $dL2 = New-Object System.Windows.Forms.Label;    $dL2.Text = "2.  Enter this code:"; $dL2.Location = New-Object System.Drawing.Point(12,62); $dL2.AutoSize = $true
-                $dCodeLbl = New-Object System.Windows.Forms.Label; $dCodeLbl.Text = $dcUserCode2
-                $dCodeLbl.Font = New-Object System.Drawing.Font("Consolas",22,[System.Drawing.FontStyle]::Bold)
-                $dCodeLbl.Location = New-Object System.Drawing.Point(28,80); $dCodeLbl.AutoSize = $true; $dCodeLbl.ForeColor = [System.Drawing.Color]::DarkBlue
-                $dCopy = New-Object System.Windows.Forms.Button; $dCopy.Text = "Copy"; $dCopy.Location = New-Object System.Drawing.Point(340,82); $dCopy.Size = New-Object System.Drawing.Size(72,26)
-                $dCopy.Add_Click({ [System.Windows.Forms.Clipboard]::SetText($dcUserCode2) })
-                $dWait = New-Object System.Windows.Forms.Label;  $dWait.Text = "Waiting for sign-in…"; $dWait.Location = New-Object System.Drawing.Point(12,144); $dWait.AutoSize = $true; $dWait.ForeColor = [System.Drawing.Color]::Gray
-                $dCancelBtn = New-Object System.Windows.Forms.Button; $dCancelBtn.Text = "Cancel"; $dCancelBtn.Location = New-Object System.Drawing.Point(340,140); $dCancelBtn.Size = New-Object System.Drawing.Size(72,26)
-                $dCancelBtn.Add_Click({ $dcState.Cancel = $true; $dcF2.Close() })
-                $dcF2.Controls.AddRange(@($dL1,$dLnk,$dL2,$dCodeLbl,$dCopy,$dWait,$dCancelBtn))
-
-                $dpTimer = New-Object System.Windows.Forms.Timer; $dpTimer.Interval = $dcPoll2 * 1000
-                $dpTimer.Add_Tick({
-                    if ($dcState.Tok -or $dcState.Err -or $dcState.Cancel) { return }
-                    $pb2 = [System.Text.Encoding]::UTF8.GetBytes(
-                        "grant_type=urn:ietf:params:oauth:grant-type:device_code" +
-                        "&client_id=$([Uri]::EscapeDataString($dcClientId2))" +
-                        "&device_code=$([Uri]::EscapeDataString($dcDevCode2))")
-                    try {
-                        $rq2 = [System.Net.HttpWebRequest]::Create($dtUrl2)
-                        $rq2.Method = "POST"; $rq2.ContentType = "application/x-www-form-urlencoded"
-                        $rq2.ContentLength = $pb2.Length; $rq2.Timeout = 4000
-                        $ss2 = $rq2.GetRequestStream(); $ss2.Write($pb2, 0, $pb2.Length); $ss2.Close()
-                        try {
-                            $rp2  = $rq2.GetResponse()
-                            $tj2  = (New-Object System.IO.StreamReader($rp2.GetResponseStream())).ReadToEnd() | ConvertFrom-Json
-                            $rp2.Close()
-                            if ($tj2.access_token) { $dcState.Tok = "Bearer $($tj2.access_token)"; $dcF2.Close() }
-                        } catch [System.Net.WebException] {
-                            $ex2 = $_.Exception
-                            if ($ex2.Response) {
-                                $ej2 = (New-Object System.IO.StreamReader($ex2.Response.GetResponseStream())).ReadToEnd() | ConvertFrom-Json
-                                $ex2.Response.Close()
-                                switch ($ej2.error) {
-                                    'authorization_pending' {}
-                                    'slow_down'             { $dpTimer.Interval += 5000 }
-                                    default                 { $dcState.Err = "$($ej2.error): $($ej2.error_description)"; $dcF2.Close() }
-                                }
-                            }
-                        }
-                    } catch {}
-                })
-                $dcF2.Add_Shown({ $dpTimer.Start() })
-                $dcF2.Add_FormClosed({ $dpTimer.Stop() })
-                [void]$dcF2.ShowDialog()
-                $dpTimer.Dispose(); $dcF2.Dispose()
-
-                if ($dcState.Cancel -or (-not $dcState.Tok -and -not $dcState.Err)) { return }
-                if ($dcState.Err) {
-                    [System.Windows.Forms.MessageBox]::Show("Sign-in error: $($dcState.Err)", "Auth Error",
-                        [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
-                    return
-                }
-                $authHeader             = $dcState.Tok
+                if (-not $signIn.Token) { return }
+                $authHeader             = $signIn.Token
                 $script:LastToken       = $authHeader
                 $script:LastTokenExpiry = (Get-Date).AddMinutes(55)
 
@@ -3393,150 +3259,12 @@ $script:HybridTestScript = {
         & $logLine ""
         & $logLine "Exchange Online verification (Test-MigrationServerAvailability):"
 
-        $clientId = 'fb78d390-0c51-40cd-8e17-fdbfab77341b'   # 'Microsoft Exchange REST API Based Powershell' public client
-        $scope    = 'https://outlook.office365.com/.default offline_access'
-        $dcUrl    = 'https://login.microsoftonline.com/organizations/oauth2/v2.0/devicecode'
-        $tokenUrl = 'https://login.microsoftonline.com/organizations/oauth2/v2.0/token'
-
-        & $logLine "EXO: requesting device code…"
-        $dcJson = $null
-        try {
-            $dcBytes = [System.Text.Encoding]::UTF8.GetBytes(
-                "client_id=$([Uri]::EscapeDataString($clientId))&scope=$([Uri]::EscapeDataString($scope))")
-            $rq = [System.Net.HttpWebRequest]::Create($dcUrl)
-            $rq.Method = "POST"; $rq.ContentType = "application/x-www-form-urlencoded"
-            $rq.ContentLength = $dcBytes.Length; $rq.Timeout = 15000
-            $ss = $rq.GetRequestStream(); $ss.Write($dcBytes, 0, $dcBytes.Length); $ss.Close()
-            $rp = $rq.GetResponse()
-            $dcJson = (New-Object System.IO.StreamReader($rp.GetResponseStream())).ReadToEnd() | ConvertFrom-Json
-            $rp.Close()
-        } catch {
-            & $logLine "EXO: device code request failed — $($_.Exception.Message)"
-        }
-
-        $exoToken = $null
-        if ($dcJson) {
-            $userCode   = $dcJson.user_code
-            $deviceCode = $dcJson.device_code
-            $verifyUri  = if ($dcJson.verification_uri) { $dcJson.verification_uri } else { $dcJson.verification_url }
-            $pollSec    = [int]$dcJson.interval; if ($pollSec -lt 5) { $pollSec = 5 }
-            & $logLine "EXO: visit $verifyUri — enter code: $userCode  (sign in as an Exchange admin)"
-
-            $sync.DeviceToken  = $null
-            $sync.DeviceError  = $null
-            $sync.DeviceCancel = $false
-
-            $dcForm = New-Object System.Windows.Forms.Form
-            $dcForm.Text            = "Sign in to Microsoft  —  Exchange Online"
-            $dcForm.Size            = New-Object System.Drawing.Size(440, 210)
-            $dcForm.StartPosition   = [System.Windows.Forms.FormStartPosition]::CenterScreen
-            $dcForm.MinimizeBox     = $false
-            $dcForm.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
-
-            $lbl1 = New-Object System.Windows.Forms.Label
-            $lbl1.Text     = "1.  Open a browser and go to:"
-            $lbl1.Location = New-Object System.Drawing.Point(12, 14)
-            $lbl1.AutoSize = $true
-
-            $lnk = New-Object System.Windows.Forms.LinkLabel
-            $lnk.Text     = $verifyUri
-            $lnk.Location = New-Object System.Drawing.Point(28, 34)
-            $lnk.AutoSize = $true
-            $lnk.Add_LinkClicked({ [System.Diagnostics.Process]::Start($lnk.Text) })
-
-            $lbl2 = New-Object System.Windows.Forms.Label
-            $lbl2.Text     = "2.  Enter this code (sign in as an Exchange admin):"
-            $lbl2.Location = New-Object System.Drawing.Point(12, 62)
-            $lbl2.AutoSize = $true
-
-            $lblCode = New-Object System.Windows.Forms.Label
-            $lblCode.Text      = $userCode
-            $lblCode.Font      = New-Object System.Drawing.Font("Consolas", 22, [System.Drawing.FontStyle]::Bold)
-            $lblCode.Location  = New-Object System.Drawing.Point(28, 80)
-            $lblCode.AutoSize  = $true
-            $lblCode.ForeColor = [System.Drawing.Color]::DarkBlue
-
-            $btnCopy = New-Object System.Windows.Forms.Button
-            $btnCopy.Text     = "Copy"
-            $btnCopy.Location = New-Object System.Drawing.Point(340, 82)
-            $btnCopy.Size     = New-Object System.Drawing.Size(72, 26)
-            $btnCopy.Add_Click({ [System.Windows.Forms.Clipboard]::SetText($userCode) })
-
-            $lblWait = New-Object System.Windows.Forms.Label
-            $lblWait.Text      = "Waiting for sign-in…"
-            $lblWait.Location  = New-Object System.Drawing.Point(12, 144)
-            $lblWait.AutoSize  = $true
-            $lblWait.ForeColor = [System.Drawing.Color]::Gray
-
-            $btnCancelDC = New-Object System.Windows.Forms.Button
-            $btnCancelDC.Text     = "Cancel"
-            $btnCancelDC.Location = New-Object System.Drawing.Point(340, 140)
-            $btnCancelDC.Size     = New-Object System.Drawing.Size(72, 26)
-            $btnCancelDC.Add_Click({ $sync.DeviceCancel = $true; $dcForm.Close() })
-
-            $dcForm.Controls.AddRange(@($lbl1, $lnk, $lbl2, $lblCode, $btnCopy, $lblWait, $btnCancelDC))
-
-            $pollTimer = New-Object System.Windows.Forms.Timer
-            $pollTimer.Interval = $pollSec * 1000
-            $pollTimer.Add_Tick({
-                if ($sync.DeviceToken -or $sync.DeviceError -or $sync.DeviceCancel) { return }
-                $pb = [System.Text.Encoding]::UTF8.GetBytes(
-                    "grant_type=urn:ietf:params:oauth:grant-type:device_code" +
-                    "&client_id=$([Uri]::EscapeDataString($clientId))" +
-                    "&device_code=$([Uri]::EscapeDataString($deviceCode))")
-                try {
-                    $rq2 = [System.Net.HttpWebRequest]::Create($tokenUrl)
-                    $rq2.Method        = "POST"
-                    $rq2.ContentType   = "application/x-www-form-urlencoded"
-                    $rq2.ContentLength = $pb.Length
-                    $rq2.Timeout       = 4000
-                    $ss2 = $rq2.GetRequestStream(); $ss2.Write($pb, 0, $pb.Length); $ss2.Close()
-                    try {
-                        $rp2  = $rq2.GetResponse()
-                        $tokJ = (New-Object System.IO.StreamReader($rp2.GetResponseStream())).ReadToEnd() | ConvertFrom-Json
-                        $rp2.Close()
-                        if ($tokJ.access_token) {
-                            $sync.DeviceToken = "Bearer $($tokJ.access_token)"
-                            $dcForm.Close()
-                        }
-                    } catch [System.Net.WebException] {
-                        $ex2 = $_.Exception
-                        if ($ex2.Response) {
-                            $ej2 = (New-Object System.IO.StreamReader($ex2.Response.GetResponseStream())).ReadToEnd() | ConvertFrom-Json
-                            $ex2.Response.Close()
-                            switch ($ej2.error) {
-                                'authorization_pending' {}
-                                'slow_down'             { $pollTimer.Interval += 5000 }
-                                default {
-                                    $sync.DeviceError = "$($ej2.error): $($ej2.error_description)"
-                                    $dcForm.Close()
-                                }
-                            }
-                        }
-                    }
-                } catch {}
-            })
-
-            $dcForm.Add_Shown({ $pollTimer.Start() })
-            $dcForm.Add_FormClosed({ $pollTimer.Stop() })
-            [void]$dcForm.ShowDialog()
-            $pollTimer.Dispose()
-            $dcForm.Dispose()
-
-            if ($sync.DeviceCancel -or (-not $sync.DeviceToken -and -not $sync.DeviceError)) {
-                & $logLine "EXO: sign-in cancelled."
-                & $addRow "EXO sign-in" "SKIP" "Sign-in cancelled — Exchange Online verification skipped"
-            } elseif ($sync.DeviceError) {
-                & $logLine "EXO: sign-in error — $($sync.DeviceError)"
-                & $addRow "EXO sign-in" "FAIL" $sync.DeviceError
-                $sync.DeviceError = $null
-            } else {
-                $exoToken = $sync.DeviceToken; $sync.DeviceToken = $null
-                & $logLine "EXO: access token acquired."
-            }
-        } else {
-            & $addRow "EXO sign-in" "FAIL" "Device code request failed — see Log tab"
-        }
+        & $logLine "EXO: requesting device code (sign in as an Exchange admin)…"
+        $signIn = Invoke-DeviceCodeSignIn -ClientId 'fb78d390-0c51-40cd-8e17-fdbfab77341b' -Scope 'https://outlook.office365.com/.default offline_access' `
+            -Tenant 'organizations' -Title 'Sign in to Microsoft  —  Exchange Online' -As 'an Exchange admin' -Log { param($t) & $logLine "EXO: $t" }   # client: Microsoft Exchange REST API Based Powershell
+        $exoToken = $signIn.Token
+        if ($signIn.Error) { & $addRow "EXO sign-in" "FAIL" $signIn.Error }
+        elseif (-not $exoToken) { & $addRow "EXO sign-in" "SKIP" "Sign-in cancelled — Exchange Online verification skipped" }
 
         if ($exoToken -and -not $sync.Cancel) {
             # Tenant ID + admin UPN from the token claims
@@ -3720,9 +3448,6 @@ $hybBtnTest.Add_Click({
         Open         = $false
         Queue        = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
         RowQueue     = [System.Collections.Concurrent.ConcurrentQueue[hashtable]]::new()
-        DeviceToken  = $null
-        DeviceError  = $null
-        DeviceCancel = $false
     })
     $script:HybSync = $sync
 
@@ -4282,77 +4007,14 @@ function Get-OnPremEwsUrl {
 
 # Device-code sign-in for an Exchange Online EWS token (UI thread). Returns "Bearer …" or $null.
 function Get-ExoEwsToken {
-    $clientId = 'd3590ed6-52b3-4102-aeff-aad2292ab01c'   # Microsoft Office (public client)
-    $scope    = 'https://outlook.office365.com/EWS.AccessAsUser.All offline_access'
-    $dcUrl    = 'https://login.microsoftonline.com/organizations/oauth2/v2.0/devicecode'
-    $tkUrl    = 'https://login.microsoftonline.com/organizations/oauth2/v2.0/token'
-    $dcJson = $null
-    Add-FbLog "Exchange Online sign-in: device code flow" 'step'
-    Add-FbLog "  client_id : $clientId  (Microsoft Office, public client)" 'dim'
-    Add-FbLog "  scope     : $scope" 'dim'
-    Add-FbLog "  POST $dcUrl" 'dim'
-    try {
-        $b = [System.Text.Encoding]::UTF8.GetBytes("client_id=$([Uri]::EscapeDataString($clientId))&scope=$([Uri]::EscapeDataString($scope))")
-        $rq = [System.Net.HttpWebRequest]::Create($dcUrl); $rq.Method = 'POST'; $rq.ContentType = 'application/x-www-form-urlencoded'; $rq.ContentLength = $b.Length; $rq.Timeout = 15000
-        $s = $rq.GetRequestStream(); $s.Write($b, 0, $b.Length); $s.Close()
-        $rp = $rq.GetResponse(); $dcJson = (New-Object System.IO.StreamReader($rp.GetResponseStream())).ReadToEnd() | ConvertFrom-Json; $rp.Close()
-        Add-FbLog "  GetLastError=0; httpStatus=200. device code issued, valid $($dcJson.expires_in)s, poll every $($dcJson.interval)s" 'ok'
-    } catch {
-        Add-FbLog "  device code request failed: $($_.Exception.Message)" 'fail'
-        [System.Windows.Forms.MessageBox]::Show("Device code request failed:`n$($_.Exception.Message)", "Auth Error", 0, 16) | Out-Null
-        return $null
+    Add-FbLog "Exchange Online sign-in: device code flow (Microsoft Office, public client)" 'step'
+    $signIn = Invoke-DeviceCodeSignIn -ClientId 'd3590ed6-52b3-4102-aeff-aad2292ab01c' -Scope 'https://outlook.office365.com/EWS.AccessAsUser.All offline_access' `
+        -Tenant 'organizations' -Title 'Sign in to Exchange Online (EWS)' -As 'the EXO mailbox user' -Log { param($t) Add-FbLog "  $t" 'dim' }
+    if ($signIn.Error) {
+        Add-FbLog "  Sign-in failed." 'fail'
+        [System.Windows.Forms.MessageBox]::Show("Sign-in error: $($signIn.Error)", "Auth Error", 0, 16) | Out-Null
     }
-    $st = @{ Tok = $null; Err = $null; Cancel = $false }
-    $uc = $dcJson.user_code; $dcode = $dcJson.device_code
-    $vuri = if ($dcJson.verification_uri) { $dcJson.verification_uri } else { $dcJson.verification_url }
-    $poll = [int]$dcJson.interval; if ($poll -lt 5) { $poll = 5 }
-
-    $f = New-Object System.Windows.Forms.Form
-    $f.Text = "Sign in to Exchange Online (EWS)"; $f.Size = New-Object System.Drawing.Size(450, 210)
-    $f.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen; $f.MinimizeBox = $false
-    $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
-    $l1 = New-Object System.Windows.Forms.Label; $l1.Text = "1.  Open a browser and go to:"; $l1.Location = New-Object System.Drawing.Point(12, 14); $l1.AutoSize = $true
-    $lnk = New-Object System.Windows.Forms.LinkLabel; $lnk.Text = $vuri; $lnk.Location = New-Object System.Drawing.Point(28, 34); $lnk.AutoSize = $true
-    $lnk.Add_LinkClicked({ [System.Diagnostics.Process]::Start($lnk.Text) })
-    $l2 = New-Object System.Windows.Forms.Label; $l2.Text = "2.  Enter this code (sign in as the EXO mailbox user):"; $l2.Location = New-Object System.Drawing.Point(12, 62); $l2.AutoSize = $true
-    $lc = New-Object System.Windows.Forms.Label; $lc.Text = $uc; $lc.Font = New-Object System.Drawing.Font("Consolas", 22, [System.Drawing.FontStyle]::Bold); $lc.Location = New-Object System.Drawing.Point(28, 80); $lc.AutoSize = $true; $lc.ForeColor = [System.Drawing.Color]::DarkBlue
-    $bc = New-Object System.Windows.Forms.Button; $bc.Text = "Copy"; $bc.Location = New-Object System.Drawing.Point(348, 82); $bc.Size = New-Object System.Drawing.Size(72, 26)
-    $bc.Add_Click({ [System.Windows.Forms.Clipboard]::SetText($uc) })
-    $lw = New-Object System.Windows.Forms.Label; $lw.Text = "Waiting for sign-in…"; $lw.Location = New-Object System.Drawing.Point(12, 144); $lw.AutoSize = $true; $lw.ForeColor = [System.Drawing.Color]::Gray
-    $bx = New-Object System.Windows.Forms.Button; $bx.Text = "Cancel"; $bx.Location = New-Object System.Drawing.Point(348, 140); $bx.Size = New-Object System.Drawing.Size(72, 26)
-    $bx.Add_Click({ $st.Cancel = $true; $f.Close() })
-    $f.Controls.AddRange(@($l1, $lnk, $l2, $lc, $bc, $lw, $bx))
-    $t = New-Object System.Windows.Forms.Timer; $t.Interval = $poll * 1000
-    $t.Add_Tick({
-        if ($st.Tok -or $st.Err -or $st.Cancel) { return }
-        $pb = [System.Text.Encoding]::UTF8.GetBytes("grant_type=urn:ietf:params:oauth:grant-type:device_code&client_id=$([Uri]::EscapeDataString($clientId))&device_code=$([Uri]::EscapeDataString($dcode))")
-        try {
-            $rq2 = [System.Net.HttpWebRequest]::Create($tkUrl); $rq2.Method = 'POST'; $rq2.ContentType = 'application/x-www-form-urlencoded'; $rq2.ContentLength = $pb.Length; $rq2.Timeout = 4000
-            $s2 = $rq2.GetRequestStream(); $s2.Write($pb, 0, $pb.Length); $s2.Close()
-            try {
-                $rp2 = $rq2.GetResponse(); $tj = (New-Object System.IO.StreamReader($rp2.GetResponseStream())).ReadToEnd() | ConvertFrom-Json; $rp2.Close()
-                if ($tj.access_token) { $st.Tok = "Bearer $($tj.access_token)"; $f.Close() }
-            } catch [System.Net.WebException] {
-                $e2 = $_.Exception
-                if ($e2.Response) {
-                    $ej = (New-Object System.IO.StreamReader($e2.Response.GetResponseStream())).ReadToEnd() | ConvertFrom-Json; $e2.Response.Close()
-                    switch ($ej.error) { 'authorization_pending' {} 'slow_down' { $t.Interval += 5000 } default { $st.Err = "$($ej.error): $($ej.error_description)"; $f.Close() } }
-                }
-            }
-        } catch {}
-    })
-    $f.Add_Shown({ $t.Start() }); $f.Add_FormClosed({ $t.Stop() })
-    Add-FbLog "  user_code = $uc  —  waiting for sign-in at $vuri" 'dim'
-    [void]$f.ShowDialog(); $t.Dispose(); $f.Dispose()
-    if ($st.Err) {
-        Add-FbLog "  sign-in error: $($st.Err)" 'fail'
-        [System.Windows.Forms.MessageBox]::Show("Sign-in error: $($st.Err)", "Auth Error", 0, 16) | Out-Null
-    } elseif ($st.Cancel) {
-        Add-FbLog "  sign-in cancelled by user." 'warn'
-    } elseif ($st.Tok) {
-        Add-FbLog "  access token acquired (POST $tkUrl)." 'ok'
-    }
-    return $st.Tok
+    return $signIn.Token
 }
 
 $fbForm = New-Object System.Windows.Forms.Form
