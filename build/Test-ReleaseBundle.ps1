@@ -75,7 +75,7 @@ foreach ($d in Get-ChildItem $Repo -Directory | Where-Object { Test-Path (Join-P
     $v = Get-ToolVersion -Path (Join-Path $d.FullName $meta.Main)
     $fehler = ''
     $n = try { & (Join-Path $Repo 'build\Get-ReleaseNotes.ps1') -Tool $d.Name -Version $v -Repo $Repo } catch { $fehler = $_.Exception.Message }
-    Ok (-not $fehler -and (-not $meta.Changes -or $n -match "(?m)^\*\*Neu in $([regex]::Escape($v)):\*\*\n- ")) "$($d.Name) ${v}: nennt, was neu ist $fehler"
+    Ok ($meta.Changes -and -not $fehler -and $n -match "(?m)^\*\*Neu in $([regex]::Escape($v)):\*\*\n- ") "$($d.Name) ${v}: nennt, was neu ist $fehler"
 }
 $alt = try { & (Join-Path $Repo 'build\Get-ReleaseNotes.ps1') -Tool ExchangeTester -Version 9.9.9 -Repo $Repo; $true } catch { $false }
 Ok (-not $alt) 'Gegenprobe: Notizen einer anderen Version werden abgelehnt'
