@@ -8,7 +8,8 @@
       - Fehler ohne Abbruch, abbrechender Fehler: "Nicht pruefbar" mit Grund und Prüfpunkten,
       - Cmdlet fehlt: n.a. statt OK,
       - Regelabfrage gescheitert: Befunde der Policy werden nicht zu Info herabgestuft,
-      - DNS: "gibt es nicht" bleibt ein Befund, eine Zeitüberschreitung nicht.
+      - DNS: "gibt es nicht" bleibt ein Befund, eine Zeitüberschreitung nicht,
+      - DMARC wertet nur p, nicht sp; DKIM nennt je Domäne, ob es aktiviert ist, auch ohne Eintrag.
     Dazu der Abschnitt Impersonation aus Invoke-EopHardening: Lesefehler ist keine fehlende Lizenz.
 
 .PARAMETER Skript
@@ -31,7 +32,7 @@ function Check([string]$Name, $Ok) {
 }
 
 # Alle Abfragen des Skripts nachbilden: leer, außer es ist eine Antwort oder ein Fehler hinterlegt.
-$global:EopAntwort = @{}; $global:EopFehler = @{}
+$global:EopAntwort = @{}; $global:EopFehler = @{}; $global:EopTxt = @{}
 $baum = [System.Management.Automation.Language.Parser]::ParseFile($Skript, [ref]$null, [ref]$null)
 $aufrufe = $baum.FindAll({ param($a) $a -is [System.Management.Automation.Language.CommandAst] -and $a.GetCommandName() -eq 'Invoke-SafeCommand' }, $true)
 $cmdlets = @(foreach ($a in $aufrufe) {
@@ -48,6 +49,7 @@ function global:Get-ConnectionInformation { }
 function global:Resolve-DnsName {
     [CmdletBinding()] param($Name, $Type)
     if ($global:EopFehler['DNS']) { throw (New-Object System.ComponentModel.Win32Exception $global:EopFehler['DNS']) }
+    if ($Type -eq 'TXT' -and $global:EopTxt[$Name]) { [pscustomobject]@{ QueryType = 'TXT'; Strings = @($global:EopTxt[$Name]) } }
 }
 $ziel = Join-Path ([IO.Path]::GetTempPath()) ("eop-test-{0}" -f [guid]::NewGuid())
 function Invoke-Audit { @(& $Skript -SkipConnect -OutputFolder $ziel -CustomerName Test 3>$null 6>$null) }
@@ -88,7 +90,29 @@ try {
     Check 'Bericht zeigt die Zahl der offenen Abfragen' ([IO.File]::ReadAllText($html.FullName) -match "Nicht pr&uuml;fbar: $($offen.Count)<")
     if ($Bericht) { Copy-Item $html.FullName $Bericht }
 
-    # 3. Jede Abfrage des Skripts hat eine Zuordnung zu Prüfpunkten
+    # 3. DMARC und DKIM je Domäne
+    $global:EopFehler = @{}; $global:EopTxt = @{}
+    $dm = [ordered]@{ 'a.test' = 'v=DMARC1; p=none; sp=reject'; 'b.test' = 'v=DMARC1; p=reject; sp=none'; 'c.test' = 'v=DMARC1;p = Reject'; 'd.test' = 'v=DMARC1; p=quarantine; sp=reject;'; 'e.test' = 'v=DMARC1; sp=reject; p=reject' }
+    foreach ($k in $dm.Keys) { $global:EopTxt["_dmarc.$k"] = $dm[$k] }
+    $global:EopAntwort['Get-AcceptedDomain'] = @(@($dm.Keys) + 'firma.onmicrosoft.com' | ForEach-Object { [pscustomobject]@{ DomainName = $_; DomainType = 'Authoritative' } })
+    $global:EopAntwort['Get-DkimSigningConfig'] = @(
+        [pscustomobject]@{ Domain = 'a.test'; Enabled = $true; Status = 'Valid' }, [pscustomobject]@{ Domain = 'b.test'; Enabled = $false; Status = 'Valid' }
+        [pscustomobject]@{ Domain = 'c.test'; Enabled = $true; Status = 'CnameMissing' }, [pscustomobject]@{ Domain = 'd.test'; Enabled = $true })
+    $r = Invoke-Audit
+    function Wert($Id, $Domain) { @(Get-Befund $r $Id | Where-Object { $_.Objekt -eq $Domain }) }
+    Check 'DMARC: sp=reject zählt nicht als p=reject' ((Wert 'AUTH-06' 'a.test').Bewertung -eq 'Verbesserung empfohlen' -and (Wert 'AUTH-06' 'd.test').Bewertung -eq 'Verbesserung empfohlen')
+    Check 'DMARC: p=reject ist OK, auch mit Leerzeichen und hinter sp' (@('b.test', 'c.test', 'e.test' | Where-Object { (Wert 'AUTH-06' $_).Bewertung -ne 'OK' }).Count -eq 0)
+    Check 'DKIM aktiviert und gültig: OK' ((Wert 'AUTH-04' 'a.test').Bewertung -eq 'OK' -and (Wert 'AUTH-04' 'a.test').IstWert -eq 'Aktiviert: ja, Status: Valid')
+    Check 'DKIM nicht aktiviert: kritisch' ((Wert 'AUTH-04' 'b.test').Bewertung -eq 'Kritisch' -and (Wert 'AUTH-04' 'b.test').IstWert -match '^Aktiviert: nein')
+    Check 'DKIM aktiviert, CNAME fehlt: kritisch' ((Wert 'AUTH-04' 'c.test').Bewertung -eq 'Kritisch')
+    Check 'DKIM aktiviert, Status unbekannt: nicht OK' ((Wert 'AUTH-04' 'd.test').Bewertung -eq 'Verbesserung empfohlen' -and (Wert 'AUTH-04' 'd.test').IstWert -match 'unbekannt')
+    Check 'DKIM ohne Eintrag: kritisch' ((Wert 'AUTH-04' 'e.test').Bewertung -eq 'Kritisch')
+    Check 'DKIM: genau ein Befund je Domäne' (@($dm.Keys | Where-Object { @(Wert 'AUTH-04' $_).Count -ne 1 }).Count -eq 0)
+    Check 'DKIM: onmicrosoft.com ohne Eintrag wird nicht bemängelt' (@(Wert 'AUTH-04' 'firma.onmicrosoft.com').Count -eq 0)
+    $global:EopFehler['Get-DkimSigningConfig'] = 'fehler'; $r = Invoke-Audit
+    Check 'DKIM-Abfrage gescheitert: keine Aussage je Domäne' (@(Get-Befund $r 'AUTH-04').Count -eq 0)
+
+    # 4. Jede Abfrage des Skripts hat eine Zuordnung zu Prüfpunkten
     $tabelle = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.AssignmentStatementAst] -and $a.Left.Extent.Text -eq '$script:QueryChecks' }, $true)
     $namen = @($aufrufe | ForEach-Object { $_.CommandElements[1] } | Where-Object { $_ -is [System.Management.Automation.Language.StringConstantExpressionAst] } | ForEach-Object { $_.Value })
     $bekannt = if ($tabelle) { $tabelle.Right.Expression.SafeGetValue().Keys } else { @() }

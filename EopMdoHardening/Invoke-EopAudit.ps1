@@ -1727,13 +1727,22 @@ if ($null -ne $dkim) {
         $status  = Get-SafeProperty $d 'Status'
         $isOnMs  = ([string]$d.Domain -like '*.onmicrosoft.com')
 
+        # Eingeschaltet allein genuegt nicht: Ohne die CNAMEs im DNS kann kein Empfaenger pruefen.
         $rate = 'Kritisch'
-        if ($enabled -eq $true) { $rate = 'OK' }
+        $onText = 'nein'
+        if ($enabled -eq $true) {
+            $onText = 'ja'
+            $rate = 'Verbesserung empfohlen'
+            if ([string]$status -eq 'Valid') { $rate = 'OK' }
+            if ([string]$status -in @('CnameMissing', 'NoDKIMKeys')) { $rate = 'Kritisch' }
+        }
         if ($isOnMs) { $rate = 'Info' }
+        $statusText = [string]$status
+        if (-not $statusText) { $statusText = 'unbekannt' }
 
         Add-Finding -Id 'AUTH-04' -Category 'E-Mail-Authentifizierung' -Check 'DKIM aktiv' `
-            -Scope ([string]$d.Domain) -Actual ('Enabled=' + $enabled + ', Status=' + $status) `
-            -Expected 'Enabled=True, Status=Valid' -Rating $rate `
+            -Scope ([string]$d.Domain) -Actual ('Aktiviert: ' + $onText + ', Status: ' + $statusText) `
+            -Expected 'Aktiviert: ja, Status: Valid' -Rating $rate `
             -Note 'Ohne Custom-Domain-DKIM haengt DMARC allein an SPF - und SPF bricht bei jeder Weiterleitung.'
 
         $k1 = Get-SafeProperty $d 'Selector1KeySize'
@@ -1746,6 +1755,18 @@ if ($null -ne $dkim) {
                 -Expected '2048 (beide Selektoren)' -Rating $rate `
                 -Note 'Eigene Empfehlung, kein MS-Zitat. Set-DkimSigningConfig hat KEIN -KeySize; Umstellung nur ueber Rotate-DkimSigningConfig, und zwar zweimal.'
         }
+    }
+}
+# Domaenen ohne DKIM-Eintrag liefert Get-DkimSigningConfig gar nicht.
+if ($null -ne $acceptedDomains -and -not (Test-QueryMissing 'Get-DkimSigningConfig')) {
+    $dkimDomains = @($dkim | Where-Object { $null -ne $_ } | ForEach-Object { [string]$_.Domain })
+    foreach ($d in $acceptedDomains) {
+        $dn = [string]$d.DomainName
+        if ($dn -like '*.onmicrosoft.com' -or $dkimDomains -contains $dn) { continue }
+        Add-Finding -Id 'AUTH-04' -Category 'E-Mail-Authentifizierung' -Check 'DKIM aktiv' `
+            -Scope $dn -Actual 'Aktiviert: nein, kein DKIM-Eintrag vorhanden' `
+            -Expected 'Aktiviert: ja, Status: Valid' -Rating 'Kritisch' `
+            -Note 'Exchange Online signiert dann nicht mit dieser Domaene. Eintrag anlegen: New-DkimSigningConfig. Versendet die Domaene keine Mails, ist DKIM nicht noetig.'
     }
 }
 
@@ -1808,8 +1829,9 @@ if ($hasResolve -and $null -ne $acceptedDomains) {
                 -Actual 'kein DMARC-Record gefunden' -Expected 'mindestens p=none, Zielzustand p=reject' -Rating 'Kritisch' `
                 -Note 'Seit Mai 2025 verlangt Microsoft DMARC von Absendern mit mehr als 5.000 Nachrichten/Tag an Consumer-Adressen.'
         } else {
+            # Nur das Tag p zaehlt: sp=reject gilt allein fuer Subdomaenen.
             $rate = 'Verbesserung empfohlen'
-            if ($dmarc -like '*p=reject*') { $rate = 'OK' }
+            if ($dmarc -match '(^|;)\s*p\s*=\s*reject\s*(;|$)') { $rate = 'OK' }
             Add-Finding -Id 'AUTH-06' -Category 'E-Mail-Authentifizierung' -Check 'DMARC-Record' -Scope $dn `
                 -Actual $dmarc -Expected 'Zielzustand p=reject' -Rating $rate
         }
