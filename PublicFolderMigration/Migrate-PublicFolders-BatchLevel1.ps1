@@ -24,6 +24,9 @@
 .PARAMETER PublicFolderPath
     Top-level folders to migrate, e.g. '\Sales','\HR'. Without it all of them.
 
+.PARAMETER MaxItemSize
+    Items larger than this are skipped and listed. Default: 48MB, as in Migrate-PublicFolders.ps1.
+
 .EXAMPLE
     .\Migrate-PublicFolders-BatchLevel1.ps1
     Asks for the folders and shows the plan.
@@ -44,7 +47,8 @@ param(
     [string]$OUforMBX,
     [switch]$SkipCertificateCheck,
     # Level-1 folders to migrate, e.g. '\Sales','\HR'. Without it all of them.
-    [string[]]$PublicFolderPath
+    [string[]]$PublicFolderPath,
+    [long]$MaxItemSize = 48MB
 )
 
 # Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
@@ -290,20 +294,32 @@ if (-not $PSBoundParameters.Count -and (Test-ToolInteractive)) {
             $name = Get-TargetMailboxName "\$($folder.Name)"
             [pscustomobject]@{ Path = "\$($folder.Name)"; Mailbox = $name; MailboxExists = [bool](Get-Mailbox -Identity $name -ErrorAction SilentlyContinue); MailEnabled = [bool]$folder.MailEnabled }
         }
+        $ews = $null
         $chosen = @($rows | Out-GridView -OutputMode Multiple -Title 'Select the folders to migrate (their subfolders are included)')
         $call = [ordered]@{}
         if ($chosen.Count) {
             $call['PublicFolderPath'] = [string[]]@($chosen | ForEach-Object { $_.Path })
             if (@($chosen | Where-Object { -not $_.MailboxExists }).Count) { $call['OUforMBX'] = Get-TargetOU -ConfigPath (Join-Path $scriptRoot 'PFMig.OU.config') }
+            $admin = Get-AdminMailboxSmtp -Identity "$env:USERDOMAIN\$env:USERNAME"
+            Load-EWSManagedAPI
+            $ews = Read-EwsUrl -MailboxSmtp $admin
+        }
+        if ($ews) {
+            $call['Url'] = $ews.Url
+            if ($ews.SkipCertificateCheck) { $call['SkipCertificateCheck'] = $true }
             Write-Host "`nPlan" -ForegroundColor Cyan
             foreach ($row in $chosen) {
                 $double = @($chosen | Where-Object { $_.Mailbox -eq $row.Mailbox }).Count -gt 1
                 $note = if ($double) { 'same mailbox as another folder' } elseif ($row.MailboxExists) { 'exists, folders are added' } else { 'new' }
                 Write-Host ("  {0,-40} -> {1}  ({2})" -f $row.Path, $row.Mailbox, $note) -ForegroundColor $(if ($double) { 'Yellow' } else { 'Gray' })
+                $below = @(Get-PublicFolder -Identity $row.Path -Recurse -ResultSize Unlimited -ErrorAction Stop | Where-Object { $_.ParentPath })
+                $size = Get-MigrationSize -Folders $below -AdminMailboxSmtp $admin -Url $ews.Url -SkipCertificateCheck:$ews.SkipCertificateCheck -MaxItemSize $MaxItemSize `
+                    -Mailbox (Get-Mailbox -Identity $row.Mailbox -ErrorAction SilentlyContinue)
+                Format-MigrationSize $size | ForEach-Object { Write-Host "      $_" }
             }
-            Write-Host '  Items over 10 MB are skipped and listed. Mail flow is not changed.'
+            Write-Host '  Mail flow is not changed.'
         }
-        if (-not $chosen.Count -or ($call.Contains('OUforMBX') -and -not $call['OUforMBX']) -or -not (Read-ToolYesNo -Prompt 'Start copying?')) {
+        if (-not $ews -or ($call.Contains('OUforMBX') -and -not $call['OUforMBX']) -or -not (Read-ToolYesNo -Prompt 'Start copying?')) {
             Write-Host 'Cancelled, nothing was changed.'
         } else {
             Write-Host ("`nNext time directly:`n  {0}`n" -f (Format-ToolCommand -Script (Split-Path $PSCommandPath -Leaf) -Arguments $call)) -ForegroundColor Cyan
@@ -313,7 +329,7 @@ if (-not $PSBoundParameters.Count -and (Test-ToolInteractive)) {
             $batchExit = $LASTEXITCODE
         }
     } catch { $runError = $_.Exception.Message; throw }
-    finally { $toolPrompted = $false; Wait-RunEnd $runError }
+    finally { $toolPrompted = $false; Restore-CertificateValidation; Wait-RunEnd $runError }
     exit $batchExit
 }
 
@@ -382,6 +398,7 @@ foreach ($folder in $level1Folders) {
     if ($Url) { $params['Url'] = $Url }
     if ($AutodiscoverUrl) { $params['AutodiscoverUrl'] = $AutodiscoverUrl }
     if ($OUforMBX) { $params['OUforMBX'] = $OUforMBX }
+    if ($PSBoundParameters.ContainsKey('MaxItemSize')) { $params['MaxItemSize'] = $MaxItemSize }
     if ($SkipCertificateCheck) { $params['SkipCertificateCheck'] = $true }
     if ($PSCmdlet.ShouldProcess($sourcePath, "Migrate to mailbox '$targetMailbox'")) {
         $params['Confirm'] = $false

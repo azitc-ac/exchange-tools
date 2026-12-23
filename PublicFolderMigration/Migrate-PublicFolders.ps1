@@ -46,7 +46,8 @@
     Account that additionally becomes Owner of the target folders.
 
 .PARAMETER MaxItemSize
-    Items larger than this are skipped and listed. Default: 10MB.
+    Items larger than this are skipped and listed. Default: 48MB. That is the largest message Exchange Web Services
+    carry with the default settings of Exchange (64 MB including about a third for encoding).
 
 .PARAMETER SkipCertificateCheck
     Accepts an invalid certificate, for the Exchange host only.
@@ -81,7 +82,7 @@ param(
     [string]$Url,
     [string]$AutodiscoverUrl,
     [string]$AdditionalAdminSam,
-    [long]$MaxItemSize = 10MB,  # Skip items larger than this (10MB default)
+    [long]$MaxItemSize = 48MB,
     # Accept an invalid (e.g. self-signed) certificate, but only for the Exchange host.
     [switch]$SkipCertificateCheck,
     # Return an object with the outcome (used by the batch script)
@@ -362,38 +363,24 @@ function Read-MigrationCall {
     # Find an EWS address that works, before anything is created
     $admin = Get-AdminMailboxSmtp -Identity "$env:USERDOMAIN\$env:USERNAME"
     Load-EWSManagedAPI
-    $address = "$($given['Url'])"; $skip = [bool]$given['SkipCertificateCheck']
-    while ($true) {
-        try { $call['Url'] = Find-EwsUrl -MailboxSmtp $admin -Url $address -SkipCertificateCheck:$skip; break }
-        catch {
-            Write-Host ("  {0}" -f $_.Exception.Message) -ForegroundColor Yellow
-            if (-not $skip -and (Test-CertificateFailure $_)) {
-                if (-not (Read-ToolYesNo -Prompt 'The certificate of the Exchange server is not trusted or has another name. Accept it for this server in this run?')) { return }
-                $skip = $true; $call['SkipCertificateCheck'] = $true
-                continue
-            }
-            $address = Read-ToolValue -Prompt 'EWS address, e.g. https://ex01.contoso.com/EWS/Exchange.asmx (Ctrl+C = cancel)' `
-                -Check { param($v) if ($v -notmatch '^https://[^/]+/') { 'The address starts with https:// and contains the server name.' } }
-        }
-    }
+    $ews = Read-EwsUrl -MailboxSmtp $admin -Url "$($given['Url'])" -SkipCertificateCheck:([bool]$given['SkipCertificateCheck'])
+    if (-not $ews) { return }
+    $call['Url'] = $ews.Url
+    if ($ews.SkipCertificateCheck) { $call['SkipCertificateCheck'] = $true }
     if ($task -eq 2) { $call['CutoverMailflow'] = $true }
 
     # Plan
     $folders = @(Get-PublicFolder $path -Recurse -ResultSize Unlimited -ErrorAction Stop | Where-Object { $_.ParentPath })
-    $items = 'not counted'
-    if ($folders.Count -le 200) {
-        try {
-            $items = 0
-            foreach ($f in $folders) {
-                $items += [long](Get-PublicFolderStatistics -Identity ($f.ParentPath.TrimEnd('\') + '\' + $f.Name) -ErrorAction Stop | Measure-Object ItemCount -Sum).Sum
-            }
-        } catch { $items = 'could not be counted' }
-    }
     Write-Host "`nPlan" -ForegroundColor Cyan
-    Write-Host ("  Source      : {0} ({1} folders, items: {2}, mail-enabled folders: {3})" -f $path, $folders.Count, $items, @($folders | Where-Object { $_.MailEnabled }).Count)
+    Write-Host ("  Source      : {0} ({1} folders, mail-enabled: {2})" -f $path, $folders.Count, @($folders | Where-Object { $_.MailEnabled }).Count)
     if ($mailbox) { Write-Host ("  Target      : {0} already exists, the folders are added to it" -f $call['TargetMailboxName']) -ForegroundColor Yellow }
     else { Write-Host ("  Target      : {0}, new shared mailbox {1}" -f $call['TargetMailboxName'], $(if ($call['OUforMBX']) { "in $($call['OUforMBX'])" })) }
-    Write-Host ("  Items over  : {0:0.#} MB are skipped and listed (-MaxItemSize)" -f ($MaxItemSize / 1MB))
+    if ($DoNotCopyItems) { Write-Host '  Items       : not copied, folders only' }
+    else {
+        Write-Host '  Reading the item sizes ...'
+        $size = Get-MigrationSize -Folders $folders -AdminMailboxSmtp $admin -Url $call['Url'] -SkipCertificateCheck:([bool]$call['SkipCertificateCheck']) -MaxItemSize $MaxItemSize -Mailbox $mailbox
+        Format-MigrationSize $size | ForEach-Object { Write-Host "  $($_ -replace '^(.{12}) ', '$1')" -ForegroundColor $(if ($_ -match 'could not be|INCOMPLETE|: [1-9]\d* item\(s\) over|, [1-9]\d* item\(s\) are larger') { 'Yellow' } else { 'Gray' }) }
+    }
     Write-Host ("  Permissions : {0}" -f $(if ($CopyOnly) { 'not transferred' } else { "transferred ($PermissionMode)" }))
     Write-Host  "  Mail flow   : not changed, mail-enabled folders keep receiving"
     if ($task -eq 1 -and -not (Read-ToolYesNo -Prompt 'Start copying?')) { return }
@@ -504,7 +491,17 @@ try {
             #New-Mailbox -Name $TargetMailboxName -OrganizationalUnit $ouDn -Shared -Database "DB01" | Out-Null
             New-Mailbox -Name $TargetMailboxName -OrganizationalUnit $ouDn -Shared -ErrorAction Stop | Out-Null
         } else {
-            Write-Host ("The target mailbox '{0}' does not exist and is not created now. The run ends here; folders and items can only be previewed once it exists." -f $TargetMailboxName) -ForegroundColor Yellow
+            Write-Host ("The target mailbox '{0}' does not exist and is not created now. What a run would copy to it:" -f $TargetMailboxName) -ForegroundColor Yellow
+            if (-not $DoNotCopyItems) {
+                foreach ($f in $folders) {
+                    if (Test-StopRequest) { break }
+                    $size = Get-MigrationSize -Folders $f -AdminMailboxSmtp $adminMbxSmtp -Url $Url -SkipCertificateCheck:$SkipCertificateCheck -MaxItemSize $MaxItemSize
+                    Write-Host ("  {0,-40} {1}" -f ($f.ParentPath.TrimEnd('\') + '\' + $f.Name), $(
+                        if ($size.NotRead.Count) { "could not be read: $($size.NotRead[0])" }
+                        else { "{0} items, {1}, {2} of them over the limit" -f $size.Items, (Format-ByteSize $size.Bytes), $size.Over }))
+                }
+            }
+            Write-Host 'Permissions can only be previewed once the mailbox exists.'
             if ($PassThru) { [pscustomobject]@{ Status = 'Preview' } }
             return
         }
@@ -619,7 +616,9 @@ try {
     $migrationResults = New-Object System.Collections.ArrayList
     $createdParents   = New-Object System.Collections.Generic.List[string]
 
+    $stopped = $false
     foreach ($f in $folders) {
+        if (Test-StopRequest) { $stopped = $true; break }
         $folderIndex++
         $fullPath = (($f.ParentPath + "\" + $f.Name).Replace("\\","\"))  # normalized
         $class    = $f.FolderClass
@@ -679,12 +678,19 @@ try {
             [void]$migrationResults.Add($pfiResult)
 
             # Quiet status line per folder. Color only on problem.
-            $problem = ($pfiResult.ItemsFailed -gt 0) -or ($pfiResult.Status -notin @('OK','FolderOnly'))
+            $problem = ($pfiResult.ItemsFailed -gt 0) -or ($pfiResult.Status -notin @('OK','FolderOnly','Stopped'))
             $mark    = if ($problem) { '!' } else { 'ok' }
             $line = ("  [{0}/{1}] {2,-40} copied {3}, skipped {4}, failed {5}  {6}" -f `
                         $folderIndex, $folders.Count, $fullPath, `
                         $pfiResult.ItemsCopied, $pfiResult.ItemsSkipped, $pfiResult.ItemsFailed, $mark)
+            if ($WhatIfPreference) {
+                $line = "  [{0}/{1}] {2,-40} would copy {3} items ({4}), already copied {5}, over the limit {6}  {7}" -f `
+                            $folderIndex, $folders.Count, $fullPath, $pfiResult.ItemsToCopy, (Format-ByteSize $pfiResult.BytesToCopy), `
+                            $pfiResult.ItemsSkipped, $pfiResult.ItemsOversized, $mark
+            }
             if ($problem) { Write-Host $line -ForegroundColor Yellow } else { Write-Host $line }
+            # Permissions and mail flow of a folder that is not finished are left to the next run
+            if ($pfiResult.Status -eq 'Stopped') { $stopped = $true; break }
         }
 
         # Mail-enabled PF?
@@ -798,7 +804,7 @@ try {
     }
 
     # Calculate totals
-    $sumCopied = 0; $sumSkipped = 0; $sumFailed = 0; $sumOversized = 0
+    $sumCopied = 0; $sumSkipped = 0; $sumFailed = 0; $sumOversized = 0; $sumToCopy = 0; $sumBytes = [long]0
     $allOversizedItems = @()
     $allFailedItems = @()
     foreach ($r in $migrationResults) {
@@ -807,6 +813,8 @@ try {
         $sumSkipped    += [int]$r.ItemsSkipped
         $sumFailed     += [int]$r.ItemsFailed
         $sumOversized  += [int]$r.ItemsOversized
+        $sumToCopy     += [int]$r.ItemsToCopy
+        $sumBytes      += [long]$r.BytesToCopy
         if ($r.OversizedList -and $r.OversizedList.Count -gt 0) {
             $allOversizedItems += $r.OversizedList
         }
@@ -833,8 +841,9 @@ try {
     } else {
         Write-Host  "  New folders        : 0 (all already existed)"
     }
-    Write-Host ("  Items copied       : {0}  (skipped {1}, failed {2}, oversized {3})" -f $sumCopied, $sumSkipped, $sumFailed, $sumOversized) `
-        -ForegroundColor $(if ($sumFailed -gt 0 -or $sumOversized -gt 0) { 'Yellow' } else { 'Green' })
+    if ($WhatIfPreference) { Write-Host ("  Items to copy      : {0} ({1}), already copied {2}, over the limit {3}" -f $sumToCopy, (Format-ByteSize $sumBytes), $sumSkipped, $sumOversized) }
+    else { Write-Host ("  Items copied       : {0}  (skipped {1}, failed {2}, oversized {3})" -f $sumCopied, $sumSkipped, $sumFailed, $sumOversized) `
+        -ForegroundColor $(if ($sumFailed -gt 0 -or $sumOversized -gt 0) { 'Yellow' } else { 'Green' }) }
 
     if ($sumFailed -gt 0) {
         Write-Host ("  WARNING            : {0} item(s) failed to copy (EWS errors)" -f $sumFailed) -ForegroundColor Red
@@ -843,11 +852,13 @@ try {
 
     if ($sumOversized -gt 0) {
         Write-Host ("  WARNING            : {0} item(s) exceeding MaxItemSize ({1} MB) were skipped" -f $sumOversized, ($MaxItemSize / 1MB)) -ForegroundColor Yellow
-        Write-Host ("                       To include them, run again with a higher limit, e.g. -MaxItemSize {0}MB" -f [math]::Max(50, [math]::Ceiling($MaxItemSize / 1MB) * 2))
+        Write-Host ("                       To include them, run again with a higher limit, e.g. -MaxItemSize {0}MB" -f ([math]::Ceiling($MaxItemSize / 1MB) * 2))
         Write-Host ("                       Details saved to: PFMig_{0:yyyyMMdd_HHmmss}_oversized.csv" -f $start) -ForegroundColor Yellow
     }
 
-    if ($WhatIfPreference) {
+    if ($stopped) {
+        Write-Host ("  STOPPED            : after {0} of {1} folders. Run it again to continue; copied items are not copied twice." -f $migrationResults.Count, $folders.Count) -ForegroundColor Yellow
+    } elseif ($WhatIfPreference) {
         Write-Host "  Note               : preview only, nothing was changed."
     } elseif ($DoNotCopyItems) {
         Write-Host "  Note               : -DoNotCopyItems active (folder structure only)."
@@ -857,7 +868,7 @@ try {
         Write-Host "  Note               : 0 newly copied - all items already exist per copy log."
     }
 
-    $failedFolders = @($migrationResults | Where-Object { $_.Status -notin @('OK','FolderOnly','PartiallyFailed') })
+    $failedFolders = @($migrationResults | Where-Object { $_.Status -notin @('OK','FolderOnly','PartiallyFailed','Stopped') })
     if ($failedFolders.Count -gt 0) {
         Write-Host ("  Folders with errors: {0}" -f $failedFolders.Count) -ForegroundColor Red
         foreach ($ff in $failedFolders) {
@@ -920,7 +931,7 @@ try {
     $dur = $end - $start
     Write-Host ("  Duration           : {0:00}:{1:00}:{2:00}" -f $dur.Hours,$dur.Minutes,$dur.Seconds)
     Write-Host "Done." -ForegroundColor Green
-    if ($mailFolders -and -not $WhatIfPreference) {
+    if ($mailFolders -and -not $WhatIfPreference -and -not $stopped) {
         Write-Host "`nNext step" -ForegroundColor Cyan
         if ($CutoverMailflow) {
             Write-Host "  New mail now arrives in the mailbox. To undo that:"
@@ -933,8 +944,11 @@ try {
     }
     if ($PassThru) {
         [pscustomobject]@{
-            Status         = $(if ($sumFailed -or $sumOversized -or $failedFolders.Count) { 'Incomplete' } else { 'OK' })
+            Status         = $(if ($stopped) { 'Stopped' } elseif ($sumFailed -or $sumOversized -or $failedFolders.Count) { 'Incomplete' } else { 'OK' })
             ItemsCopied    = $sumCopied
+            ItemsSkipped   = $sumSkipped
+            ItemsToCopy    = $sumToCopy
+            BytesToCopy    = $sumBytes
             ItemsFailed    = $sumFailed
             ItemsOversized = $sumOversized
             FoldersFailed  = $failedFolders.Count

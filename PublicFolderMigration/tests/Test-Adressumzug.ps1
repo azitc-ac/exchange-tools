@@ -36,7 +36,7 @@ function Check([string]$Name, $Ok) {
 }
 
 $baum = [System.Management.Automation.Language.Parser]::ParseFile($Funktionen, [ref]$null, [ref]$null)
-$quelltext = foreach ($n in 'Move-MailFolderAddress', 'Restore-MailFolderAddress', 'Undo-MailflowCutover') {
+$quelltext = foreach ($n in 'Test-StopRequest', 'Move-MailFolderAddress', 'Restore-MailFolderAddress', 'Undo-MailflowCutover') {
     $def = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq $n }, $true)
     if (-not $def) { Write-Output "  FEHL $n fehlt"; exit 1 }
     $def.Extent.Text

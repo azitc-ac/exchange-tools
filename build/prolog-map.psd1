@@ -26,6 +26,7 @@
         @{ Tool = 'HybridFreeBusyCheck'; Main = 'Test-HybridFreeBusy.ps1';             Prolog = 'onprem' }
         @{ Tool = 'PublicFolderMigration'; Main = 'Migrate-PublicFolders.ps1';           Prolog = 'onprem' }
         @{ Tool = 'PublicFolderMigration'; Main = 'Migrate-PublicFolders-BatchLevel1.ps1'; Prolog = 'onprem' }
+        @{ Tool = 'PublicFolderMigration'; Main = 'Start-PublicFolderMigration.ps1';     Prolog = 'onprem' }
         @{ Tool = 'ExchangeDocumentation'; Main = 'Get-ExchangeDocumentation.ps1';       Prolog = 'onprem' }
         @{ Tool = 'ExchangeDocumentation'; Main = 'Get-ExchangeOnlineDocumentation.ps1'; Prolog = 'exo' }
     )
@@ -53,6 +54,7 @@
         'ExchangeDocumentation\Get-ExchangeOnlineDocumentation.ps1'
         'PublicFolderMigration\Migrate-PublicFolders.ps1'
         'PublicFolderMigration\Migrate-PublicFolders-BatchLevel1.ps1'
+        'PublicFolderMigration\Start-PublicFolderMigration.ps1'
         'TestMailboxFiller\Populate-TestMailbox.ps1'
         'AcmeExchange\Invoke-AcmeExchangeCert.ps1'
     )

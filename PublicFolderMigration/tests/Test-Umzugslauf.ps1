@@ -17,7 +17,11 @@
       - Voraussetzungen werden geprüft, bevor das Postfach angelegt wird,
       - Start ohne Parameter: Abfrage mit Plan, ohne Ja geschieht nichts, umgeschaltet wird nie;
         ohne Bediener bricht der Lauf ab und nennt den Parameter,
-      - Hinweis auf Ordner, die nach dem Kopieren weiter Mail bekommen.
+      - Hinweis auf Ordner, die nach dem Kopieren weiter Mail bekommen,
+      - Größen im Plan: größtes Element und Anzahl über der Grenze über alle Seiten; Unlesbares wird
+        genannt statt als 0 gezählt; Grenze des Zielpostfachs,
+      - Vorschau: eine Zeile je Ordner mit Anzahl und Größe, keine je Element,
+      - Stoppwunsch der Oberfläche: das laufende Element wird fertig, der nächste Lauf macht weiter.
 
 .PARAMETER Quelle
     Anderer Ordner mit den drei Skripten, für die Gegenprobe mit zurückgebautem Schutz.
@@ -36,8 +40,10 @@ function Check([string]$Name, $Ok) {
 # EWS-Klassen als PowerShell-Klassen. In den Kopien der Skripte wird der Namensraum durch "Ews"
 # ersetzt, aus Microsoft.Exchange.WebServices.Data.Item wird EwsItem.
 enum EwsConnectingIdType { SmtpAddress }
-enum EwsBasePropertySet { FirstClassProperties }
-class EwsPropertySet { EwsPropertySet([object]$b) { } }
+enum EwsBasePropertySet { FirstClassProperties; IdOnly }
+class EwsItemSchema { static [string]$Size = 'Size' }
+class EwsPropertySet { EwsPropertySet([object]$b) { }
+    [void] Add([object]$p) { } }
 class EwsImpersonatedUserId { EwsImpersonatedUserId([object]$t, [string]$s) { } }
 class EwsItemId { [string]$UniqueId }
 class EwsFolderId { [string]$Id; EwsFolderId([string]$s) { $this.Id = $s } }
@@ -47,6 +53,7 @@ class EwsItem {
     EwsItem([string]$name, [long]$groesse) { $this.Id = [EwsItemId]@{ UniqueId = $name }; $this.Subject = $name; $this.Size = $groesse }
     [object] Copy([object]$ziel) {
         if ($global:EwsKaputt -contains $this.Subject) { throw 'Kopierfehler' }
+        if ($this.Subject -eq $global:EwsStoppBei) { $null = New-Item -ItemType File $env:PFMIG_STOP_FILE }
         $global:EwsKopiert += $this.Subject; return $this
     }
     static [object] Bind([object]$s, [object]$id, [object]$p) { return ($global:EwsInhalt.Values | ForEach-Object { $_ } | Where-Object { $_.Subject -eq $id.UniqueId }) }
@@ -54,8 +61,9 @@ class EwsItem {
 class EwsExchangeService {
     [hashtable]$HttpHeaders = @{}; [object]$ImpersonatedUserId
     [object] FindItems([object]$f, [object]$v) {
-        $i = if ($v.Offset -eq 0) { @($global:EwsInhalt[$f.Id] | Where-Object { $_ }) } else { @() }
-        return [pscustomobject]@{ Items = $i; MoreAvailable = $false }
+        if ($global:EwsUnlesbar -contains $f.Id) { throw 'kein Leserecht' }
+        $alle = @($global:EwsInhalt[$f.Id] | Where-Object { $_ })
+        return [pscustomobject]@{ Items = @($alle | Select-Object -Skip $v.Offset -First $global:EwsSeite); MoreAvailable = ($alle.Count -gt $v.Offset + $global:EwsSeite) }
     }
 }
 $ziel = Join-Path ([IO.Path]::GetTempPath()) ("pfmig-lauf-{0}" -f [guid]::NewGuid())
@@ -100,12 +108,11 @@ $attrappen = @{
 # Antworten auf Rückfragen und Auswahl in der Liste kommen der Reihe nach aus der Welt
 $attrappen['Read-Host'] = { param($Prompt) $global:Pf.Fragen += "$Prompt"; if ($global:Pf.Fragen.Count -gt 30) { throw 'ENDLOS' }; if ($global:Pf.Antworten.Count) { $a, $global:Pf.Antworten = $global:Pf.Antworten; $a } }
 $attrappen['Out-GridView'] = { param([Parameter(ValueFromPipeline)]$InputObject, $OutputMode, $Title) process { $k = if ($InputObject.Path) { $InputObject.Path } else { $InputObject.ParentPath.TrimEnd('\') + '\' + $InputObject.Name }; if ($global:Pf.Auswahl -contains $k) { $InputObject } } }
-$attrappen['Get-PublicFolderStatistics'] = { [pscustomobject]@{ ItemCount = 5 } }
 foreach ($k in $attrappen.Keys) { Set-Item "function:global:$k" $attrappen[$k] }
 function global:Get-Mailbox {
     [CmdletBinding()] param($Identity)
     if ("$Identity" -notlike 'PF_*') { return [pscustomobject]@{ PrimarySmtpAddress = 'admin@example.test' } }
-    if ($global:Pf.Postfach) { [pscustomobject]@{ Alias = 'PF'; Guid = $global:Pf.Guid; PrimarySmtpAddress = $global:Pf.Adresse; EmailAddresses = @("SMTP:$($global:Pf.Adresse)", 'smtp:alt@example.test', 'X500:/o=x') } }
+    if ($global:Pf.Postfach) { [pscustomobject]@{ Alias = 'PF'; MaxSendSize = 'Unlimited'; MaxReceiveSize = $global:Pf.Postfachgrenze; Guid = $global:Pf.Guid; PrimarySmtpAddress = $global:Pf.Adresse; EmailAddresses = @("SMTP:$($global:Pf.Adresse)", 'smtp:alt@example.test', 'X500:/o=x') } }
 }
 function global:Get-PublicFolder {
     [CmdletBinding()] param($Identity, [switch]$Recurse, $ResultSize)
@@ -136,14 +143,14 @@ function Eintrag($Name, $Rechte) {
 function Reset-Welt {
     Get-ChildItem $ziel -Filter *.csv | Remove-Item
     $global:PfOrdner = @(); $global:PfBediener = $false
-    $global:Pf = @{ EwsKaputt = ''; Fragen = @(); Antworten = @(); Auswahl = @(); Postfach = $true; NeuErscheint = $true; Guid = [guid]'11111111-2222-3333-4444-555555555555'; Adresse = 'pf@example.test'; Pausen = 0; Schreibend = @(); Voll = @(); Ziel = @{}; Mail = @()
+    $global:Pf = @{ Postfachgrenze = 'Unlimited'; EwsKaputt = ''; Fragen = @(); Antworten = @(); Auswahl = @(); Postfach = $true; NeuErscheint = $true; Guid = [guid]'11111111-2222-3333-4444-555555555555'; Adresse = 'pf@example.test'; Pausen = 0; Schreibend = @(); Voll = @(); Ziel = @{}; Mail = @()
         Ordner = @('\V', '\V\A', '\V\A\B')
         Rechte = @{
             '\V'     = @((Eintrag 'Default' 'None'), (Eintrag 'eva' 'Owner'), (Eintrag 'leo' 'Reviewer'), (Eintrag 'uwe' 'Editor'))
             '\V\A'   = @((Eintrag 'Default' 'Author'), (Eintrag 'eva' 'PublishingEditor'), (Eintrag 'leo' 'Reviewer'), (Eintrag 'uwe' 'Reviewer'))
             '\V\A\B' = @((Eintrag 'Default' 'None'), (Eintrag 'eva' @('ReadItems', 'CreateItems', 'EditAllItems', 'DeleteAllItems')), (Eintrag 'uwe' 'Editor')) } }
-    $global:EwsKopiert = @(); $global:EwsKaputt = @()
-    $global:EwsInhalt = @{ '\V' = @([EwsItem]::new('eins', 10), [EwsItem]::new('zwei', 10), [EwsItem]::new('gross', 20MB)) }
+    $global:EwsKopiert = @(); $global:EwsKaputt = @(); $global:EwsUnlesbar = @(); $global:EwsSeite = 1000; $global:EwsStoppBei = ''
+    $global:EwsInhalt = @{ '\V' = @([EwsItem]::new('eins', 10), [EwsItem]::new('zwei', 10), [EwsItem]::new('gross', 60MB)) }
 }
 function Umzug([hashtable]$P = @{}) {
     $script:fehler = ''
@@ -158,7 +165,7 @@ try {
     Check 'Ergebnis: unvollständig, 1 gescheitert, 1 zu groß' ("$($r.Status) $($r.ItemsFailed) $($r.ItemsOversized)" -eq 'Incomplete 1 1')
     $global:EwsKaputt = @(); $global:Pf.Adresse = 'neu@example.test'; $null = Umzug
     Check 'zweiter Lauf nach Adresswechsel: Gescheitertes nachgeholt, nichts doppelt' ((& $kopiert) -eq 'eins zwei')
-    $null = Umzug @{ MaxItemSize = 30MB }
+    $null = Umzug @{ MaxItemSize = 70MB }
     Check 'höhere Grenze: zu Großes wird nachgeholt' ((& $kopiert) -eq 'eins zwei gross')
     Reset-Welt; [pscustomobject]@{ UniqueId = 'eins' } | Export-Csv (Join-Path $ziel 'alt_example.test.csv') -NoTypeInformation
     [pscustomobject]@{ UniqueId = 'zwei'; Status = 'Failed' } | Export-Csv (Join-Path $ziel 'pf_example.test.csv') -NoTypeInformation; $null = Umzug
@@ -210,7 +217,7 @@ try {
     Check "ohne Bediener: Abbruch nennt den Parameter ($script:fehler)" ($script:fehler -match '-PublicFolderPath' -and $global:Pf.Fragen.Count -eq 0 -and $global:Pf.Schreibend.Count -eq 0)
     Reset-Welt; $global:PfBediener = $true; $global:Pf.Auswahl = '\V'; $global:Pf.Antworten = '2', '', ''; $aus = Ausgabe @{}
     Check "Abfrage, Enter bei der Bestätigung: nichts geschieht ($script:fehler)" ($aus -match 'Cancelled' -and $global:Pf.Schreibend.Count -eq 0 -and (& $kopiert) -eq '')
-    Check 'Plan nennt Ordner, Elemente und vorhandenes Postfach' ($aus -match '3 folders, items: 15' -and $aus -match 'PF_V already exists')
+    Check 'Plan nennt Ordner, Elemente und vorhandenes Postfach' ($aus -match '3 folders' -and $aus -match 'Items +: 3, 60\.0 MB' -and $aus -match 'PF_V already exists')
     $global:Pf.Antworten = '2', '', 'y'; $aus = Ausgabe @{}
     Check "Abfrage mit Ja: kopiert und zeigt den Befehl ($script:fehler)" ((& $kopiert) -eq 'eins zwei' -and $aus -match "Next time directly:\s+\.\\Migrate-PublicFolders\.ps1 -PublicFolderPath '\\V' -TargetMailboxName 'PF_V' -Url 'https://ex01")
     Reset-Welt; $global:PfBediener = $true; $global:Pf.Auswahl = '\V'; $global:Pf.Antworten = '', ''; $aus = Ausgabe @{}
@@ -222,6 +229,34 @@ try {
     $global:Pf.Antworten = '3', '', 'y'; $aus = Ausgabe @{}
     Check "Umschalten aus der Abfrage: nur Vorschau und Befehl ($script:fehler)" ($global:Pf.Umgeschaltet -eq 0 -and (& $kopiert) -eq '' -and $aus -match 'To really do it:\s+.*-CutoverMailflow *(\n|$)')
     function global:Get-MailPublicFolder { throw 'nicht mailaktiviert' }
+
+    # Größen im Plan und in der Vorschau
+    function Plan { $global:PfBediener = $true; $global:Pf.Auswahl = '\V'; $global:Pf.Antworten = '2', '', ''; $global:Pf.Fragen = @(); Ausgabe @{} }
+    Reset-Welt; $global:EwsSeite = 1; $global:EwsInhalt['\V\A'] = @([EwsItem]::new('noch', 90MB)); $aus = Plan
+    Check "Plan: größtes Element und Anzahl über der Grenze, alle Seiten und Ordner ($script:fehler)" ($aus -match 'Largest item: 90\.0 MB' -and $aus -match 'Over limit +: 2 item\(s\) over 48\.0 MB' -and $aus -notmatch 'Mailbox limit')
+    $global:Pf.Postfachgrenze = '70 MB (73,400,320 bytes)'; $aus = Plan
+    Check 'Plan: Grenze des Zielpostfachs und Zahl der größeren Elemente' ($aus -match 'Mailbox limit: 70\.0 MB .*, 1 item\(s\) are larger')
+    $global:EwsUnlesbar = @('\V\A'); $aus = Plan
+    Check 'Plan: nicht lesbarer Ordner macht die Angabe unvollständig' ($aus -match 'INCOMPLETE +: 1 of 3 folders.*\\V\\A: .*kein Leserecht')
+    $global:EwsUnlesbar = @($global:Pf.Ordner); $aus = Plan
+    Check 'Plan: nichts lesbar heißt nicht ermittelt, nicht 0' ($aus -match 'Items +: could not be determined' -and $aus -notmatch 'Items +: 0|Largest item')
+    Reset-Welt; $aus = Ausgabe ($satz + @{ WhatIf = $true })
+    Check "Vorschau: eine Zeile je Ordner mit Anzahl und Größe ($script:fehler)" ($aus -match '\\V +would copy 2 items \(1 KB\), already copied 0, over the limit 1' -and @($aus -split "`n" | Where-Object { $_ -match 'would copy' }).Count -eq 3 -and $aus -match 'Items to copy +: 2')
+    $einzeln = (Get-Content (Join-Path $ziel 'PFmig-Functions.ps1') -Raw)
+    $sitzung = [powershell]::Create(); $null = $sitzung.AddScript('param($t) $a = [Management.Automation.Language.Parser]::ParseInput($t, [ref]$null, [ref]$null); $a.Find({ param($x) $x -is [Management.Automation.Language.IfStatementAst] -and $x.Extent.Text -match "ItemsOversized\+\+" -and $x.Clauses.Count -gt 1 }, $true).Clauses[1].Item1.Extent.Text').AddArgument($einzeln)
+    Check 'Vorschau fragt ShouldProcess nicht je Element' ("$($sitzung.Invoke())" -eq '$WhatIfPreference'); $sitzung.Dispose()
+    Reset-Welt; $global:Pf.Postfach = $false; $aus = Ausgabe ($satz + @{ WhatIf = $true })
+    Check "Vorschau ohne Postfach: Größe je Ordner ($script:fehler)" ($aus -match '\\V +3 items, 60\.0 MB, 1 of them over the limit')
+    $grenzen = foreach ($n in 'Migrate-PublicFolders.ps1', 'Migrate-PublicFolders-BatchLevel1.ps1', 'PFmig-Functions.ps1') { [regex]::Match((Get-Content (Join-Path $ziel $n) -Raw), '\[long\]\$MaxItemSize = (\w+)').Groups[1].Value }
+    Check "Vorgabe von -MaxItemSize ist überall gleich ($grenzen)" (@($grenzen | Sort-Object -Unique).Count -eq 1)
+
+    # Stoppwunsch der Oberfläche
+    $env:PFMIG_STOP_FILE = Join-Path $ziel 'stop'
+    Reset-Welt; $global:EwsStoppBei = 'eins'; $r = Umzug @{ PassThru = $true; CutoverMailflow = $true }
+    Check "Stopp: laufendes Element fertig, danach nichts mehr ($script:fehler)" ((& $kopiert) -eq 'eins' -and $r.Status -eq 'Stopped' -and $global:PfOrdner.Count -eq 1)
+    Remove-Item $env:PFMIG_STOP_FILE; $global:EwsStoppBei = ''; $null = Umzug
+    Check 'nach dem Stopp macht der nächste Lauf weiter, nichts doppelt' ((& $kopiert) -eq 'eins zwei')
+    $env:PFMIG_STOP_FILE = $null
 
     # Rückweg über das Hauptskript: Pfad relativ zum Ordner des Aufrufers, sonst läuft nichts
     Reset-Welt; $csv = Join-Path $ziel 'rueckweg.csv'
@@ -262,12 +297,13 @@ try {
     Check "Stapel als Vorschau ändert nichts und fragt nichts ($script:fehler)" ($script:fehler -eq '' -and $global:Pf.Schreibend.Count -eq 0 -and $global:Pf.Fragen.Count -eq 0 -and $aus -match 'Successful +: 1')
     Reset-Welt; $global:PfBediener = $true; $global:Pf.Auswahl = '\V'; $aus = Stapel @{}
     Check "Stapel, Abfrage, Enter bei der Bestätigung: nichts geschieht ($script:fehler)" ($aus -match 'Cancelled' -and $global:Pf.Schreibend.Count -eq 0 -and (& $kopiert) -eq '')
+    Check 'Stapel: Plan nennt die Größen' ($aus -match 'Largest item : 60\.0 MB' -and $aus -match 'Over limit   : 1 item')
     # Rückfrage von -Confirm lässt sich nicht beantworten: Nein wird am Skripttext eingesetzt
     $nein = [IO.File]::ReadAllText($stapel); $neinText = $nein.Replace('$PSCmdlet.ShouldProcess($sourcePath, "Migrate to mailbox ''$targetMailbox''")', '$false')
     [IO.File]::WriteAllText($stapel, $neinText, (New-Object Text.UTF8Encoding $true))
     Reset-Welt; $aus = Stapel
     Check 'Stapel mit -Confirm und Nein: Ordner wird übersprungen' ($neinText -ne $nein -and $aus -match 'Skipped +: 1' -and $global:Pf.Schreibend.Count -eq 0 -and (& $kopiert) -eq '')
-} finally { Set-Location $ort; Remove-Item $ziel -Recurse -Force }
+} finally { $env:PFMIG_STOP_FILE = $null; Set-Location $ort; Remove-Item $ziel -Recurse -Force }
 
 Write-Output ("  {0} bestanden, {1} fehlgeschlagen" -f $script:pass, $script:fail)
 if ($script:fail) { exit 1 }

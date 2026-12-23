@@ -4,8 +4,9 @@ Robust PowerShell toolset for migrating Exchange public folder structure and con
 
 ## Overview
 
-This project provides two scripts and their function library for public folder migration:
+This project provides a window, two scripts and their function library for public folder migration:
 
+- **`Start-PublicFolderMigration.ps1`** – Window. Choose folders, see the plan, copy, switch the mail flow, undo. It calls `Migrate-PublicFolders.ps1` and shows the command.
 - **`Migrate-PublicFolders.ps1`** – Orchestrator script. Orchestrates the end-to-end migration: folder hierarchy creation, item copying, permission migration, and mailflow cutover.
 - **`Migrate-PublicFolders-BatchLevel1.ps1`** – Batch script. Runs the migration once per top-level folder, each into its own mailbox.
 - **`PFmig-Functions.ps1`** – Function library. Provides helpers for EWS connectivity, folder management, item copying, and error handling.
@@ -80,6 +81,22 @@ Load-EWSManagedAPI -Verbose
 
 ## Usage
 
+### Window
+```powershell
+.\Start-PublicFolderMigration.ps1
+```
+Choose the task (preview, copy, switch mail flow, undo a switch), check one or more folders in the tree and adjust the
+target mailboxes, OU, EWS address, size limit and permissions. The command for these settings is always visible and can
+be copied.
+
+- Before a change the plan shows number and size of the items. **Cancel** is preselected; **Preview only** runs the same
+  command with `-WhatIf`. Switching the mail flow also asks for the name of the mailbox.
+- Each folder is migrated by `Migrate-PublicFolders.ps1` in a process of its own, one after the other. The log appears
+  while it runs.
+- **Stop run** ends a copy after the current item and leaves out the remaining folders. The next run continues there.
+  Moving the addresses of a folder is never interrupted halfway.
+- At the end the window shows a summary; **Open reports** opens the folder with logs and CSV files.
+
 ### Basic (Interactive)
 ```powershell
 .\Migrate-PublicFolders.ps1
@@ -153,8 +170,8 @@ was closed or the connection broke during a cutover. It can be repeated. Items a
 | Url | string | (first that answers) | EWS endpoint. Without it the script tries the local server by short name and FQDN, then the internal URLs from Exchange |
 | AutodiscoverUrl | string | (auto-derive) | Explicit Autodiscover URL |
 | AdditionalAdminSam | string | (none) | Additional Owner |
-| MaxItemSize | long | 10MB | Items larger than this are skipped (logged as oversized) and do not abort the run |
-| PassThru | switch | false | Return an object with the outcome (`Status`: OK, Incomplete, Preview or Cancelled, and the counters) |
+| MaxItemSize | long | 48MB | Items larger than this are skipped (logged as oversized) and do not abort the run |
+| PassThru | switch | false | Return an object with the outcome (`Status`: OK, Incomplete, Preview, Stopped or Cancelled, and the counters) |
 | SkipCertificateCheck | switch | false | Accept an invalid (e.g. self-signed) server certificate – for the Exchange host only, see [Certificate validation](#certificate-validation) |
 
 ## Certificate validation
@@ -180,14 +197,26 @@ when the script ends, also after an error.
 
 Large or corrupt items can cause EWS `Copy()` to fail with **"Fehler beim Verschiebungs- oder Kopiervorgang"** ("Error during the move or copy operation"). To prevent these from aborting the run, the script pre-checks each item's size:
 
-- Items larger than `-MaxItemSize` (default **10 MB**) are **skipped** and counted as *oversized* (not as failures).
+- Items larger than `-MaxItemSize` (default **48 MB**) are **skipped** and counted as *oversized* (not as failures).
 - The next run checks them again, so a higher `-MaxItemSize` takes effect.
 - Items that still fail to copy (e.g. genuinely corrupt) are listed in `PFMig_<timestamp>_failed.csv` and tried again by the next run.
 
+The plan names the largest item and how many items are over the limit before anything is copied. A folder whose items
+cannot be read is named, not counted as empty. If the target mailbox has a `MaxSendSize` or `MaxReceiveSize`, the plan
+also shows how many items are larger than that.
+
+**Why 48 MB:** Exchange accepts EWS requests of [64 MB](https://learn.microsoft.com/exchange/architecture/client-access/client-message-size-limits)
+by default, and encoding adds about a third, so a message of about 48 MB is the largest that a client could store over
+EWS. The copy itself runs inside Exchange and sends only the ids of the items. Microsoft documents neither a size limit
+for that nor whether the limits of the mailbox apply, so a higher value can work. An item that Exchange refuses is
+listed as failed and does not stop the run.
+
+`-WhatIf` prints one line per folder with number and size of the items it would copy.
+
 **Raise or lower the threshold** as needed:
 ```powershell
-# Allow items up to 20 MB
-.\Migrate-PublicFolders.ps1 -PublicFolderPath '\Projects' -MaxItemSize 20MB
+# Allow items up to 100 MB
+.\Migrate-PublicFolders.ps1 -PublicFolderPath '\Projects' -MaxItemSize 100MB
 ```
 
 After the run, review which items were skipped:

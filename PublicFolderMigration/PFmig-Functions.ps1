@@ -314,6 +314,127 @@ function Format-ToolCommand {
     return (@(".\$Script") + @($parts)) -join ' '
 }
 
+function Test-StopRequest {
+    # Start-PublicFolderMigration.ps1 asks a running script to stop by creating this file.
+    # The script finishes the current item or folder first.
+    return [bool]($env:PFMIG_STOP_FILE -and (Test-Path -LiteralPath $env:PFMIG_STOP_FILE))
+}
+
+function ConvertTo-ByteCount {
+    # Bytes of an Exchange size such as "36 MB (37,748,736 bytes)", nothing for Unlimited or an unknown text.
+    param($Size)
+    if ("$Size" -match '\(([\d.,\s\u00A0\u202F]+)bytes\)') { return [long]($Matches[1] -replace '\D', '') }
+}
+
+function Format-ByteSize {
+    param([double]$Bytes)
+    $text = if ($Bytes -ge 1GB) { '{0:0.0} GB', ($Bytes / 1GB) } elseif ($Bytes -ge 1MB) { '{0:0.0} MB', ($Bytes / 1MB) } else { '{0:0} KB', ([math]::Ceiling($Bytes / 1KB)) }
+    return [string]::Format([Globalization.CultureInfo]::InvariantCulture, $text[0], $text[1])
+}
+
+function Get-FolderItemSummary {
+    # Number and sizes of the items in one public folder. Reads ids and sizes only and throws if a page is missing,
+    # so that a partial answer never looks like the whole folder.
+    param(
+        [Parameter(Mandatory)]$Service,
+        [Parameter(Mandatory)][string]$FolderPath,
+        [Parameter(Mandatory)][string]$AdminMailboxSmtp,
+        [string]$AutodiscoverUrl,
+        [long]$MaxItemSize,
+        [long]$MailboxLimit
+    )
+    foreach ($hdr in 'X-AnchorMailbox', 'X-PublicFolderMailbox') { if ($Service.HttpHeaders.ContainsKey($hdr)) { [void]$Service.HttpHeaders.Remove($hdr) } }
+    Get-PublicFolderRoutingHeader -Service $Service -MailboxName $AdminMailboxSmtp -Header 'X-AnchorMailbox' -AutodiscoverUrl $AutodiscoverUrl
+    $id = PublicFolderIdFromPath -Service $Service -FolderPath $FolderPath -SmtpAddress $AdminMailboxSmtp -AutodiscoverUrl $AutodiscoverUrl
+    if (-not $id) { throw 'The folder was not found over EWS.' }
+    $folderId = New-Object Microsoft.Exchange.WebServices.Data.FolderId($id)
+    $view = New-Object Microsoft.Exchange.WebServices.Data.ItemView(1000)
+    $view.PropertySet = New-Object Microsoft.Exchange.WebServices.Data.PropertySet([Microsoft.Exchange.WebServices.Data.BasePropertySet]::IdOnly)
+    [void]$view.PropertySet.Add([Microsoft.Exchange.WebServices.Data.ItemSchema]::Size)
+    $sum = [pscustomobject]@{ Items = 0; Bytes = [long]0; Largest = [long]0; Over = 0; OverMailbox = 0 }
+    do {
+        $page = $Service.FindItems($folderId, $view)
+        foreach ($item in $page.Items) {
+            $size = [long]$item.Size
+            $sum.Items++; $sum.Bytes += $size
+            if ($size -gt $sum.Largest) { $sum.Largest = $size }
+            if ($size -gt $MaxItemSize) { $sum.Over++ }
+            if ($MailboxLimit -and $size -gt $MailboxLimit) { $sum.OverMailbox++ }
+        }
+        if ($page.MoreAvailable -and -not $page.Items.Count) { throw 'The server announced more items but returned none.' }
+        $view.Offset += $page.Items.Count
+    } while ($page.MoreAvailable)
+    return $sum
+}
+
+function Get-MigrationSize {
+    # Number and sizes of the items below one source, for the plan. Folders that cannot be read are listed in
+    # NotRead with the reason. The size limit of the target mailbox counts if the mailbox exists.
+    param(
+        [Parameter(Mandatory)][object[]]$Folders,
+        [Parameter(Mandatory)][string]$AdminMailboxSmtp,
+        [Parameter(Mandatory)][string]$Url,
+        [switch]$SkipCertificateCheck,
+        [Parameter(Mandatory)][long]$MaxItemSize,
+        $Mailbox
+    )
+    $limits = @(if ($Mailbox) { ConvertTo-ByteCount $Mailbox.MaxSendSize; ConvertTo-ByteCount $Mailbox.MaxReceiveSize }) | Where-Object { $_ }
+    $mailboxLimit = [long]($limits | Measure-Object -Minimum).Minimum
+    $result = [pscustomobject]@{ Folders = $Folders.Count; Items = 0; Bytes = [long]0; Largest = [long]0; Over = 0; MaxItemSize = $MaxItemSize; MailboxLimit = $mailboxLimit; OverMailbox = 0; NotRead = @() }
+    $service = Connect-Exchange -MailboxName $AdminMailboxSmtp -Url $Url -SkipCertificateCheck:$SkipCertificateCheck
+    $autodiscover = Resolve-AutodiscoverUrl -Service $service
+    $done = 0
+    foreach ($f in $Folders) {
+        $path = $f.ParentPath.TrimEnd('\') + '\' + $f.Name
+        Write-Progress -Activity 'Reading item sizes' -Status $path -PercentComplete (100 * $done++ / $Folders.Count)
+        try {
+            $sum = Get-FolderItemSummary -Service $service -FolderPath $path -AdminMailboxSmtp $AdminMailboxSmtp -AutodiscoverUrl $autodiscover -MaxItemSize $MaxItemSize -MailboxLimit $mailboxLimit
+            foreach ($n in 'Items', 'Bytes', 'Over', 'OverMailbox') { $result.$n += $sum.$n }
+            $result.Largest = [math]::Max($result.Largest, $sum.Largest)
+        } catch { $result.NotRead += "{0}: {1}" -f $path, $_.Exception.Message }
+    }
+    Write-Progress -Activity 'Reading item sizes' -Completed
+    return $result
+}
+
+function Format-MigrationSize {
+    # The lines of the plan about number and size of the items.
+    param([Parameter(Mandatory)]$Size)
+    $limit = Format-ByteSize $Size.MaxItemSize
+    if ($Size.NotRead.Count -ge $Size.Folders) {
+        "Items        : could not be determined ($($Size.NotRead[0]))"
+        "Over limit   : not known; items over $limit are skipped and listed (-MaxItemSize)"
+    } else {
+        "Items        : {0}, {1}" -f $Size.Items, (Format-ByteSize $Size.Bytes)
+        "Largest item : {0}" -f $(if ($Size.Items) { Format-ByteSize $Size.Largest } else { 'no items' })
+        "Over limit   : {0} item(s) over {1} are skipped and listed (-MaxItemSize)" -f $Size.Over, $limit
+        if ($Size.NotRead.Count) { "INCOMPLETE   : {0} of {1} folders could not be read, there may be more and larger items. {2}" -f $Size.NotRead.Count, $Size.Folders, $Size.NotRead[0] }
+    }
+    if ($Size.MailboxLimit) {
+        "Mailbox limit: {0} (MaxSendSize/MaxReceiveSize), {1} item(s) are larger. Exchange may refuse them, then they are listed as failed." -f (Format-ByteSize $Size.MailboxLimit), $Size.OverMailbox
+    }
+}
+
+function Read-EwsUrl {
+    # Finds an EWS address that works and asks if there is none or its certificate is not trusted.
+    # Returns Url and SkipCertificateCheck, nothing on cancel.
+    param([Parameter(Mandatory)][string]$MailboxSmtp, [string]$Url, [switch]$SkipCertificateCheck)
+    $skip = [bool]$SkipCertificateCheck
+    while ($true) {
+        try { return [pscustomobject]@{ Url = (Find-EwsUrl -MailboxSmtp $MailboxSmtp -Url $Url -SkipCertificateCheck:$skip); SkipCertificateCheck = $skip } }
+        catch {
+            Write-Host ("  {0}" -f $_.Exception.Message) -ForegroundColor Yellow
+            if (-not $skip -and (Test-CertificateFailure $_)) {
+                if (-not (Read-ToolYesNo -Prompt 'The certificate of the Exchange server is not trusted or has another name. Accept it for this server in this run?')) { return }
+                $skip = $true
+                continue
+            }
+            $Url = Read-ToolValue -Prompt 'EWS address, e.g. https://ex01.contoso.com/EWS/Exchange.asmx (Ctrl+C = cancel)' `
+                -Check { param($v) if ($v -notmatch '^https://[^/]+/') { 'The address starts with https:// and contains the server name.' } }
+        }
+    }
+}
+
 function Wait-RunEnd {
     # Keeps the window open after "Run with PowerShell". PowerShell itself would show an error only after the
     # wait, when the window closes, so it is shown before. Calls from another script of this folder never wait.
@@ -483,6 +604,7 @@ function Undo-MailflowCutover {
     foreach ($group in ($rows | Group-Object FolderPath)) {
         $target = if ($group.Group[0].Mailbox) { $group.Group[0].Mailbox } else { $MailboxName }
         if (-not $target) { throw "'$BackupPath' does not name the mailbox (written by version 1.1.0). Add -TargetMailboxName." }
+        if (Test-StopRequest) { $failed += "$($group.Name) and the following (stopped)"; break }
         if (-not $PSCmdlet.ShouldProcess("Public folder '$($group.Name)'", "Restore $($group.Count) mail address(es) from mailbox '$target'")) { continue }
         try {
             Restore-MailFolderAddress -Rows $group.Group -MailboxName $target -Attempts $Attempts -WaitSeconds $WaitSeconds
@@ -570,6 +692,7 @@ function Test-EwsMailboxAccess {
 
     $lastMsg = $null
     for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        if (Test-StopRequest) { throw 'Stopped by the user.' }
         try {
             [void][Microsoft.Exchange.WebServices.Data.Folder]::Bind($Service, $rootId)
             Write-Verbose ("EWS access to {0} [{1}] confirmed (attempt {2})." -f $Context, $MailboxSmtp, $attempt)
@@ -1100,7 +1223,7 @@ function Get-PublicFolderItems {
         [Parameter(Mandatory=$true)][string]$CopyLogPath,
         # Copy logs of older versions (named after the address), read only
         [Parameter()][string[]]$OldCopyLogPath,
-        [Parameter()][long]$MaxItemSize = 10MB  # Skip items larger than this
+        [Parameter()][long]$MaxItemSize = 48MB  # Skip items larger than this
     )
     # Pre-calculate path in target mailbox (for reporting even on errors)
     if ([string]::IsNullOrEmpty($ParentPath) -or $ParentPath -eq '\') {
@@ -1118,6 +1241,8 @@ function Get-PublicFolderItems {
         ItemsCopied     = 0
         ItemsSkipped    = 0
         ItemsFailed     = 0
+        ItemsToCopy     = 0          # Preview only: what a run would copy
+        BytesToCopy     = [long]0
         ItemsOversized  = 0  # Items exceeding MaxItemSize
         OversizedList   = New-Object System.Collections.ArrayList  # Track oversized items for reporting
         FailedList      = New-Object System.Collections.ArrayList  # Track items that failed to copy (for audit)
@@ -1214,6 +1339,11 @@ function Get-PublicFolderItems {
         $batchItemCount = $fi.Items.Count
 
         foreach ($item in $fi.Items) {
+            if (Test-StopRequest) {
+                Write-Progress -Activity ("Copying items to [{0}]" -f $targetFolderPath) -Completed
+                $result.Status = 'Stopped'
+                return $result
+            }
             $globalIdx++
             $subject = if ($item.Subject) { $item.Subject } else { '#no subject#' }
 
@@ -1265,6 +1395,10 @@ function Get-PublicFolderItems {
                         UID = $uid
                     })
                     Write-Verbose ("Skipping oversized item '{0}': {1:F2} MB (max: {2:F2} MB)" -f $subject, ($itemSize / 1MB), ($MaxItemSize / 1MB))
+                } elseif ($WhatIfPreference) {
+                    # Counted; the caller prints one line per folder
+                    $result.ItemsToCopy++
+                    $result.BytesToCopy += $itemSize
                 } elseif ($PSCmdlet.ShouldProcess(("Item '{0}'" -f $subject), ("Copy to {0}" -f $targetFolderPath))) {
                     # Secure individual item: one error must not kill entire migration.
                     $copied = $false
