@@ -380,6 +380,7 @@ if (-not $PublicFolderPath) {
             $asStrings = [string]::Join(';', ($mailpf.EmailAddresses.AddressString))
             Write-Verbose ("Folder [{0}] has these mail addresses: [{1}]" -f $fullPath,$asStrings)
             foreach ($smtp in $mailpf.EmailAddresses) { [void]$pfAddresses.Add("$smtp") }
+            if ($mailpf.LegacyExchangeDN) { [void]$pfAddresses.Add("X500:$($mailpf.LegacyExchangeDN)") }
             $primarySmtp = $mailpf.WindowsEmailAddress.Address
 
             # Send-As perms

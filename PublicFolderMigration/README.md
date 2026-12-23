@@ -120,7 +120,8 @@ Prompts for folder selection, mailbox name, and target OU.
 .\Migrate-PublicFolders.ps1 -CutoverMailflow
 ```
 Disables each mail-enabled PF and moves its addresses to the target mailbox right away. Addresses the
-mailbox already has are kept. Before a folder is changed, its addresses are written to
+mailbox already has are kept. The folder's internal Exchange address (LegacyExchangeDN) is added as an X500
+address, so that replies to old internal mails still arrive. Before a folder is changed, its addresses are written to
 `PFMig_<timestamp>_addresses.csv`. The mailbox is read back afterwards; if an address is missing or the
 run is interrupted with Ctrl+C, the folder gets its addresses back and the run stops before the next folder.
 

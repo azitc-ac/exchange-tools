@@ -8,6 +8,7 @@
     stehen, die primäre Adresse lässt sich nicht entfernen, und Fehler brechen nur mit
     -ErrorAction Stop ab.
       - alle Adressen kommen an, auch X500 mit ihrem Typ; vorhandene Adressen bleiben,
+      - die LegacyExchangeDN des Ordners kommt als X500-Adresse mit,
       - die Sicherungsdatei ist geschrieben, bevor der Ordner deaktiviert wird,
       - verzögerte Replikation wird durch Wiederholen überbrückt,
       - scheitert die Zuweisung oder wird der Lauf mittendrin gestoppt, hat der Ordner seine
@@ -125,11 +126,19 @@ try {
     Check 'genau eine primäre Adresse' (@($global:Welt.Postfach | Where-Object { $_ -clike 'SMTP:*' }).Count -eq 1)
     Check 'gesichert, bevor deaktiviert wird' $global:Welt.SicherungVorher
     $zeilen = @(if (Test-Path $sicherung) { Import-Csv $sicherung })
-    Check 'Sicherung enthält alle Adressen mit Typ' ((($zeilen | ForEach-Object { $_.Address }) -join '|') -ceq ($info -join '|'))
+    Check 'Sicherung enthält alle Adressen mit Typ' ((($zeilen | ForEach-Object { $_.Address }) -join '|') -ceq (($info + 'X500:/o=Org/cn=alt') -join '|'))
+    Check 'alte interne Adresse (LegacyExchangeDN) kommt als X500 mit' ($global:Welt.Postfach -contains 'X500:/o=Org/cn=alt')
     Check 'Sicherung nennt Postfach und dessen primäre Adresse' ($zeilen[0].Mailbox -eq 'guid-1' -and $zeilen[0].MailboxPrimary -ceq 'SMTP:alt@example.test')
 
     Reset-Lage; $global:Welt.Sperre = 2; Umzug
     Check 'verzögerte Replikation: wiederholt und angekommen' ($script:fehler -eq '' -and $global:Welt.Postfach -contains 'smtp:info@example.test')
+
+    $ohne = @{} + $argumente; $ohne.MailFolder = [pscustomobject]@{ Pfad = '\Info'; EmailAddresses = $pf.EmailAddresses }
+    Reset-Lage; $script:fehler = ''; try { Move-MailFolderAddress @ohne } catch { $script:fehler = $_.Exception.Message }
+    Check 'ohne LegacyExchangeDN: keine leere X500-Adresse' ($script:fehler -eq '' -and $global:Welt.Postfach -notcontains 'X500:')
+    $schon = @{} + $argumente; $schon.MailFolder = [pscustomobject]@{ Pfad = '\Info'; LegacyExchangeDN = '/o=Org/cn=info'; EmailAddresses = $pf.EmailAddresses }
+    Reset-Lage; Move-MailFolderAddress @schon
+    Check 'LegacyExchangeDN schon als X500 vorhanden: nur einmal' (@($global:Welt.Postfach -eq 'X500:/o=Org/cn=info').Count -eq 1)
 
     # Hinweg scheitert oder wird gestoppt: Adressen sind wieder am Ordner
     Reset-Lage; $global:Welt.Sperre = 99; Umzug

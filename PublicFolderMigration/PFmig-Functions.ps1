@@ -189,6 +189,7 @@ function Move-MailFolderAddress {
         - the addresses are written to a backup file before anything is changed,
         - they are assigned right after disabling, not at the end of the whole run,
         - they are added; addresses the mailbox already has are kept,
+        - the LegacyExchangeDN of the folder is added as an X500 address,
         - the mailbox is read back; the function only returns when every address is there,
         - if that fails or the run is interrupted, the folder gets its addresses back
           (Restore-MailFolderAddress) before the run stops.
@@ -207,13 +208,17 @@ function Move-MailFolderAddress {
     # type - an X500 address would no longer be one, and replies to old mails would bounce.
     $addresses = @($MailFolder.EmailAddresses | ForEach-Object { "$_" } | Where-Object { $_ })
     if (-not $addresses.Count) { throw "No mail addresses readable for '$FolderPath' - folder left unchanged." }
+    # Outlook addresses replies to internal mails by LegacyExchangeDN. It disappears with the mail
+    # object; as an X500 address on the mailbox it keeps those replies deliverable.
+    $legacy = "$($MailFolder.LegacyExchangeDN)"
+    if ($legacy -and $addresses -notcontains "X500:$legacy") { $addresses += "X500:$legacy" }
 
     $mailbox = Get-Mailbox -Identity $MailboxName -ErrorAction Stop
     $before = @($mailbox.EmailAddresses | ForEach-Object { "$_" })
     $primary = "$($before | Where-Object { $_ -clike 'SMTP:*' } | Select-Object -First 1)"
     $rows = @($addresses | ForEach-Object {
         [pscustomobject]@{ FolderPath = $FolderPath; Address = $_; Mailbox = "$($mailbox.Guid)"; MailboxPrimary = $primary
-                           OnMailboxBefore = ($before -contains $_); LegacyExchangeDN = "$($MailFolder.LegacyExchangeDN)" }
+                           OnMailboxBefore = ($before -contains $_); LegacyExchangeDN = $legacy }
     })
     $rows | Export-Csv -LiteralPath $BackupPath -Append -NoTypeInformation -Encoding UTF8 -ErrorAction Stop
 
@@ -271,17 +276,15 @@ function Restore-MailFolderAddress {
     $path = $Rows[0].FolderPath
     # Files of version 1.1.0 have the columns FolderPath and Address only.
     $own = @($Rows | Where-Object { "$($_.OnMailboxBefore)" -ne 'True' } | ForEach-Object { $_.Address })
-    $all = @($Rows | ForEach-Object { $_.Address })
     # An address the mailbox had before cannot have been on the folder as well; it stays there.
-    $wanted = $own
     $legacy = "$($Rows[0].LegacyExchangeDN)"
-    if ($legacy -and $all -notcontains "X500:$legacy") { $wanted += "X500:$legacy" }   # replies to old internal mails
 
     $folder = $null
     try { $folder = Get-MailPublicFolder -Identity $path -ErrorAction Stop } catch { Write-Verbose $_.Exception.Message }
     if ($folder) {
         $has = @($folder.EmailAddresses | ForEach-Object { "$_" })
-        if (-not @($own | Where-Object { $has -notcontains $_ }).Count) { return }   # never lost them
+        # Never lost them. Its own LegacyExchangeDN is not in the address list of an untouched folder.
+        if (-not @($own | Where-Object { $has -notcontains $_ -and $_ -ne "X500:$legacy" }).Count) { return }
     } else {
         Enable-MailPublicFolder -Identity $path -ErrorAction Stop | Out-Null
     }
@@ -305,7 +308,7 @@ function Restore-MailFolderAddress {
                 Set-Mailbox -Identity $MailboxName -EmailAddresses @{ Remove = $lower } -EmailAddressPolicyEnabled:$false -ErrorAction Stop
                 $taken += $lower
             }
-            Set-MailPublicFolder -Identity $path -EmailAddresses ([string[]]$wanted) -EmailAddressPolicyEnabled:$false -ErrorAction Stop
+            Set-MailPublicFolder -Identity $path -EmailAddresses ([string[]]$own) -EmailAddressPolicyEnabled:$false -ErrorAction Stop
             $has = @((Get-MailPublicFolder -Identity $path -ErrorAction Stop).EmailAddresses | ForEach-Object { "$_" })
             $missing = @($own | Where-Object { $has -notcontains $_ })
             if (-not $missing.Count) { return }
