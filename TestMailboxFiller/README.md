@@ -11,6 +11,17 @@ Exchange Online wird von Microsoft nicht mehr unterstützt.
 
 ## Starten
 
+Ohne Parameter fragt das Skript, was es braucht: füllen oder wieder löschen, wo das Postfach liegt, wie viel
+(klein zum Ausprobieren, Aufbewahrungsrichtlinien, Kontingent oder eigene Werte) und welcher Ordner. Es zeigt den Plan,
+legt erst nach deinem Ja an und nennt den fertigen Befehl fürs nächste Mal – ohne Secret.
+
+```powershell
+.\Populate-TestMailbox.ps1
+```
+
+Mit Parametern läuft es ohne Rückfrage. Fehlt dann eine nötige Angabe, wird nur sie abgefragt; ohne Bediener bricht
+der Lauf ab und nennt den Parameter.
+
 ```powershell
 .\Populate-TestMailbox.ps1 -TargetMailbox test.user@contoso.com
 .\Populate-TestMailbox.ps1 -TargetMailbox test@contoso.com -NumDaysBack 30 -MsgsPerDay 20 -MsgSize 5MB
@@ -21,7 +32,7 @@ Exchange Online wird von Microsoft nicht mehr unterstützt.
 
 | Parameter | |
 |---|---|
-| `-TargetMailbox` | SMTP-Adresse des Postfachs |
+| `-TargetMailbox` | SMTP-Adresse des Postfachs; mit `-Delegated` entbehrlich |
 | `-NumDaysBack` | Wie viele Tage zurück (Standard: 120) |
 | `-MsgsPerDay` | Nachrichten je Tag (Standard: 5) |
 | `-MsgSize` | Größe der Anlage, z. B. `100KB`, `5MB` oder `5242880` (Standard: 1000KB) |
@@ -41,6 +52,8 @@ Beide Richtungen laufen über denselben Pfad: `-Remove` findet die Nachrichten a
 (`Date / Time Test Day #<Tag> / <Nummer>`) und löscht sie per HardDelete. Antworten wie „RE: …“ und
 ähnlich benannte Nachrichten bleiben liegen. Bei Litigation Hold oder Single Item
 Recovery bleiben sie dennoch in Recoverable Items – dann ist der Platz nicht sofort frei.
+
+Gesucht wird nur in dem Ordner aus `-Folder`. Nach dem Füllen steht der passende Befehl zum Löschen in der Ausgabe.
 
 ## Was beim Füllen passiert
 
@@ -84,10 +97,10 @@ nicht in eine Skriptdatei.
 keine Adminrolle. Es genügt die **delegierte** Berechtigung `Mail.ReadWrite`, der jede Person
 für sich selbst zustimmen kann; verwendet wird die Erstanbieter-App *Microsoft Graph Command
 Line Tools*. Geschrieben wird ausschließlich nach `/me` – ein fremdes Postfach ist in diesem
-Modus technisch nicht erreichbar. `-TargetMailbox` muss der angemeldeten Person entsprechen,
-sonst bricht das Skript ab.
+Modus technisch nicht erreichbar. Wird `-TargetMailbox` angegeben, muss es der angemeldeten Person
+entsprechen, sonst bricht das Skript ab.
 
-Anmeldung vorher einmalig in derselben Sitzung:
+Fehlt eine Anmeldung, öffnet das Skript sie im Browser. Geht das nicht, vorher einmalig in derselben Sitzung:
 
 ```powershell
 Connect-MgGraph -Scopes Mail.ReadWrite -UseDeviceAuthentication
@@ -112,10 +125,14 @@ passendem Befehl.
 
 ## Voraussetzungen
 
-Windows PowerShell 5.1. Für den EWS-Weg `Microsoft.Exchange.WebServices.dll` – auf jedem
-Exchange-Server unter `<ExchangeInstallPath>\Bin` vorhanden, sonst per
-`Install-Package Microsoft.Exchange.WebServices -ProviderName NuGet` holen. Der Graph-Weg braucht
-nichts außer Netzzugang.
+Windows PowerShell 5.1.
+
+- **Exchange Server:** `Microsoft.Exchange.WebServices.dll` liegt auf jedem Exchange-Server unter
+  `<ExchangeInstallPath>\Bin`. Anderswo bietet das Skript an, sie aus dem offiziellen NuGet-Paket nach `lib` neben dem
+  Skript zu laden, und benutzt sie nur mit gültiger Signatur von Microsoft.
+- **Exchange Online mit `-Delegated`:** Das Modul `Microsoft.Graph.Authentication` wird bei Bedarf für deinen Benutzer
+  installiert.
+- **Exchange Online mit `-Online`:** nur Netzzugang.
 
 ## Herkunft
 

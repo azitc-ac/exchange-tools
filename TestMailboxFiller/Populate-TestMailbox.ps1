@@ -12,12 +12,20 @@
     Impersonation-Zwang, Exchange Online über Graph statt EWS, Füllmaterial aus
     Zufallsdaten und kein Geheimnis im Code.
 
+    Ohne Parameter fragt das Skript alles Nötige ab, zeigt den Plan und füllt oder löscht erst
+    nach Bestätigung. Fehlende Bausteine (Graph-Modul, EWS Managed API) holt es selbst.
+
 .PARAMETER TargetMailbox
-    SMTP-Adresse des Postfachs, das gefüllt werden soll.
+    SMTP-Adresse des Postfachs, das gefüllt werden soll. Mit -Delegated entbehrlich: dort gilt
+    das Postfach der angemeldeten Person.
 
 .PARAMETER Online
     Schaltet auf Exchange Online um (Graph). Ohne diesen Schalter läuft alles über EWS
     gegen Exchange Server.
+
+.EXAMPLE
+    .\Populate-TestMailbox.ps1
+    Fragt Postfach und Menge ab.
 
 .EXAMPLE
     .\Populate-TestMailbox.ps1 -TargetMailbox test.user@contoso.com
@@ -33,7 +41,6 @@
 #>
 [CmdletBinding(DefaultParameterSetName = 'OnPrem')]
 param(
-    [Parameter(Mandatory)]
     [string]$TargetMailbox,
 
     [int]$NumDaysBack = 120,
@@ -84,10 +91,10 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Online')]
     [switch]$Online,
 
-    [Parameter(Mandatory, ParameterSetName = 'Online')]
+    [Parameter(ParameterSetName = 'Online')]
     [string]$TenantId,
 
-    [Parameter(Mandatory, ParameterSetName = 'Online')]
+    [Parameter(ParameterSetName = 'Online')]
     [string]$ClientId,
 
     [Parameter(ParameterSetName = 'Online')]
@@ -95,7 +102,276 @@ param(
 )
 
 $script:Version = '1.0.2'
+
+# Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
+$script:ToolLanguage = 'de'
+$script:ToolIsGui    = $false
+# <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
+#                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
+# Erwartet davor gesetzt:
+#   $script:ToolLanguage = 'de'|'en'      (Sprache der Rückfragen, Vorgabe de)
+#   $script:ToolIsGui    = $true|$false   (bei $true keine Konsolenausgabe)
+
+function Get-ToolText([string]$De, [string]$En) { if ($script:ToolLanguage -eq 'en') { $En } else { $De } }
+
+# Kann hier jemand antworten? Geplante Aufgaben, Dienste, -NonInteractive und umgeleitete Eingaben nicht.
+function Test-ToolInteractive {
+    if (-not [Environment]::UserInteractive) { return $false }
+    if (@([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^[-/]noni' }).Count) { return $false }
+    try { return -not [Console]::IsInputRedirected } catch { return $true }
+}
+
+# Fragt einen Wert ab, bis er passt. -Check gibt bei einem Fehler den Hinweistext zurück, sonst nichts.
+function Read-ToolValue {
+    param(
+        [Parameter(Mandatory)][string]$Prompt,
+        [string]$Default,
+        [scriptblock]$Check,
+        [switch]$Optional,
+        [string]$ParameterName
+    )
+    if (-not (Test-ToolInteractive)) {
+        if ($Optional -or $Default) { return $Default }
+        throw (Get-ToolText "Ohne Rückfrage muss die Angabe als Parameter -$ParameterName kommen. Es fehlt: $Prompt" `
+                            "Without a prompt, the value must be passed as parameter -$ParameterName. Missing: $Prompt")
+    }
+    $hint = if ($Default) { " [$Default]" } elseif ($Optional) { Get-ToolText ' (leer = überspringen)' ' (empty = skip)' } else { '' }
+    while ($true) {
+        # Anführungszeichen entfernen: "Als Pfad kopieren" im Explorer setzt sie um den Pfad.
+        $value = "$(Read-Host "$Prompt$hint")".Trim().Trim('"')
+        if (-not $value) { $value = $Default }
+        if (-not $value) {
+            if ($Optional) { return '' }
+            Write-Host (Get-ToolText '  Hier wird eine Angabe gebraucht.' '  A value is needed here.') -ForegroundColor Yellow
+            continue
+        }
+        $problem = if ($Check) { & $Check $value }
+        if (-not $problem) { return $value }
+        Write-Host "  $problem" -ForegroundColor Yellow
+    }
+}
+
+# Auswahl aus einer nummerierten Liste, gibt den Index ab 0 zurück.
+function Read-ToolChoice {
+    param(
+        [Parameter(Mandatory)][string]$Prompt,
+        [Parameter(Mandatory)][string[]]$Options,
+        [int]$Default = 0,
+        [string]$ParameterName
+    )
+    if (-not (Test-ToolInteractive)) {
+        throw (Get-ToolText "Ohne Rückfrage muss die Auswahl als Parameter kommen: $ParameterName. Es fehlt: $Prompt" `
+                            "Without a prompt, the choice must be passed as a parameter: $ParameterName. Missing: $Prompt")
+    }
+    Write-Host "`n$Prompt" -ForegroundColor Cyan
+    for ($i = 0; $i -lt $Options.Count; $i++) { Write-Host ('  {0}  {1}' -f ($i + 1), $Options[$i]) }
+    while ($true) {
+        $value = "$(Read-Host "$(Get-ToolText 'Nummer' 'Number') [$($Default + 1)]")".Trim()
+        if (-not $value) { return $Default }
+        $number = 0
+        if ([int]::TryParse($value, [ref]$number) -and $number -ge 1 -and $number -le $Options.Count) { return $number - 1 }
+        Write-Host (Get-ToolText "  Bitte eine Zahl von 1 bis $($Options.Count)." "  Please enter a number from 1 to $($Options.Count).") -ForegroundColor Yellow
+    }
+}
+
+# Ja/Nein-Frage. Ohne Bediener gilt die Vorgabe, deshalb bei Änderungen -DefaultYes weglassen.
+function Read-ToolYesNo {
+    param([Parameter(Mandatory)][string]$Prompt, [switch]$DefaultYes)
+    if (-not (Test-ToolInteractive)) { return [bool]$DefaultYes }
+    $hint = if ($DefaultYes) { Get-ToolText '[J/n]' '[Y/n]' } else { Get-ToolText '[j/N]' '[y/N]' }
+    while ($true) {
+        $value = "$(Read-Host "$Prompt $hint")".Trim()
+        if (-not $value) { return [bool]$DefaultYes }
+        if ($value -match '^(j|ja|y|yes)$') { return $true }
+        if ($value -match '^(n|nein|no)$') { return $false }
+    }
+}
+
+# Bietet am Ende an, einen Bericht oder Ordner zu öffnen. Ohne Bediener geschieht nichts.
+function Open-ToolResult([string]$Path) {
+    if (-not (Test-ToolInteractive) -or -not (Test-Path -LiteralPath $Path)) { return }
+    if (Read-ToolYesNo -Prompt (Get-ToolText 'Ergebnis jetzt öffnen?' 'Open the result now?') -DefaultYes) { Invoke-Item -LiteralPath $Path }
+}
+
+# Sorgt dafür, dass ein Modul aus der PowerShell Gallery in ausreichender Fassung da ist.
+# Fehlt es, wird es für den angemeldeten Benutzer installiert. Gibt das Modul zurück, sonst Abbruch mit Grund.
+function Install-ToolModule {
+    param([Parameter(Mandatory)][string]$Name, [string]$MinimumVersion = '0.0')
+    $find = { Get-Module -ListAvailable $Name | Where-Object { $_.Version -ge [Version]$MinimumVersion } |
+              Sort-Object Version -Descending | Select-Object -First 1 }
+    $module = & $find
+    if ($module) { return $module }
+
+    $text = Get-ToolText "Das Modul $Name fehlt oder ist zu alt und wird jetzt für deinen Benutzer installiert. Das dauert etwa eine Minute." `
+                         "The module $Name is missing or too old and is now being installed for your user. This takes about a minute."
+    if (-not $script:ToolIsGui) { Write-Host $text -ForegroundColor Cyan }
+    Write-Progress -Activity $Name -Status $text
+    try {
+        if ($PSVersionTable.PSEdition -ne 'Core') {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            # Ohne diesen Anbieter fragt Install-Module nach, in einem Fenster ohne Konsole bliebe es dabei stehen.
+            if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [Version]'2.8.5.201' })) {
+                $null = Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force -ErrorAction Stop
+            }
+        }
+        Install-Module -Name $Name -MinimumVersion $MinimumVersion -Scope CurrentUser -Repository PSGallery -Force -AllowClobber -ErrorAction Stop
+    } catch {
+        throw (Get-ToolText "Das Modul $Name ließ sich nicht installieren: $($_.Exception.Message)`n`nOhne Internetzugang auf einem anderen Rechner laden (Save-Module $Name) und in einen Ordner aus `$env:PSModulePath kopieren." `
+                            "The module $Name could not be installed: $($_.Exception.Message)`n`nWithout internet access, download it on another computer (Save-Module $Name) and copy it to a folder in `$env:PSModulePath.")
+    } finally { Write-Progress -Activity $Name -Completed }
+
+    $module = & $find
+    if (-not $module) {
+        throw (Get-ToolText "Das Modul $Name wurde installiert, ist aber nicht auffindbar. Bitte ein neues PowerShell-Fenster öffnen und erneut starten." `
+                            "The module $Name was installed but cannot be found. Please open a new PowerShell window and start again.")
+    }
+    $module
+}
+
+# Nach "Mit PowerShell ausführen" schließt sich das Fenster sofort. Dann auf Enter warten, sonst nicht.
+function Wait-ToolWindow {
+    if (-not (Test-ToolInteractive)) { return }
+    try {
+        $me = Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction Stop
+        $parent = Get-Process -Id $me.ParentProcessId -ErrorAction Stop
+        if ($parent.ProcessName -ne 'explorer' -or $me.CommandLine -notmatch '\.ps1' -or $me.CommandLine -match '-noe') { return }
+    } catch { return }
+    $null = Read-Host (Get-ToolText "`nFertig. Enter schließt das Fenster" "`nDone. Press Enter to close the window")
+}
+# </prolog:start>
+
 $ErrorActionPreference = 'Stop'
+
+function Wait-RunEnd {
+    # Hält das Fenster nach "Mit PowerShell ausführen" offen. PowerShell selbst zeigt einen Fehler erst nach
+    # dem Warten, wenn sich das Fenster schließt, deshalb steht er schon davor da.
+    param([string]$ErrorText)
+    if ($toolPrompted -or $script:gewartet) { return }   # das aufrufende Skript wartet
+    $script:gewartet = $true
+    if ($ErrorText -and [Environment]::CommandLine -match '\.ps1' -and [Environment]::CommandLine -notmatch '-noe') { Write-Host "`n$ErrorText" -ForegroundColor Red }
+    Wait-ToolWindow
+}
+trap { Wait-RunEnd $_.Exception.Message; break }
+
+function Install-EwsManagedApi {
+    # Lädt Microsoft.Exchange.WebServices.dll nach Rückfrage aus dem offiziellen NuGet-Paket in $Folder.
+    # Dorthin kommt sie nur mit gültiger Signatur von Microsoft. Gibt den Pfad zurück, nichts bei "Nein".
+    param([Parameter(Mandatory)][string]$Folder)
+    if (-not (Test-ToolInteractive)) { return }
+    if (-not (Read-ToolYesNo -DefaultYes -Prompt (Get-ToolText `
+        "Die EWS Managed API (Microsoft.Exchange.WebServices.dll) fehlt. Jetzt das offizielle Paket von nuget.org laden und in '$Folder' ablegen?" `
+        "The EWS Managed API (Microsoft.Exchange.WebServices.dll) is missing. Download the official package from nuget.org to '$Folder' now?"))) { return }
+    $temp = Join-Path ([IO.Path]::GetTempPath()) ('ews-' + [guid]::NewGuid().ToString('N'))
+    try {
+        $null = New-Item -ItemType Directory -Path $temp -ErrorAction Stop
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $package = Join-Path $temp 'ews.zip'
+        Invoke-WebRequest -UseBasicParsing -OutFile $package -ErrorAction Stop `
+            -Uri 'https://api.nuget.org/v3-flatcontainer/microsoft.exchange.webservices/2.2.0/microsoft.exchange.webservices.2.2.0.nupkg'
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $file = Join-Path $temp 'Microsoft.Exchange.WebServices.dll'
+        $zip = [IO.Compression.ZipFile]::OpenRead($package)
+        try {
+            $entry = $zip.Entries | Where-Object { $_.Name -eq 'Microsoft.Exchange.WebServices.dll' } | Select-Object -First 1
+            if (-not $entry) { throw (Get-ToolText 'Das Paket enthält die DLL nicht.' 'The package does not contain the DLL.') }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $file)
+        } finally { $zip.Dispose() }
+        $signature = Get-AuthenticodeSignature -LiteralPath $file
+        if ("$($signature.Status)" -ne 'Valid' -or "$($signature.SignerCertificate.Subject)" -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') {
+            throw (Get-ToolText "Die DLL trägt keine gültige Signatur von Microsoft ($($signature.Status)) und wird nicht benutzt." `
+                                "The DLL has no valid Microsoft signature ($($signature.Status)) and is not used.")
+        }
+        $null = New-Item -ItemType Directory -Path $Folder -Force -ErrorAction Stop
+        Copy-Item -LiteralPath $file -Destination $Folder -Force -ErrorAction Stop
+        return (Join-Path $Folder 'Microsoft.Exchange.WebServices.dll')
+    } catch {
+        throw (Get-ToolText "Die EWS Managed API ließ sich nicht laden: $($_.Exception.Message)" "The EWS Managed API could not be downloaded: $($_.Exception.Message)")
+    } finally { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+function Format-ToolCommand {
+    # Der fertige Befehl zu einem Satz Parameter, zum Kopieren.
+    param([string]$Script, [System.Collections.IDictionary]$Arguments)
+    $quote = { "'" + ("$args" -replace "'", "''") + "'" }
+    $parts = foreach ($name in $Arguments.Keys) {
+        $value = $Arguments[$name]
+        if ($value -is [switch] -or $value -is [bool]) { if ($value) { "-$name" } }
+        elseif ($value -is [array]) { "-$name " + (@($value | ForEach-Object { & $quote $_ }) -join ',') }
+        elseif ($value -is [ValueType]) { "-$name $value" }
+        else { "-$name " + (& $quote $value) }
+    }
+    return (@(".\$Script") + @($parts)) -join ' '
+}
+
+$pruefAdresse = { param($v) if ($v -notmatch '^[^@\s]+@[^@\s]+\.[^@\s]+$') { 'Bitte eine Mailadresse wie test.user@contoso.com.' } }
+$pruefGuid    = { param($v) $g = [guid]::Empty; if (-not [guid]::TryParse($v, [ref]$g)) { 'Bitte eine GUID wie 00000000-0000-0000-0000-000000000000.' } }
+$pruefZahl    = { param($v) if ($v -notmatch '^[1-9]\d{0,4}$') { 'Bitte eine ganze Zahl ab 1.' } }
+
+function Read-FillerCall {
+    # Fragt ab, was gebraucht wird, und gibt die Parameter für den eigentlichen Aufruf zurück.
+    $call = [ordered]@{}
+    $weg = (Read-ToolChoice -Prompt 'Was soll geschehen?' -Options 'Postfach mit Testnachrichten füllen', 'Testnachrichten dieses Skripts wieder löschen') -eq 1
+    $wo = Read-ToolChoice -Prompt 'Wo liegt das Postfach?' -Options @(
+        'Exchange Server'
+        'Exchange Online, mein eigenes Postfach (Anmeldung im Browser)'
+        'Exchange Online, anderes Postfach (eigene App-Registrierung mit Mail.ReadWrite)')
+    if ($wo -ne 1) { $call['TargetMailbox'] = Read-ToolValue -Prompt 'Adresse des Postfachs' -Check $pruefAdresse }
+    if ($wo -eq 1) { $call['Delegated'] = $true }
+    if ($wo -eq 2) {
+        $call['Online']   = $true
+        $call['TenantId'] = Read-ToolValue -Prompt 'Tenant-ID (Verzeichnis-ID)' -Check $pruefGuid
+        $call['ClientId'] = Read-ToolValue -Prompt 'Client-ID (Anwendungs-ID)' -Check $pruefGuid
+    }
+    if (-not $weg) {
+        $tage = 7; $jeTag = 3; $groesseText = '100KB'
+        switch (Read-ToolChoice -Prompt 'Wie viel?' -Options @(
+                'Klein, zum Ausprobieren: 7 Tage mit je 3 Nachrichten zu 100 KB (2 MB)'
+                'Aufbewahrungsrichtlinien: 400 Tage mit je 1 Nachricht zu 50 KB (20 MB)'
+                'Kontingent: 30 Tage, Gesamtmenge wählbar'
+                'Eigene Werte')) {
+            1 { $tage = 400; $jeTag = 1; $groesseText = '50KB' }
+            2 {
+                $gb = [int](Read-ToolValue -Prompt 'Gesamtmenge in GB' -Default '2' -Check $pruefZahl)
+                $mb = if ($wo) { 2.5 } else { 5 }   # Graph nimmt höchstens 3 MB je Anlage
+                $tage = 30; $jeTag = [int][Math]::Ceiling($gb * 1024 / $mb / 30); $groesseText = '{0}KB' -f [int]($mb * 1024)
+            }
+            3 {
+                $tage  = [int](Read-ToolValue -Prompt 'Tage zurück' -Default '120' -Check $pruefZahl)
+                $jeTag = [int](Read-ToolValue -Prompt 'Nachrichten je Tag' -Default '5' -Check $pruefZahl)
+                $groesseText = Read-ToolValue -Prompt 'Größe je Nachricht' -Default '100KB' -Check { param($v)
+                    if ($v -notmatch '^\s*([\d.,]*[1-9][\d.,]*)\s*(KB|MB)\s*$') { 'Bitte eine Größe wie 100KB oder 2MB.' }
+                    elseif ($wo -and [double]($Matches[1] -replace ',', '.') * $(if ($Matches[2] -eq 'MB') { 1MB } else { 1KB }) -gt 3MB) { 'In Exchange Online gehen höchstens 3MB je Nachricht.' }
+                }
+            }
+        }
+        $call['NumDaysBack'] = $tage; $call['MsgsPerDay'] = $jeTag; $call['MsgSize'] = $groesseText
+    }
+    $ordnerNamen = 'Inbox', 'SentItems', 'DeletedItems', 'JunkEmail', 'Drafts'
+    $call['Folder'] = $ordnerNamen[(Read-ToolChoice -Prompt 'Welcher Ordner?' -Options 'Posteingang', 'Gesendete Elemente', 'Gelöschte Elemente', 'Junk-E-Mail', 'Entwürfe')]
+    if ($weg) { $call['Remove'] = $true }
+    return $call
+}
+
+# Ohne Parameter: abfragen, dann derselbe Aufruf wie mit Parametern. Er fragt vor dem Füllen oder
+# Löschen noch einmal nach, sobald Postfach und Menge feststehen.
+if (-not $PSBoundParameters.Count -and (Test-ToolInteractive)) {
+    $call = Read-FillerCall
+    Write-Host ("`nBeim nächsten Mal direkt:`n  {0}`n" -f (Format-ToolCommand -Script (Split-Path $PSCommandPath -Leaf) -Arguments $call)) -ForegroundColor Cyan
+    $gefragt = $true
+    $global:LASTEXITCODE = 0
+    try { $toolPrompted = $true; & $PSCommandPath @call } finally { $toolPrompted = $false }
+    Wait-RunEnd
+    exit $LASTEXITCODE
+}
+if (-not $TargetMailbox -and -not $Delegated) { $TargetMailbox = Read-ToolValue -Prompt 'Adresse des Postfachs' -ParameterName 'TargetMailbox' -Check $pruefAdresse }
+if ($Online) {
+    if (-not $TenantId) { $TenantId = Read-ToolValue -Prompt 'Tenant-ID (Verzeichnis-ID)' -ParameterName 'TenantId' -Check $pruefGuid }
+    if (-not $ClientId) { $ClientId = Read-ToolValue -Prompt 'Client-ID (Anwendungs-ID)' -ParameterName 'ClientId' -Check $pruefGuid }
+    if (-not $ClientSecret) {
+        if (-not (Test-ToolInteractive)) { throw 'Es fehlt eine Angabe: Client Secret. Ohne Rückfrage bitte als Parameter -ClientSecret (SecureString) übergeben.' }
+        $ClientSecret = Read-Host 'Client Secret' -AsSecureString
+    }
+}
 
 if ($MsgSize -notmatch '^\s*([\d.,]+)\s*(B|KB|MB|GB)?\s*$') {
     throw "MsgSize '$MsgSize' nicht verstanden. Erlaubt sind z. B. 100KB, 5MB oder 5242880."
@@ -143,6 +419,7 @@ try {
             throw "MsgSize $MsgSize ($groesse Bytes) ist zu groß für Graph (Grenze 3 MB je Anlage)."
         }
 
+        $null = Install-ToolModule -Name Microsoft.Graph.Authentication
         Import-Module Microsoft.Graph.Authentication -ErrorAction Stop
 
         # Eine bereits bestehende Anmeldung wird wiederverwendet - egal woher sie stammt
@@ -169,6 +446,7 @@ try {
                    "Im delegierten Modus wird immer das Postfach der angemeldeten Person gefüllt. " +
                    "Entweder -TargetMailbox '$($kontext.Account)' setzen oder sich als '$TargetMailbox' anmelden.")
         }
+        $TargetMailbox = $kontext.Account
         Write-Verbose "Angemeldet als $($kontext.Account), Berechtigungen: $($kontext.Scopes -join ', ')"
 
         $ziel = "/v1.0/me/mailFolders/$($Folder.ToLower())/messages"
@@ -231,7 +509,6 @@ try {
             throw "MsgSize $MsgSize ($groesse Bytes) ist zu groß für Graph (Grenze 3 MB je Anlage). Kleinere Anlage und mehr Nachrichten verwenden."
         }
 
-        if (-not $ClientSecret) { $ClientSecret = Read-Host 'Client Secret' -AsSecureString }
         # Über NetworkCredential statt Marshal: dort gibt .NET den nicht verwalteten
         # Zwischenspeicher selbst frei; ein eigener BSTR bliebe bis Prozessende im Speicher.
         $geheim = (New-Object System.Management.Automation.PSCredential('client', $ClientSecret)).GetNetworkCredential().Password
@@ -309,15 +586,17 @@ try {
     else {
 
         # Die DLL liegt auf jedem Exchange-Server im Bin-Verzeichnis. Erst dort suchen, dann
-        # an den Orten, wo das Managed-API-Paket oder NuGet sie ablegt.
+        # an den Orten, wo das Managed-API-Paket oder NuGet sie ablegt, und neben dem Skript.
         $dll = @(
             "$env:ExchangeInstallPath\Bin\Microsoft.Exchange.WebServices.dll"
             'C:\Program Files\Microsoft\Exchange\Web Services\2.2\Microsoft.Exchange.WebServices.dll'
             'C:\Program Files\PackageManagement\NuGet\Packages\Microsoft.Exchange.WebServices.2.2\lib\40\Microsoft.Exchange.WebServices.dll'
+            "$PSScriptRoot\lib\Microsoft.Exchange.WebServices.dll"
         ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 
+        if (-not $dll) { $dll = Install-EwsManagedApi -Folder "$PSScriptRoot\lib" }
         if (-not $dll) {
-            throw "Microsoft.Exchange.WebServices.dll nicht gefunden. Auf einem Exchange-Server liegt sie unter <ExchangeInstallPath>\Bin, sonst per 'Install-Package Microsoft.Exchange.WebServices -ProviderName NuGet' holen und -EwsUrl angeben."
+            throw "Microsoft.Exchange.WebServices.dll nicht gefunden. Auf einem Exchange-Server liegt sie unter <ExchangeInstallPath>\Bin. Sonst aus dem NuGet-Paket Microsoft.Exchange.WebServices nach '$PSScriptRoot\lib' kopieren oder das Skript von Hand starten, dann bietet es den Abruf an."
         }
         Write-Verbose "EWS Managed API: $dll"
         Add-Type -Path $dll
@@ -352,7 +631,14 @@ try {
         if ($EwsUrl) { $svc.Url = [Uri]$EwsUrl }
         else {
             Write-Verbose "Autodiscover für $TargetMailbox"
-            $svc.AutodiscoverUrl($TargetMailbox, { $true })
+            try { $svc.AutodiscoverUrl($TargetMailbox, { $true }) }
+            catch {
+                $m = "Autodiscover findet zu $TargetMailbox keinen EWS-Endpunkt: $($_.Exception.Message)"
+                if (-not $gefragt) { throw "$m`nMit -EwsUrl https://<Exchange-Server>/EWS/Exchange.asmx geht es ohne Autodiscover." }
+                Write-Host $m -ForegroundColor Yellow
+                $svc.Url = [Uri](Read-ToolValue -Prompt 'EWS-Adresse, etwa https://<Exchange-Server>/EWS/Exchange.asmx (beim nächsten Mal als -EwsUrl)' `
+                    -Check { param($v) if ($v -notmatch '^https://[^/<>]+/\S+$') { 'Bitte eine Adresse mit https://.' } })
+            }
         }
         Write-Verbose "EWS-Endpunkt: $($svc.Url)"
         # Autodiscover kann auf einen vorher unbekannten Host zeigen.
@@ -382,6 +668,10 @@ try {
                        "Wahrscheinlich fehlt die Berechtigung. Entweder Vollzugriff vergeben:`n" +
                        "  Add-MailboxPermission -Identity '$TargetMailbox' -User '$env:USERDOMAIN\$env:USERNAME' -AccessRights FullAccess`n" +
                        "oder mit -Impersonate arbeiten (braucht die RBAC-Rolle ApplicationImpersonation).")
+            }
+            if ($m -match 'trust relationship|Vertrauensstellung') {
+                throw ("Dem Zertifikat von $($svc.Url.Host) wird hier nicht vertraut. EWS meldet: $m`n" +
+                       "Mit -EwsUrl einen Namen angeben, der im Zertifikat steht, oder in einer Testumgebung -SkipCertificateCheck setzen.")
             }
             if ($m -match '401|Unauthorized') {
                 throw ("Anmeldung an $($svc.Url) abgewiesen (401). EWS meldet: $m`n" +
@@ -449,6 +739,11 @@ try {
         # Erst vollständig suchen, dann löschen: Was die Suche liefert und nicht uns gehört oder
         # sich nicht löschen lässt, würde eine Schleife "suchen, bis nichts mehr kommt" nie beenden.
         $eigene = @(Find-TestMessages | Where-Object { Test-OwnSubject $_.Subject })
+        if (-not $eigene.Count) { Write-Host "Keine Testnachrichten in $Folder. Beim Füllen einen anderen Ordner gewählt? Dann -Folder angeben." -ForegroundColor Yellow }
+        elseif ($gefragt -and -not (Read-ToolYesNo -Prompt "$($eigene.Count) Testnachrichten aus $TargetMailbox endgültig löschen?")) {
+            Write-Host 'Abgebrochen, nichts gelöscht.'
+            return
+        }
         $weg = 0
         for ($i = 0; $i -lt $eigene.Count; $i += 100) {
             $block = @($eigene[$i..([Math]::Min($i + 99, $eigene.Count - 1))] | ForEach-Object { $_.Id })
@@ -487,6 +782,11 @@ try {
 
     Write-Host ("Plan: {0} Nachrichten à {1:N0} KB = {2} über {3} Tage" -f `
         $gesamt, ($groesse / 1KB), (Format-Menge ($gesamt * $groesse)), $NumDaysBack)
+    # Nur im Abfrageweg: ein Aufruf mit Parametern läuft ohne Rückfrage.
+    if ($gefragt -and -not (Read-ToolYesNo -Prompt "Jetzt $gesamt Nachrichten in $TargetMailbox anlegen?")) {
+        Write-Host 'Abgebrochen, nichts angelegt.'
+        return
+    }
 
     for ($i = 0; $i -lt $NumDaysBack; $i++) {
         $tag = $heute.AddDays(-$i).Date.AddHours(8)
@@ -512,10 +812,19 @@ try {
 
     Write-Host ("Fertig: {0} Nachrichten erzeugt, {1} Fehler, rund {2} geschrieben" -f `
         $erzeugt, $fehler, (Format-Menge ($erzeugt * $groesse)))
+    $zurueck = [ordered]@{ TargetMailbox = $TargetMailbox; Folder = $Folder }
+    foreach ($n in 'Delegated', 'Online', 'TenantId', 'ClientId', 'EwsUrl', 'Impersonate', 'SkipCertificateCheck') {
+        $wert = (Get-Variable -Name $n -ErrorAction SilentlyContinue).Value
+        if ($wert) { $zurueck[$n] = $wert }
+    }
+    $zurueck['Remove'] = $true
+    Write-Host ("Wieder löschen mit:`n  {0}" -f (Format-ToolCommand -Script (Split-Path $PSCommandPath -Leaf) -Arguments $zurueck)) -ForegroundColor Cyan
 }
+catch { $abbruch = $_.Exception.Message; throw }
 finally {
     if ($script:zertGesetzt) {
         [System.Net.ServicePointManager]::ServerCertificateValidationCallback = $script:zertVorher
     }
+    Wait-RunEnd $abbruch
 }
 if ($fehler -gt 0) { exit 1 }
