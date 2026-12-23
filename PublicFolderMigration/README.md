@@ -121,8 +121,23 @@ Prompts for folder selection, mailbox name, and target OU.
 ```
 Disables each mail-enabled PF and moves its addresses to the target mailbox right away. Addresses the
 mailbox already has are kept. Before a folder is changed, its addresses are written to
-`PFMig_<timestamp>_addresses.csv`. The mailbox is read back afterwards; if an address is missing, the
-run stops with an error before the next folder is touched.
+`PFMig_<timestamp>_addresses.csv`. The mailbox is read back afterwards; if an address is missing or the
+run is interrupted with Ctrl+C, the folder gets its addresses back and the run stops before the next folder.
+
+Exchange does not accept an address that another recipient still has, so the folder must be disabled first.
+Between the two steps the addresses belong to no one, normally for seconds. Run the cutover at a quiet time.
+
+### Undo a Cutover
+```powershell
+.\Migrate-PublicFolders.ps1 -RollbackCutover .\PFMig_<timestamp>_addresses.csv -WhatIf
+.\Migrate-PublicFolders.ps1 -RollbackCutover .\PFMig_<timestamp>_addresses.csv
+```
+Mail-enables the folders again and takes the addresses back from the mailbox. Also use it if the PowerShell window
+was closed or the connection broke during a cutover. It can be repeated. Items and permissions in the mailbox stay.
+
+- Mail that arrived in the mailbox after the cutover stays there.
+- Send-As rights and other settings of the mail-enabled folder (e.g. alias, delivery restrictions) are **not** restored.
+- Files written by version 1.1.0 do not name the mailbox; add `-TargetMailboxName`.
 
 ### Incremental (Skip Already-Copied Items)
 ```powershell
@@ -148,6 +163,7 @@ run stops with an error before the next folder is touched.
 | DoNotCopyItems | switch | false | Folder structure only |
 | CopyOnly | switch | false | Skip permissions |
 | CutoverMailflow | switch | false | Disable PF, assign addresses |
+| RollbackCutover | string | (none) | Address file of a cutover; gives the folders their addresses back and ends, see [Undo a Cutover](#undo-a-cutover) |
 | PermissionMode | string | FullMailbox | `FullMailbox`: FullAccess for everyone who has Owner, PublishingEditor or Editor (or the same single rights) on **every** migrated folder; all others keep their rights per folder. `FolderACL`: rights per folder for everyone |
 | Url | string | https://COMPUTERNAME/EWS/Exchange.asmx | Explicit EWS endpoint (defaults to local server) |
 | AutodiscoverUrl | string | (auto-derive) | Explicit Autodiscover URL |

@@ -17,6 +17,8 @@ param(
     [switch]$DoNotCopyItems,
     [switch]$CopyOnly,
     [switch]$CutoverMailflow,
+    # Undo a cutover: PFMig_<timestamp>_addresses.csv. Nothing else is done in this run.
+    [string]$RollbackCutover,
     [ValidateSet('FullMailbox','FolderACL')][string]$PermissionMode = 'FullMailbox',
     [string]$Url,
     [string]$AutodiscoverUrl,
@@ -34,6 +36,9 @@ $script:Version = '1.1.0'
 
 # Load functions
 . "$PSScriptRoot\PFmig-Functions.ps1"
+
+# Relative to the caller's folder, before the location changes
+if ($RollbackCutover) { $RollbackCutover = (Resolve-Path -LiteralPath $RollbackCutover -ErrorAction Stop).ProviderPath }
 
 cd $PSScriptRoot
 $start = Get-Date
@@ -61,6 +66,13 @@ try {
     }
 
     Set-ADServerSettings -ViewEntireForest:$true
+
+    if ($RollbackCutover) {
+        Write-Host ("Restoring mail addresses from {0}" -f $RollbackCutover)
+        Undo-MailflowCutover -BackupPath $RollbackCutover -MailboxName $TargetMailboxName
+        if ($PassThru) { [pscustomobject]@{ Status = $(if ($WhatIfPreference) { 'Preview' } else { 'OK' }) } }
+        return
+    }
 
     $adminSam = "$env:USERDOMAIN\$env:USERNAME"
     $adminUser = Get-User -Identity $adminSam

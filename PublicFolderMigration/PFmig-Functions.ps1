@@ -183,50 +183,167 @@ function Connect-Exchange {
 function Move-MailFolderAddress {
     <#
       Mail-disables a public folder and moves ALL of its addresses to the target mailbox.
-      Exchange does not allow one address on two objects, so the folder has to be disabled
-      first. To make sure no address is lost on the way:
+      Exchange rejects an address that another recipient still has ("The proxy address ... is
+      already being used by ..."), so the folder has to be disabled first. To make sure no
+      address is lost on the way:
         - the addresses are written to a backup file before anything is changed,
         - they are assigned right after disabling, not at the end of the whole run,
         - they are added; addresses the mailbox already has are kept,
-        - the mailbox is read back; the function only returns when every address is there.
-      Otherwise it throws with the missing addresses, and the run stops before the next folder.
+        - the mailbox is read back; the function only returns when every address is there,
+        - if that fails or the run is interrupted, the folder gets its addresses back
+          (Restore-MailFolderAddress) before the run stops.
+      Only a killed process or a lost connection leaves the folder without addresses;
+      Undo-MailflowCutover then restores it from the backup file.
     #>
     param(
         [Parameter(Mandatory)]$MailFolder,
         [Parameter(Mandatory)][string]$FolderPath,
         [Parameter(Mandatory)][string]$MailboxName,
         [Parameter(Mandatory)][string]$BackupPath,
-        [int]$Attempts = 12,
-        [int]$WaitSeconds = 10
+        [int]$Attempts = 40,
+        [int]$WaitSeconds = 3
     )
     # As text including the type (SMTP:, smtp:, X500:). The AddressString property lacks the
     # type - an X500 address would no longer be one, and replies to old mails would bounce.
     $addresses = @($MailFolder.EmailAddresses | ForEach-Object { "$_" } | Where-Object { $_ })
     if (-not $addresses.Count) { throw "No mail addresses readable for '$FolderPath' - folder left unchanged." }
 
-    $addresses | ForEach-Object { [pscustomobject]@{ FolderPath = $FolderPath; Address = $_ } } |
-        Export-Csv -Path $BackupPath -Append -NoTypeInformation -Encoding UTF8 -ErrorAction Stop
-
-    Disable-MailPublicFolder -Identity $MailFolder -Confirm:$false -ErrorAction Stop
+    $mailbox = Get-Mailbox -Identity $MailboxName -ErrorAction Stop
+    $before = @($mailbox.EmailAddresses | ForEach-Object { "$_" })
+    $primary = "$($before | Where-Object { $_ -clike 'SMTP:*' } | Select-Object -First 1)"
+    $rows = @($addresses | ForEach-Object {
+        [pscustomobject]@{ FolderPath = $FolderPath; Address = $_; Mailbox = "$($mailbox.Guid)"; MailboxPrimary = $primary
+                           OnMailboxBefore = ($before -contains $_); LegacyExchangeDN = "$($MailFolder.LegacyExchangeDN)" }
+    })
+    $rows | Export-Csv -LiteralPath $BackupPath -Append -NoTypeInformation -Encoding UTF8 -ErrorAction Stop
 
     # Until Active Directory has replicated, Exchange may still report the addresses as in use.
     $missing = $addresses
+    $lastError = ''
+    $done = $false
+    $restoreError = ''
+    try {
+        Disable-MailPublicFolder -Identity $MailFolder -Confirm:$false -ErrorAction Stop
+        for ($i = 0; $i -le $Attempts; $i++) {
+            if ($i -gt 0) { Start-Sleep -Seconds $WaitSeconds }
+            try {
+                $present = @((Get-Mailbox -Identity $MailboxName -ErrorAction Stop).EmailAddresses | ForEach-Object { "$_" })
+                $missing = @($addresses | Where-Object { $present -notcontains $_ })
+                if (-not $missing.Count) { $done = $true; return }
+                if ($i -lt $Attempts) {
+                    # Lower-case "smtp:" = secondary address; the primary one is set at the end of the run.
+                    $add = [string[]]@($missing | ForEach-Object { $_ -replace '^smtp:', 'smtp:' })
+                    Set-Mailbox -Identity $MailboxName -EmailAddresses @{ Add = $add } -EmailAddressPolicyEnabled:$false -ErrorAction Stop
+                }
+            } catch { $lastError = $_.Exception.Message }
+        }
+    } catch {
+        $lastError = $_.Exception.Message
+    } finally {
+        # Also reached on Ctrl+C, where nothing after the loop runs any more.
+        if (-not $done) {
+            Write-Warning "Moving the addresses of '$FolderPath' did not finish. Giving them back to the folder ..."
+            try { Restore-MailFolderAddress -Rows $rows -MailboxName $MailboxName -Attempts $Attempts -WaitSeconds $WaitSeconds }
+            catch { $restoreError = $_.Exception.Message; Write-Warning $restoreError }
+        }
+    }
+    $state = if ($restoreError) {
+        "The folder could NOT be restored ({0}). Run again with -RollbackCutover '{1}'." -f $restoreError, $BackupPath
+    } else { 'The folder has its addresses back.' }
+    throw ("The addresses of folder '{0}' were not moved to mailbox '{1}': {2}. {3} {4} All addresses of the folder: {5}" -f `
+           $FolderPath, $MailboxName, ($missing -join '; '), $lastError, $state, $BackupPath)
+}
+
+function Restore-MailFolderAddress {
+    <#
+      Gives a public folder the mail addresses listed in the rows of the backup file:
+      mail-enables it if necessary, takes the addresses off the mailbox (except those the
+      mailbox had before), sets them on the folder and reads the folder back. If the folder
+      does not accept them, the mailbox gets them again. Throws if anything is missing.
+      Not restored: Send-As rights and other settings of the former mail object.
+    #>
+    param(
+        [Parameter(Mandatory)][object[]]$Rows,
+        [Parameter(Mandatory)][string]$MailboxName,
+        [int]$Attempts = 40,
+        [int]$WaitSeconds = 3
+    )
+    $path = $Rows[0].FolderPath
+    # Files of version 1.1.0 have the columns FolderPath and Address only.
+    $own = @($Rows | Where-Object { "$($_.OnMailboxBefore)" -ne 'True' } | ForEach-Object { $_.Address })
+    $all = @($Rows | ForEach-Object { $_.Address })
+    # An address the mailbox had before cannot have been on the folder as well; it stays there.
+    $wanted = $own
+    $legacy = "$($Rows[0].LegacyExchangeDN)"
+    if ($legacy -and $all -notcontains "X500:$legacy") { $wanted += "X500:$legacy" }   # replies to old internal mails
+
+    $folder = $null
+    try { $folder = Get-MailPublicFolder -Identity $path -ErrorAction Stop } catch { Write-Verbose $_.Exception.Message }
+    if ($folder) {
+        $has = @($folder.EmailAddresses | ForEach-Object { "$_" })
+        if (-not @($own | Where-Object { $has -notcontains $_ }).Count) { return }   # never lost them
+    } else {
+        Enable-MailPublicFolder -Identity $path -ErrorAction Stop | Out-Null
+    }
+
+    $taken = @()
     $lastError = ''
     for ($i = 0; $i -le $Attempts; $i++) {
         if ($i -gt 0) { Start-Sleep -Seconds $WaitSeconds }
         try {
             $present = @((Get-Mailbox -Identity $MailboxName -ErrorAction Stop).EmailAddresses | ForEach-Object { "$_" })
-            $missing = @($addresses | Where-Object { $present -notcontains $_ })
-            if (-not $missing.Count) { return }
-            if ($i -lt $Attempts) {
-                # Lower-case "smtp:" = secondary address; the primary one is set at the end of the run.
-                $add = [string[]]@($missing | ForEach-Object { $_ -replace '^smtp:', 'smtp:' })
-                Set-Mailbox -Identity $MailboxName -EmailAddresses @{ Add = $add } -EmailAddressPolicyEnabled:$false -ErrorAction Stop
+            $remove = @($present | Where-Object { $own -contains $_ })
+            if ($remove.Count) {
+                if ($remove -clike 'SMTP:*') {
+                    # The primary address cannot be removed: the previous one becomes primary again.
+                    $rest = @($present | Where-Object { $_ -like 'smtp:*' -and $own -notcontains $_ })
+                    $new = @(@($rest | Where-Object { $_ -eq "$($Rows[0].MailboxPrimary)" }) + $rest)[0]
+                    if (-not $new) { throw "Mailbox '$MailboxName' has no other SMTP address that could become primary." }
+                    Set-Mailbox -Identity $MailboxName -WindowsEmailAddress $new.Substring(5) -EmailAddressPolicyEnabled:$false -ErrorAction Stop
+                }
+                $lower = [string[]]@($remove | ForEach-Object { $_ -replace '^smtp:', 'smtp:' })
+                Set-Mailbox -Identity $MailboxName -EmailAddresses @{ Remove = $lower } -EmailAddressPolicyEnabled:$false -ErrorAction Stop
+                $taken += $lower
             }
+            Set-MailPublicFolder -Identity $path -EmailAddresses ([string[]]$wanted) -EmailAddressPolicyEnabled:$false -ErrorAction Stop
+            $has = @((Get-MailPublicFolder -Identity $path -ErrorAction Stop).EmailAddresses | ForEach-Object { "$_" })
+            $missing = @($own | Where-Object { $has -notcontains $_ })
+            if (-not $missing.Count) { return }
+            $lastError = "missing: $($missing -join '; ')"
         } catch { $lastError = $_.Exception.Message }
     }
-    throw ("Folder '{0}' is mail-disabled, but these addresses are not on mailbox '{1}' yet: {2}. {3} All addresses of the folder: {4}" -f `
-           $FolderPath, $MailboxName, ($missing -join '; '), $lastError, $BackupPath)
+    if ($taken.Count) {
+        try { Set-Mailbox -Identity $MailboxName -EmailAddresses @{ Add = [string[]]$taken } -ErrorAction Stop }
+        catch { $lastError += " The mailbox did not take them back either: $($_.Exception.Message)" }
+    }
+    throw "Addresses of folder '$path' not restored: $lastError"
+}
+
+function Undo-MailflowCutover {
+    <#
+      Restores every folder of a backup file written by -CutoverMailflow. A folder that fails
+      does not stop the others; the function throws at the end. Can be repeated.
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory)][string]$BackupPath,
+        [string]$MailboxName,
+        [int]$Attempts = 40,
+        [int]$WaitSeconds = 3
+    )
+    $rows = @(Import-Csv -LiteralPath $BackupPath -ErrorAction Stop | Where-Object { $_.FolderPath -and $_.Address })
+    if (-not $rows.Count) { throw "No addresses in '$BackupPath'." }
+    $failed = @()
+    foreach ($group in ($rows | Group-Object FolderPath)) {
+        $target = if ($group.Group[0].Mailbox) { $group.Group[0].Mailbox } else { $MailboxName }
+        if (-not $target) { throw "'$BackupPath' does not name the mailbox (written by version 1.1.0). Add -TargetMailboxName." }
+        if (-not $PSCmdlet.ShouldProcess("Public folder '$($group.Name)'", "Restore $($group.Count) mail address(es) from mailbox '$target'")) { continue }
+        try {
+            Restore-MailFolderAddress -Rows $group.Group -MailboxName $target -Attempts $Attempts -WaitSeconds $WaitSeconds
+            Write-Host ("  {0}: addresses restored" -f $group.Name) -ForegroundColor Green
+        } catch { $failed += $group.Name; Write-Warning $_.Exception.Message }
+    }
+    if ($failed.Count) { throw ("Not restored: {0}. Correct the cause and run the rollback again." -f ($failed -join ', ')) }
 }
 
 function Get-TargetOU {

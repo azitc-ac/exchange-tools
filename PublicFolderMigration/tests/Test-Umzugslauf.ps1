@@ -12,6 +12,7 @@
       - übergeordnete Ordner werden sichtbar, aber nicht lesbar; vorhandene Rechte bleiben,
       - Vorschau: ändert nichts und endet; ein Postfach, das nie erscheint, führt zu einem Fehler,
       - Stapel: ein Lauf mit gescheiterten Elementen zählt nicht als erfolgreich,
+      - Rückweg eines Cutovers über das Hauptskript,
       - Ordnerabfragen ohne Mengengrenze.
 
 .PARAMETER Quelle
@@ -175,6 +176,20 @@ try {
     Check 'neues Postfach: Umzug läuft weiter' ($script:fehler -eq '' -and (& $kopiert) -eq 'eins zwei')
     Reset-Welt; $global:Pf.Postfach = $false; $global:Pf.NeuErscheint = $false; $null = Umzug
     Check 'Postfach erscheint nie: Fehler statt Endlosschleife' ($script:fehler -match 'PF_V.*not available')
+
+    # Rückweg über das Hauptskript: Pfad relativ zum Ordner des Aufrufers, sonst läuft nichts
+    Reset-Welt; $csv = Join-Path $ziel 'rueckweg.csv'
+    [pscustomobject]@{ FolderPath = '\V'; Address = 'SMTP:v@example.test'; Mailbox = 'PF_V'; MailboxPrimary = ''; OnMailboxBefore = $false; LegacyExchangeDN = '' } | Export-Csv $csv -NoTypeInformation
+    $global:Pf.Zurueck = @()
+    function global:Enable-MailPublicFolder { [CmdletBinding()] param($Identity) }
+    function global:Set-Mailbox { [CmdletBinding()] param($Identity, $EmailAddresses, $WindowsEmailAddress, [switch]$EmailAddressPolicyEnabled) }
+    function global:Set-MailPublicFolder { [CmdletBinding()] param($Identity, $EmailAddresses, $EmailAddressPolicyEnabled) $global:Pf.Zurueck += "$Identity $EmailAddresses" }
+    function global:Get-MailPublicFolder { [CmdletBinding()] param($Identity) if (-not $global:Pf.Zurueck.Count) { throw 'nicht mailaktiviert' }; [pscustomobject]@{ EmailAddresses = @('SMTP:v@example.test') } }
+    Set-Location $ziel; $r = Umzug @{ RollbackCutover = '.\rueckweg.csv'; WhatIf = $true; PassThru = $true }
+    Check "Rückweg als Vorschau ändert nichts ($script:fehler)" ($script:fehler -eq '' -and $r.Status -eq 'Preview' -and $global:Pf.Zurueck.Count -eq 0)
+    $r = Umzug @{ RollbackCutover = '.\rueckweg.csv'; PassThru = $true }
+    Check "Rückweg stellt nur Adressen her ($script:fehler)" ($script:fehler -eq '' -and $r.Status -eq 'OK' -and ($global:Pf.Zurueck -join ',') -eq '\V SMTP:v@example.test' -and (& $kopiert) -eq '' -and $global:PfOrdner.Count -eq 0 -and $global:Pf.Schreibend.Count -eq 0)
+    function global:Get-MailPublicFolder { throw 'nicht mailaktiviert' }
 
     # Stapel, in eigener Sitzung nicht möglich (Attrappen): exit wird durch return ersetzt
     $stapel = Join-Path $ziel 'Migrate-PublicFolders-BatchLevel1.ps1'
