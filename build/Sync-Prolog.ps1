@@ -66,7 +66,8 @@ function Set-PrologInFile {
 }
 
 $map = Import-PowerShellDataFile (Join-Path $Repo 'build\prolog-map.psd1')
-foreach ($t in $map.Tools) {
+$ziele = @($map.StartProlog | ForEach-Object { @{ Tool = (Split-Path $_ -Parent); Main = (Split-Path $_ -Leaf); Prolog = 'start' } }) + @($map.Tools)
+foreach ($t in $ziele) {
     $path = Join-Path $Repo (Join-Path $t.Tool $t.Main)
     if (-not (Test-Path $path)) { throw "Hauptskript aus der Map fehlt: $path" }
     $text = Get-PrologText -Repo $Repo -Art $t.Prolog

@@ -36,6 +36,8 @@ $pruefungen = @(
     @{ Name = 'Syntax';        Skript = 'build\Test-Syntax.ps1';       Build = $false }
     @{ Name = 'Encoding';      Skript = 'build\Test-Encoding.ps1';     Build = $false }
     @{ Name = 'Prolog';        Skript = 'build\Test-Prolog.ps1';       Build = $false }
+    @{ Name = 'Start-Prolog';  Skript = 'build\Test-PrologStart.ps1';  Build = $false }
+    @{ Name = 'Kopfhilfe';     Skript = 'build\Test-Hilfe.ps1';        Build = $false }
     @{ Name = 'README';        Skript = 'build\Test-Readme.ps1';       Build = $false }
     @{ Name = 'Zertifikat';    Skript = 'build\Test-CertBypass.ps1';   Build = $false }
     @{ Name = 'EDR-Muster';    Skript = 'build\Test-EdrMuster.ps1';    Build = $false }

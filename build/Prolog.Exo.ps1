@@ -1,9 +1,10 @@
-﻿# <prolog:exo v1 - Quelle: build/Prolog.Exo.ps1, eingefügt von build/Sync-Prolog.ps1.
+﻿# <prolog:exo v2 - Quelle: build/Prolog.Exo.ps1, eingefügt von build/Sync-Prolog.ps1.
 #                  NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
 # Erwartet davor gesetzt:
 #   $script:RequiredModuleVersion = '3.6.0'            (Mindestversion ExchangeOnlineManagement)
 #   $script:RequiredCmdlets       = @('Get-MailContact')  (Cmdlets, die das Werkzeug wirklich braucht)
 #   $script:ToolIsGui             = $true|$false       (bei $true kommen Fehler als MessageBox)
+#   Start-Prolog                                        (liefert Install-ToolModule)
 #   $UserPrincipalName                                  (optional, aus dem param-Block)
 function Initialize-ExoPrerequisite {
     [CmdletBinding()]
@@ -20,7 +21,7 @@ function Initialize-ExoPrerequisite {
         if ($Gui) {
             try {
                 Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
-                [void][System.Windows.Forms.MessageBox]::Show($Text, 'Voraussetzung fehlt', 'OK', 'Warning')
+                [void][System.Windows.Forms.MessageBox]::Show($Text, (Get-ToolText 'Voraussetzung fehlt' 'Prerequisite missing'), 'OK', 'Warning')
             } catch { Write-Warning $Text }
         }
         throw $Text
@@ -28,7 +29,8 @@ function Initialize-ExoPrerequisite {
 
     # 1. Windows PowerShell 5.1 oder PowerShell 7+ - dazwischen gibt es nichts Brauchbares.
     if ($PSVersionTable.PSVersion -lt [Version]'5.1') {
-        Stop-WithReason "Dieses Werkzeug braucht mindestens Windows PowerShell 5.1, gefunden: $($PSVersionTable.PSVersion)."
+        Stop-WithReason (Get-ToolText "Dieses Werkzeug braucht mindestens Windows PowerShell 5.1, gefunden: $($PSVersionTable.PSVersion)." `
+                                      "This tool needs at least Windows PowerShell 5.1, found: $($PSVersionTable.PSVersion).")
     }
 
     # 2. PowerShell 5.1 spricht ohne Zutun noch TLS 1.0 - die PowerShell Gallery und
@@ -38,18 +40,14 @@ function Initialize-ExoPrerequisite {
             [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     }
 
-    # 3. Modul vorhanden und neu genug?
+    # 3. Modul vorhanden und neu genug? Sonst installieren (Install-ToolModule aus dem Start-Prolog).
     $min = [Version]$MinimumVersion
-    $mod = Get-Module -ListAvailable ExchangeOnlineManagement |
-           Sort-Object Version -Descending | Select-Object -First 1
-    if (-not $mod) {
-        Stop-WithReason ("Das Modul ExchangeOnlineManagement fehlt (mindestens $MinimumVersion nötig).`n`n" +
-                         "Installieren mit:`n    Install-Module ExchangeOnlineManagement -Scope CurrentUser -MinimumVersion $MinimumVersion")
-    }
-    if ($mod.Version -lt $min) {
-        Stop-WithReason ("ExchangeOnlineManagement $($mod.Version) ist zu alt, mindestens $MinimumVersion nötig.`n`n" +
-                         "Aktualisieren mit:`n    Update-Module ExchangeOnlineManagement`n" +
-                         "oder:`n    Install-Module ExchangeOnlineManagement -Scope CurrentUser -MinimumVersion $MinimumVersion -Force")
+    try { $null = Install-ToolModule -Name ExchangeOnlineManagement -MinimumVersion $MinimumVersion }
+    catch { Stop-WithReason $_.Exception.Message }
+    $loaded = Get-Module ExchangeOnlineManagement | Sort-Object Version -Descending | Select-Object -First 1
+    if ($loaded -and $loaded.Version -lt $min) {
+        Stop-WithReason (Get-ToolText "In diesem Fenster ist noch ExchangeOnlineManagement $($loaded.Version) geladen, gebraucht wird $MinimumVersion. Bitte ein neues PowerShell-Fenster öffnen und erneut starten." `
+                                      "This window still has ExchangeOnlineManagement $($loaded.Version) loaded, $MinimumVersion is needed. Please open a new PowerShell window and start again.")
     }
     # Gezielt die passende Version laden - sonst greift bei mehreren installierten
     # Fassungen die zuerst gefundene, die auch die alte sein kann.
@@ -66,7 +64,7 @@ function Initialize-ExoPrerequisite {
         Connect-ExchangeOnline @p
         $live = Get-ConnectionInformation -ErrorAction SilentlyContinue |
                 Where-Object { $_.State -eq 'Connected' -and $_.TokenStatus -eq 'Active' }
-        if (-not $live) { Stop-WithReason 'Die Anmeldung an Exchange Online ist nicht zustande gekommen.' }
+        if (-not $live) { Stop-WithReason (Get-ToolText 'Die Anmeldung an Exchange Online ist nicht zustande gekommen.' 'The sign-in to Exchange Online did not succeed.') }
     }
 
     # 5. Modul geladen heißt noch nicht berechtigt: in Exchange Online bringt RBAC nur die
@@ -74,9 +72,11 @@ function Initialize-ExoPrerequisite {
     #    das soll hier stehen und nicht später als "Begriff wird nicht erkannt".
     $fehlt = @($Cmdlets | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) })
     if ($fehlt) {
-        Stop-WithReason ("Angemeldet als $($live.UserPrincipalName) an $($live.Organization), aber diese Cmdlets fehlen:`n" +
+        Stop-WithReason ((Get-ToolText "Angemeldet als $($live.UserPrincipalName) an $($live.Organization), aber diese Cmdlets fehlen:`n" `
+                                        "Signed in as $($live.UserPrincipalName) to $($live.Organization), but these cmdlets are missing:`n") +
                          ("    " + ($fehlt -join "`n    ")) +
-                         "`n`nDas ist eine Frage der RBAC-Rolle, nicht der Installation.")
+                         (Get-ToolText "`n`nDas ist eine Frage der RBAC-Rolle, nicht der Installation." `
+                                       "`n`nThis is a matter of the RBAC role, not of the installation."))
     }
 
     $live | Select-Object -First 1

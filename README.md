@@ -1,7 +1,67 @@
 ﻿# exchange-tools
 
 Werkzeuge für den Betrieb von Exchange – on-premises und Exchange Online. Ein Ordner je
-Werkzeug, jeder für sich lauffähig – es gibt keine gemeinsame Laufzeit und keine Installation.
+Werkzeug, jeder für sich lauffähig, ohne Installation.
+
+## Was brauchst du?
+
+| Frage oder Problem | Werkzeug | |
+|---|---|---|
+| Mails kommen nicht im Postfach an, eine Warteschlange zu einer Datenbank steht | [DeliveryDiagnostics](DeliveryDiagnostics/) | [laden](../../releases?q=DeliveryDiagnostics&expanded=true) |
+| Mails stauen sich, ich will Warteschlangen ansehen und aufräumen | [ExchangeQueueViewer](ExchangeQueueViewer/) | [laden](../../releases?q=ExchangeQueueViewer&expanded=true) |
+| Ich will ein SMTP-Protokoll im Wortlaut lesen | [LogViewer](LogViewer/) | [laden](../../releases?q=LogViewer&expanded=true) |
+| Wer liefert noch über meinen Server ein? | [ExchangeLogAnalyzer](ExchangeLogAnalyzer/) | [laden](../../releases?q=ExchangeLogAnalyzer&expanded=true) |
+| Outlook findet Exchange nicht, oder eine Hybrid-Migration startet nicht | [ExchangeTester](ExchangeTester/) | [laden](../../releases?q=ExchangeTester&expanded=true) |
+| Frei/Gebucht fehlt zwischen on-premises und Exchange Online | [ExchangeTester](ExchangeTester/) zeigt, in welche Richtung; danach [HybridFreeBusyCheck](HybridFreeBusyCheck/) auf dem Server | [laden](../../releases?q=ExchangeTester&expanded=true) |
+| Zertifikat regelmäßig erneuern oder ein PFX auf alle Server verteilen | [AcmeExchange](AcmeExchange/) | [laden](../../releases?q=AcmeExchange&expanded=true) |
+| Ein PFX auf einem Server importieren | [ImportExchangePfx](ImportExchangePfx/) | [laden](../../releases?q=ImportExchangePfx&expanded=true) |
+| Das neue Zertifikat wird nicht benutzt, das alte lässt sich nicht löschen | [ExchangeCertFix](ExchangeCertFix/) | [laden](../../releases?q=ExchangeCertFix&expanded=true) |
+| Eine Datenbank lässt sich nicht entfernen | [MailboxDatabaseCheck](MailboxDatabaseCheck/) | [laden](../../releases?q=MailboxDatabaseCheck&expanded=true) |
+| Öffentliche Ordner in Postfächer überführen | [PublicFolderMigration](PublicFolderMigration/) | [laden](../../releases?q=PublicFolderMigration&expanded=true) |
+| Wie ist diese Exchange-Organisation eingerichtet? | [ExchangeDocumentation](ExchangeDocumentation/) | [laden](../../releases?q=ExchangeDocumentation&expanded=true) |
+| Ist unser Mailschutz in Microsoft 365 gut eingestellt? | [EopMdoHardening](EopMdoHardening/) | [laden](../../releases?q=EopMdoHardening&expanded=true) |
+| Wer sendet in meinem Namen, kann ich auf `p=reject` gehen? | [DmarcReportAnalyzer](DmarcReportAnalyzer/) | [laden](../../releases?q=DmarcReportAnalyzer&expanded=true) |
+| E-Mail-Kontakte in Exchange Online ändern | [MailContactEditor](MailContactEditor/) | [laden](../../releases?q=MailContactEditor&expanded=true) |
+| Stimmen die Exchange-Attribute im AD mit Exchange Online überein? | [AttributeWritebackCheck](AttributeWritebackCheck/) | [laden](../../releases?q=AttributeWritebackCheck&expanded=true) |
+| Ich brauche ein gefülltes Testpostfach | [TestMailboxFiller](TestMailboxFiller/) | [laden](../../releases?q=TestMailboxFiller&expanded=true) |
+
+Eine einzelne Mail suchst du am schnellsten mit `Get-MessageTrackingLog`, dafür gibt es hier kein Werkzeug.
+
+## Herunterladen und starten
+
+1. Oben auf „laden“ klicken und `<Werkzeug>-<Version>.zip` herunterladen. „Source code (zip)“ ist das ganze
+   Sammelrepo und dafür nicht nötig.
+2. Vor dem Entpacken entsperren, sonst blockiert Windows die Skripte:
+   `Unblock-File .\<Werkzeug>-<Version>.zip`
+3. Entpacken und starten. Manche Werkzeuge gibt es zusätzlich als EXE.
+
+Meldet Windows, dass die Skriptausführung deaktiviert ist:
+
+```powershell
+powershell.exe -ExecutionPolicy Bypass -File .\<Skript>.ps1
+```
+
+**Ohne Parameter starten geht immer.** Fehlt eine Angabe, fragt das Werkzeug danach und schlägt einen Wert vor.
+Werkzeuge, die etwas ändern, tun das erst nach einer Bestätigung. In geplanten Aufgaben fragt nichts nach: Dort
+bricht der Lauf ab und nennt den fehlenden Parameter.
+
+Die EXE-Dateien sind **nicht signiert**: Windows SmartScreen meldet sich beim ersten Start, und manche Virenscanner
+stufen mit ps2exe erzeugte Dateien als verdächtig ein. Wer das vermeiden will, startet das Skript aus dem ZIP.
+
+## Voraussetzungen
+
+Windows PowerShell 5.1. Alles Weitere prüfen die Werkzeuge selbst und sagen, was fehlt.
+
+| Braucht | Werkzeuge |
+|---|---|
+| Exchange-Verwaltungsshell, am besten auf dem Server | `AcmeExchange`, `DeliveryDiagnostics`, `ExchangeCertFix`, `ExchangeDocumentation` (on-premises), `ExchangeQueueViewer`, `HybridFreeBusyCheck`, `ImportExchangePfx`, `MailboxDatabaseCheck`, `PublicFolderMigration` |
+| Modul `ExchangeOnlineManagement` ab 3.6.0 | `AttributeWritebackCheck` (dazu das Modul `ActiveDirectory`), `EopMdoHardening`, `ExchangeDocumentation` (online), `MailContactEditor`, `DmarcReportAnalyzer` nur mit `-MessageTrace` |
+| nichts davon | `ExchangeLogAnalyzer`, `ExchangeTester`, `LogViewer`, `TestMailboxFiller` (mit `-Delegated` das Modul `Microsoft.Graph.Authentication`), `Get-SmtpTlsCertificate` aus `DeliveryDiagnostics` |
+
+Fehlende Module aus der PowerShell Gallery installieren die Werkzeuge selbst, nur für den angemeldeten Benutzer und ohne
+Administratorrechte. Fehlt nach der Anmeldung ein Cmdlet, ist das eine Frage der RBAC-Rolle und wird so gemeldet.
+
+## Alle Werkzeuge
 
 | Ordner | Werkzeug | Kurz |
 |---|---|---|
@@ -12,127 +72,18 @@ Werkzeug, jeder für sich lauffähig – es gibt keine gemeinsame Laufzeit und k
 | [ExchangeDocumentation](ExchangeDocumentation/) | Bestandsaufnahme | Organisation vollständig als CSV herausschreiben – on-premises und Exchange Online |
 | [PublicFolderMigration](PublicFolderMigration/) | Öffentliche Ordner → Postfächer | Struktur, Inhalte und Berechtigungen per EWS, inkrementell, einzeln oder als Stapel |
 | [ExchangeTester](ExchangeTester/) | Erreichbarkeit und Hybrid | AutoDiscover wie Outlook, MRS-Proxy, Hybrid-Endpunkte und Frei/Gebucht über die Grenze hinweg |
-| [ExchangeLogAnalyzer](ExchangeLogAnalyzer/) | Protokollauswertung | Wertet SMTP-Protokolle aus (EHLO/HELO je Gegenstelle, Connector- und Zeitraumfilter) |
+| [ExchangeLogAnalyzer](ExchangeLogAnalyzer/) | Protokollauswertung | Wertet SMTP-Protokolle, Nachrichtenverfolgung und IIS-Protokolle aus: wer liefert ein, wie oft, über welchen Connector |
 | [ExchangeQueueViewer](ExchangeQueueViewer/) | Warteschlangen | Ersatz für den Queue Viewer der Toolbox – Warteschlangen und Nachrichten ansehen und bearbeiten |
 | [ImportExchangePfx](ImportExchangePfx/) | PFX-Import | Kleines Hilfsskript: PFX auswählen und auf dem lokalen Server importieren |
 | [EopMdoHardening](EopMdoHardening/) | EOP- und Defender-Assessment | 120 Prüfpunkte für Exchange Online Protection und Defender for Office 365: Ist-Zustand auslesen, Abweichungen begründen, Baseline setzen |
 | [MailboxDatabaseCheck](MailboxDatabaseCheck/) | Datenbank leer? | Alle Postfacharten einer Datenbank finden – auch Archive, Arbitration, AuditLog – mit Befehl zum Entfernen; vor `Remove-MailboxDatabase` oder dem Rückbau des letzten Servers |
-| [HybridFreeBusyCheck](HybridFreeBusyCheck/) | Hybrid-Frei/Gebucht | Prüft auf dem Exchange-Server Schritt für Schritt, was Frei/Gebucht nach Exchange Online braucht: Dedicated Hybrid App, Build, Override, AuthServer, Token, Graph oder EWS – mit Befehl je Befund
+| [HybridFreeBusyCheck](HybridFreeBusyCheck/) | Hybrid-Frei/Gebucht | Prüft auf dem Exchange-Server Schritt für Schritt, was Frei/Gebucht nach Exchange Online braucht, und nennt je Befund den Befehl |
 | [MailContactEditor](MailContactEditor/) | E-Mail-Kontakte (Exchange Online) | Kontakt aus filterbarer Liste wählen, primäre und externe Adresse ändern |
 | [AttributeWritebackCheck](AttributeWritebackCheck/) | Writeback der Exchange-Attribute | Empfängertyp, `mail` und primäre Adresse jedes synchronisierten Postfachs zwischen Exchange Online und AD vergleichen, jede Abweichung erklären, ein Urteil – vor und nach dem Einrichten des Writebacks |
 | [DmarcReportAnalyzer](DmarcReportAnalyzer/) | DMARC-Reports | Aggregate-Reports aus Ordner, Gruppenpostfach oder Postfach auswerten: wer sendet in meinem Namen, hängt der Pass an DKIM oder nur an SPF, ist die Domain reif für `p=reject` |
 | [TestMailboxFiller](TestMailboxFiller/) | Testdaten im Postfach | Postfach mit rückdatierten Nachrichten füllen – für Retention Policies, OST-Zwischenspeicherung und Kontingente; on-premises über EWS, Exchange Online über Graph |
 
-## Voraussetzungen
-
-Windows PowerShell 5.1. `AcmeExchange`, `ExchangeQueueViewer`, `ImportExchangePfx`, `MailboxDatabaseCheck` und `HybridFreeBusyCheck` erwarten die
-Exchange-Verwaltungsshell auf dem Server, auf dem sie laufen. `EopMdoHardening`,
-`MailContactEditor` und `AttributeWritebackCheck` arbeiten gegen Exchange Online und erwarten das Modul
-`ExchangeOnlineManagement` **ab Version 3.6.0**. `LogViewer`, `ExchangeLogAnalyzer` und
-`ExchangeTester` sind davon unabhängig – der Tester läuft bewusst auch auf einem
-Arbeitsplatzrechner, weil er die Sicht des Clients einnimmt. `TestMailboxFiller` nutzt weder
-Verwaltungsshell noch Modul: on-premises arbeitet er über EWS, gegen Exchange Online über
-Microsoft Graph. Auch `DmarcReportAnalyzer` braucht kein Modul; Postfächer liest er über
-Microsoft Graph per REST. Nur der Schalter `-MessageTrace` nutzt `ExchangeOnlineManagement`.
-
-Die Werkzeuge prüfen das selbst, statt mitten in der Arbeit mit „Begriff wird nicht erkannt"
-abzubrechen: PowerShell-Ausgabe, TLS 1.2, Modulversion, bestehende Anmeldung – und ob die
-Cmdlets, die sie wirklich brauchen, nach der Anmeldung auch da sind. Letzteres ist eine Frage
-der RBAC-Rolle, nicht der Installation, und wird als solche gemeldet. Bei den Werkzeugen mit
-Fenster erscheint die Meldung als Dialog, weil eine mit `-noConsole` gebaute EXE sonst wortlos
-nicht startet.
-
-Dieser Prüfblock steht einmal in `build\Prolog.Exo.ps1` bzw. `build\Prolog.OnPrem.ps1` und wird
-von `build\Sync-Prolog.ps1` in die Hauptskripte kopiert – die Werkzeuge bleiben damit einzeln
-lauffähig. `build\Test-Prolog.ps1` meldet jede abgewichene Kopie und jedes Werkzeug, das Exchange
-ungeprüft aufruft; noch nicht umgestellte Altfälle stehen namentlich in
-`build\prolog-map.psd1`.
-
-## Selbst bauen
-
-Die EXE-Dateien stehen in `.gitignore` und kommen deshalb **nie per `git pull` mit** – nach
-einem Klon oder einem Pull liegen nur die Skripte da. Wer das Repo ohnehin geklont hat, baut
-alle Werkzeuge in einem Aufruf, statt jedes Release einzeln herunterzuladen:
-
-```powershell
-.\build\Build-ToolExe.ps1                        # alle Werkzeuge mit EXE
-.\build\Build-ToolExe.ps1 -Tool LogViewer        # nur eines
-.\build\Build-ToolExe.ps1 -Tool LogViewer,ExchangeTester
-```
-
-Jede EXE landet neben ihrem Hauptskript im Werkzeugordner. Einmalig nötig:
-`Install-Module ps2exe -Scope CurrentUser`. Ein fehlgeschlagenes Werkzeug bricht den Lauf
-nicht ab – am Ende steht eine Bilanz, welche gebaut wurden und welche nicht.
-
-Die Versionsnummer kommt immer aus `$script:Version` im Hauptskript, nicht aus einem zweiten
-Ort. Was ein Werkzeug vom anderen unterscheidet (Dateiname, Titel, Symbol, Administratorrechte),
-steht in seiner `release.psd1`.
-
-## Releases
-
-Wer nicht bauen will, findet alles unter [Releases](../../releases). Ein Release je Werkzeug,
-ausgelöst durch einen Tag der Form `<Werkzeug>/v<Version>`. Jedes Release enthält
-`<Werkzeug>-<Version>.zip` mit genau diesem Werkzeug, bei EXE-Werkzeugen zusätzlich die EXE.
-Die Archive „Source code (zip/tar.gz)“ hängt GitHub selbst an jedes Release; sie enthalten das
-ganze Sammelrepo.
-
-**Neue Versionsnummer = neues Release.** Nach jeder grünen CI auf `main` sucht
-`.github/workflows/auto-release.yml` mit `build/Get-ReleaseDrift.ps1` nach Werkzeugen, deren
-`$script:Version` noch keinen Tag hat, legt den Tag an und startet den Release-Workflow für
-genau diesen Stand. Wer eine Version erst still testen will, zählt sie noch nicht hoch.
-Den Stand zeigt jederzeit:
-
-```
-.\build\Get-ReleaseDrift.ps1               # alle Werkzeuge
-.\build\Get-ReleaseDrift.ps1 -MissingOnly  # nur die ohne Release
-```
-
-Von Hand geht es weiterhin:
-
-```
-git tag MailContactEditor/v1.0.0
-git push origin MailContactEditor/v1.0.0
-```
-
-**Tags einzeln pushen.** Wer mehr als drei Tags in einem `git push --tags` schickt,
-bekommt von GitHub für die überzähligen *keine* Push-Events – die Releases bleiben
-dann stillschweigend aus. Nachholen lässt sich das über *Actions → Release → Run
-workflow* mit dem Tag als Eingabe, oder per `gh workflow run Release -f tag=<Tag>`.
-
-`.github/workflows/release.yml` baut daraufhin die EXE mit ps2exe, packt den Werkzeugordner mit
-`build/New-ReleaseBundle.ps1` als ZIP (ohne `release.psd1` und ohne die einzeln angehängten
-Artefakte) und hängt beides an. Welche
-Dateien ins Release gehören, steht in der `release.psd1` des Werkzeugs; ein Werkzeug ohne
-diese Datei bekommt kein Release. Die Versionsnummer steht an genau einer Stelle – als
-`$script:Version` im Hauptskript – und der Workflow bricht ab, wenn der Tag etwas anderes
-behauptet.
-
-## Prüfungen
-
-```powershell
-.\build\Invoke-AllTests.ps1            # alles
-.\build\Invoke-AllTests.ps1 -SkipBuild # ohne EXE-Bau, falls ps2exe fehlt
-```
-
-Hinter einem Einstiegspunkt: **Syntax** (jede `.ps1` wird geparst), **Encoding**
-(Umlaute nur mit UTF-8-BOM, sonst zeigt PowerShell 5.1 Mojibake), **Prolog** (die
-eingebetteten Prüfblöcke stimmen mit ihrer Quelle überein, die Mindestversion wird
-erzwungen), **README** (keine README nennt eine `.ps1`, die es nicht gibt – und wer das
-Bauen beschreibt, sagt auch, woher die EXE sonst kommt), **Release-Logik** (die Schritte
-aus `release.yml`, inklusive echtem EXE-Bau), **Release-ZIP** (jedes Werkzeug hat ein eigenes
-ZIP, die EXE liegt nicht doppelt darin, die Release-Notizen nennen das ZIP) und **EXE-Start**
-(jede gebaute EXE wird gestartet und muss ein Fenster zeigen – ein grüner Build beweist das
-nicht).
-
-Dazu laufen die Tests der einzelnen Werkzeuge mit: Was unter
-`<Werkzeug>\tests\Test-*.ps1` liegt, wird von selbst gefunden und ausgeführt.
-
-`.github/workflows/ci.yml` ruft bei jedem Push und jedem Pull Request genau dieses
-Skript auf – „lokal grün" und „CI grün" bedeuten damit dasselbe.
-
-Die EXE-Dateien sind **nicht signiert**: Windows SmartScreen meldet sich beim ersten Start,
-und manche Virenscanner stufen mit ps2exe erzeugte Dateien als verdächtig ein. Wer das
-vermeiden will, startet das PowerShell-Skript aus `<Werkzeug>-<Version>.zip` statt der EXE.
+Bauen, Releases und Prüfungen stehen in [build/README.md](build/README.md).
 
 ## Lizenz
 

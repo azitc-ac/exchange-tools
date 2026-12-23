@@ -3,7 +3,7 @@
     Prüft, dass jedes Werkzeug seine Voraussetzungen erzwingt - und zwar einheitlich.
 
 .DESCRIPTION
-    Drei Regeln, jede mit einer Gegenprobe im Hinterkopf: baut man den Fehler zurück,
+    Vier Regeln, jede mit einer Gegenprobe im Hinterkopf: baut man den Fehler zurück,
     muss die Prüfung fehlschlagen.
 
       1. Jede eingebettete Prolog-Kopie ist zeichengleich mit build/Prolog.*.ps1.
@@ -11,6 +11,9 @@
          egal ob über den Prolog oder über eigene Logik.
       3. Kein Werkzeug ruft Exchange-Cmdlets auf, ohne die Voraussetzung vorher
          zu prüfen (kein nacktes Add-PSSnapin, kein Connect ohne Sessionprüfung).
+
+      4. Jedes Skript mit Exchange-Cmdlets steht in build/prolog-map.psd1. Regel 3 sieht nur
+         Skripte, die selbst eine Verbindung aufbauen; ganz ohne Prüfung fielen sie nicht auf.
 
 .EXAMPLE
     .\build\Test-Prolog.ps1
@@ -35,7 +38,8 @@ $map = Import-PowerShellDataFile (Join-Path $Repo 'build\prolog-map.psd1')
 $min = $map.MinimumExoModuleVersion
 
 Write-Output "`n######## 1. Prolog-Kopien stimmen mit der Quelle überein ########"
-foreach ($t in $map.Tools) {
+$ziele = @($map.StartProlog | ForEach-Object { @{ Tool = (Split-Path $_ -Parent); Main = (Split-Path $_ -Leaf); Prolog = 'start' } }) + @($map.Tools)
+foreach ($t in $ziele) {
     $path = Join-Path $Repo (Join-Path $t.Tool $t.Main)
     if (-not (Test-Path $path)) { Bad "$($t.Tool): Hauptskript fehlt ($($t.Main))"; continue }
 
@@ -48,8 +52,16 @@ foreach ($t in $map.Tools) {
     if ($i -lt 0 -or $j -lt 0) { Bad "$($t.Tool): Prolog-Marker fehlen"; continue }
 
     $eingebettet = $txt.Substring($i, ($j + $close.Length) - $i)
-    if ($eingebettet -ceq $src) { Ok "$($t.Tool) ($($t.Prolog))" }
+    if ($eingebettet -ceq $src) { Ok "$($t.Tool)/$($t.Main) ($($t.Prolog))" }
     else { Bad "$($t.Tool): Prolog weicht von build/Prolog.$($t.Prolog).ps1 ab - build\Sync-Prolog.ps1 laufen lassen" }
+}
+
+# Die exo- und onprem-Prologe rufen Funktionen des Start-Prologs auf: er muss davor stehen.
+foreach ($t in $map.Tools) {
+    $txt = [IO.File]::ReadAllText((Join-Path $Repo (Join-Path $t.Tool $t.Main)), [Text.Encoding]::UTF8)
+    $s = $txt.IndexOf('# <prolog:start '); $a = $txt.IndexOf("# <prolog:$($t.Prolog) ")
+    if ($s -ge 0 -and $s -lt $a) { Ok "$($t.Tool)/$($t.Main): Start-Prolog steht davor" }
+    else { Bad "$($t.Tool)/$($t.Main): Start-Prolog fehlt oder steht hinter dem $($t.Prolog)-Prolog" }
 }
 
 Write-Output "`n######## 2. Mindestversion $min wird überall erzwungen ########"
@@ -68,7 +80,8 @@ foreach ($e in $exoAlle) {
     if ($m.Groups[1].Value -ne $min) { Bad "$($e.Tool)/$($e.Main): fordert $($m.Groups[1].Value), erwartet $min"; continue }
     # Gesetzt reicht nicht - der Wert muss auch gegen die gefundene Version geprüft werden.
     # Beide Schreibweisen gelten: "-lt [Version]$x" und "-lt $min" nach vorheriger Umwandlung.
-    if ($txt -notmatch '\.Version\s+-lt\s') { Bad "$($e.Tool)/$($e.Main): Version gesetzt, aber nirgends verglichen"; continue }
+    # Auch recht: Install-ToolModule mit dieser Variable, das prüft und installiert nach.
+    if ($txt -notmatch '\.Version\s+-lt\s' -and $txt -notmatch ('Install-ToolModule[^\r\n]*-MinimumVersion\s+\$script:' + $e.Var)) { Bad "$($e.Tool)/$($e.Main): Version gesetzt, aber nirgends verglichen"; continue }
     Ok "$($e.Tool)/$($e.Main) fordert $min und vergleicht"
 }
 
@@ -102,6 +115,21 @@ else { Ok "kein neues Werkzeug ruft Exchange ungeprüft auf ($($gaps.Count) beka
 $erledigt = @($gapNamen | Where-Object { $_ -notin @($verdaechtig.Datei) })
 if ($erledigt) { $erledigt | ForEach-Object { Bad "KnownGaps nennt '$_', aber dort ist nichts mehr offen - Eintrag entfernen" } }
 else { Ok 'KnownGaps enthält keine erledigten Einträge' }
+
+Write-Output "`n######## 4. Jedes Skript mit Exchange-Cmdlets ist eingetragen ########"
+$exchange = '^(Get|Set|New|Remove|Enable|Import|Export|Suspend|Resume|Retry)-(Mailbox(Database|Statistics|Permission|FolderStatistics|FolderPermission|ImportRequest)?|ExchangeServer|ExchangeCertificate|OrganizationConfig|Transport(Service|Config|Rule)|(Receive|Send|Inbound|Outbound)Connector|Queue|Message|(Mail)?PublicFolder|MailContact|MoveRequest|AcceptedDomain|RemoteMailbox|Recipient|AuthConfig)$'
+$eingetragen = @($map.Tools.Main) + @($map.ExoOwnLogic.Main) + @($map.EigenePruefung.Datei) + $gapNamen
+$fehlend = 0
+foreach ($d in (Get-ChildItem $Repo -Directory | Where-Object { $_.Name -notmatch '^\.|^build$' })) {
+    foreach ($f in (Get-ChildItem $d.FullName -Filter *.ps1 -File)) {
+        if ($f.Name -in $eingetragen) { continue }
+        $baum = [Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
+        $aufruf = @($baum.FindAll({ param($a) $a -is [Management.Automation.Language.CommandAst] }, $true) |
+            ForEach-Object { $_.GetCommandName() } | Where-Object { $_ -match $exchange } | Sort-Object -Unique)
+        if ($aufruf) { $fehlend++; Bad "$($d.Name)/$($f.Name) ruft $($aufruf -join ', ') auf, steht aber nicht in prolog-map.psd1" }
+    }
+}
+if (-not $fehlend) { Ok 'kein Skript mit Exchange-Cmdlets fehlt in prolog-map.psd1' }
 
 if ($gaps) {
     Write-Output "`n  Noch offen (aus build/prolog-map.psd1):"
