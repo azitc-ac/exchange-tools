@@ -362,7 +362,7 @@ function Get-DmarcRowFinding {
           Fail           DMARC nicht bestanden
           DkimGebrochen  Signatur der eigenen Domain vorhanden, aber ungültig; Pass nur über SPF
           NurSpf         keine Signatur der eigenen Domain; Pass nur über SPF
-          ZweitSignatur  eine eigene Signatur gültig, eine weitere gebrochen (harmlos)
+          ZweitSignatur  eine eigene Signatur gültig, eine weitere ungültig (DMARC besteht)
     #>
     param($Row)
     if ("$($Row.Service)" -like 'Weiterleitung*') { return 'Weiterleitung' }
@@ -387,7 +387,7 @@ function Get-FindingLabel {
         'Fail'          { 'DMARC fail' }
         'DkimGebrochen' { 'DKIM gebrochen, nur SPF' }
         'NurSpf'        { 'kein DKIM, nur SPF' }
-        'ZweitSignatur' { 'zweite Signatur gebrochen (harmlos)' }
+        'ZweitSignatur' { 'gültig signiert, alte Signatur ungültig' }
         default         { $Key }
     }
 }
@@ -470,50 +470,119 @@ function Get-DmarcDomainSummary {
     }
 }
 
-function Get-DmarcRecommendation {
+function Format-MailCount { param([int]$Count) if ($Count -eq 1) { '1 Mail' } else { "$Count Mails" } }
+
+function Get-DmarcCauses {
     <#
-        Reine Regeln, testbar. Eingabe: Domain-Zusammenfassungen und Quellen.
-        Ausgabe: Objekte mit Domain, Stufe (Hoch/Mittel/Info) und Text.
+        Zeilen -> eine Meldung je Ursache statt je IP-Adresse. Ort sagt, wo sie liegt:
+        "bei dir", "beim Empfänger" oder "unklar". "Beim Empfänger" nur mit Beleg in den Daten:
+          - ungültige und gültige Signatur je Tag gleich oft: derselbe Empfänger zählt jede Mail zweimal
+          - nur dieser eine Empfänger meldet ungültige Signaturen, mindestens drei andere nicht
+        Anchors sind die Ids der betroffenen Quellen.
     #>
-    param([object[]]$Domains, [object[]]$Sources)
-    $Sources = @($Sources | Where-Object { $_ })
-    foreach ($s in $Sources) {
-        $f = if ($s.Findings) { $s.Findings } else { @{} }
-        $am = { param($k) if ($s.FindingDays -and $s.FindingDays[$k]) { " (am $(Format-DayList $s.FindingDays[$k]))" } else { '' } }
-        $failCount = $s.Count - $s.DmarcPass
-        $failShare = if ($s.Count) { $failCount / $s.Count } else { 0 }
-        $label = if ($s.Service) { "$($s.Service) ($($s.SourceIp))" } elseif ($s.Ptr) { "$($s.Ptr) ($($s.SourceIp))" } else { $s.SourceIp }
-        $new = { param($stufe, $text) [pscustomobject]@{ Domain = $s.Domain; Stufe = $stufe; Text = $text; Anchor = $s.Id } }
-        if ("$($s.Service)" -like 'Weiterleitung*') {
-            # Weiterleitungen sind vom Absender aus nicht zu beheben - nur melden, wenn dabei etwas durchfiel.
-            if ($failCount -gt 0) { & $new 'Info' "$label hat $failCount Mails ohne DMARC-Pass weitergeleitet$(& $am 'Weiterleitung'). Die Weiterleitung hat dabei die DKIM-Signatur verändert; vom Absender aus nicht zu beheben, nur zur Kenntnis." }
-            continue
-        }
-        if ($failShare -ge 0.5) {
-            if ($s.Service) {
-                & $new 'Hoch' "$label sendet $($s.Count) Mails, davon $failCount ohne DMARC-Pass$(& $am 'Fail'). Ist der Dienst gewollt: DKIM mit der eigenen Domain einrichten (bevorzugt) oder den Dienst in den SPF-Eintrag aufnehmen."
-            } else {
-                & $new 'Hoch' "$label sendet $($s.Count) Mails ohne DMARC-Pass$(& $am 'Fail') und ist keinem bekannten Dienst zuzuordnen. Prüfen: vergessener eigener Dienst oder Missbrauch der Domain."
+    param([object[]]$Rows, [object[]]$Sources)
+    $ids = @{}; foreach ($s in @($Sources | Where-Object { $_ })) { $ids["$($s.Domain)|$($s.SourceIp)"] = $s.Id }
+    $sum = { param($r) [int](($r | Measure-Object Count -Sum).Sum) }
+    $tag = { param($r) $r.Begin.ToString('yyyy-MM-dd') }
+    foreach ($dg in @($Rows | Where-Object { $_ } | Group-Object Domain)) {
+        $nach = @{}; foreach ($r in $dg.Group) { $k = Get-DmarcRowFinding $r; $nach[$k] = @($nach[$k] | Where-Object { $_ }) + $r }
+        $neu = { param($key, $ort, $stufe, $betroffen, $kurz, $text)
+            $tage = @($betroffen | ForEach-Object { & $tag $_ } | Sort-Object -Unique)
+            $a = @($betroffen | ForEach-Object { $ids["$($_.Domain)|$($_.SourceIp)"] } | Where-Object { $_ } | Select-Object -Unique)
+            [pscustomobject]@{ Domain = $dg.Name; Key = $key; Ort = $ort; Stufe = $stufe; Count = (& $sum $betroffen); Days = $tage
+                               Kurz = $kurz; Text = $text.Replace('{tage}', "(am $(Format-DayList $tage))"); Anchors = $a; Anchor = "$($a | Select-Object -First 1)" } }
+        # Dienst, sonst die einzelne Adresse: zehn Adressen von Microsoft 365 sind eine Quelle.
+        $jeQuelle = { param($r) $r | Group-Object { if ($_.Service) { $_.Service } else { $_.SourceIp } } }
+        $name = { param($r) if ($r.Service) { $r.Service } elseif ($r.Ptr) { "$($r.Ptr) ($($r.SourceIp))" } else { $r.SourceIp } }
+
+        # ---- nicht bestanden
+        foreach ($g in @(& $jeQuelle $nach['Fail'] | Where-Object { $_.Name })) {
+            $wer = & $name $g.Group[0]; $svc = $g.Group[0].Service
+            $signiert = @($g.Group | Where-Object { $hf = if ($_.HeaderFrom) { $_.HeaderFrom } else { $_.Domain }
+                @("$($_.DkimAuth)" -split ';' | Where-Object { $kv = $_.Trim() -split '=', 2; $kv.Count -eq 2 -and (Test-DomainRelated $kv[0] $hf) }).Count })
+            $ohne = @($g.Group | Where-Object { $signiert -notcontains $_ })
+            if ($signiert) {
+                $an = @($signiert.EnvelopeTo | Where-Object { $_ } | Sort-Object -Unique) -join ', '
+                $n = Format-MailCount (& $sum $signiert)
+                & $neu 'Fail' 'unklar' 'Mittel' $signiert "$n von $wer nicht bestanden, vermutlich weitergeleitet" ("$n von $wer {tage}$(if ($an) { " an $an" }) ohne DMARC-Pass, aber mit einer ungültigen Signatur deiner Domain. " +
+                    "Das spricht für eine echte Mail von dir, die unterwegs weitergeleitet und verändert wurde, eher nicht für Missbrauch. Ein Beweis ist es nicht, denn eine Signatur lässt sich kopieren. Prüfen: Ging an diesem Tag eine Mail dorthin (-MessageTrace)?")
+            }
+            if ($ohne) {
+                $n = & $sum $ohne; $alle = & $sum @($dg.Group | Where-Object { if ($svc) { $_.Service -eq $svc } else { $_.SourceIp -eq $g.Name } })
+                $stufe = if ($n / $alle -ge 0.5) { 'Hoch' } else { 'Mittel' }
+                if ($svc) {
+                    & $neu 'Fail' 'bei dir' $stufe $ohne "$svc`: $(Format-MailCount $n) nicht bestanden" "$svc sendet $(Format-MailCount $alle), davon $n ohne DMARC-Pass {tage}. Ist der Dienst gewollt: DKIM mit der eigenen Domain einrichten (bevorzugt) oder den Dienst in den SPF-Eintrag aufnehmen."
+                } else {
+                    & $neu 'Fail' 'unklar' $stufe $ohne "$(Format-MailCount $n) von $wer nicht bestanden, Absender unbekannt" "$wer sendet $(Format-MailCount $n) ohne DMARC-Pass {tage} und ist keinem bekannten Dienst zuzuordnen. Prüfen: vergessener eigener Dienst oder Missbrauch der Domain."
+                }
             }
         }
-        if ($f['DkimGebrochen']) {
-            & $new 'Mittel' "$label`: $($f['DkimGebrochen']) Mails mit gebrochener DKIM-Signatur der eigenen Domain$(& $am 'DkimGebrochen'), DMARC bestand nur über SPF. DKIM ist also eingerichtet, aber die Mail wurde nach dem Signieren verändert - etwa durch ein Signatur- oder Disclaimer-Gateway, einen Virenscanner oder einen Verteiler. Diesen Schritt vor das Signieren legen."
+
+        # ---- Signatur ungültig, nur SPF
+        $kaputt = @($nach['DkimGebrochen'] | Where-Object { $_ })
+        $rest = @($kaputt)
+        $empfaenger = @($kaputt.EnvelopeTo | Where-Object { $_ } | Sort-Object -Unique)
+        $andere = @($dg.Group | Where-Object { $_.DkimAligned -and $_.EnvelopeTo -and $empfaenger -notcontains $_.EnvelopeTo } | ForEach-Object { $_.EnvelopeTo } | Sort-Object -Unique)
+        foreach ($z in $empfaenger) {
+            $b = @($kaputt | Where-Object EnvelopeTo -eq $z); $n = & $sum $b
+            $g = @($dg.Group | Where-Object { $_.EnvelopeTo -eq $z -and $_.DkimAligned })
+            $paar = $n -ge 3
+            foreach ($t in @($b | ForEach-Object { & $tag $_ } | Sort-Object -Unique)) {
+                if ((& $sum @($b | Where-Object { (& $tag $_) -eq $t })) -ne (& $sum @($g | Where-Object { (& $tag $_) -eq $t }))) { $paar = $false }
+            }
+            $allein = $empfaenger.Count -eq 1 -and $andere.Count -ge 3 -and -not @($kaputt | Where-Object { -not $_.EnvelopeTo }).Count
+            if (-not $paar -and -not $allein) { continue }
+            $rest = @($rest | Where-Object { $b -notcontains $_ })
+            $warum = if ($paar) { "An denselben Tagen meldet dieser Empfänger genauso viele Mails mit gültiger Signatur. Vermutlich zählt er jede Mail zweimal: beim Eintreffen und noch einmal, nachdem ein System auf seiner Seite sie verändert hat." }
+                     else { 'Nur dieser Empfänger meldet das. Vermutlich verändert ein System auf seiner Seite die Mail, bevor geprüft wird.' }
+            $sonst = if ($andere.Count) { " Bei $($andere.Count) anderen Empfängerdomains war die Signatur gültig." } else { '' }
+            & $neu 'DkimGebrochen' 'beim Empfänger' 'Info' $b "$(Format-MailCount $n) an $z mit ungültiger Signatur, vermutlich dort verändert" "$(Format-MailCount $n) an $z mit ungültiger DKIM-Signatur {tage}, DMARC bestand über SPF. $warum$sonst Für dich nichts zu tun. Zur Kontrolle: Zahl der Mails dorthin im Message Trace vergleichen (-MessageTrace)."
         }
-        if ($f['NurSpf']) {
-            & $new 'Mittel' "$label`: $($f['NurSpf']) Mails ohne DKIM-Signatur der eigenen Domain$(& $am 'NurSpf'), DMARC bestand nur über SPF. Bei Weiterleitungen geht SPF verloren - für diesen Versandweg DKIM mit der eigenen Domain einrichten oder ihn über einen signierenden Dienst leiten."
+        if ($rest) {
+            $ziele = @($rest.EnvelopeTo | Where-Object { $_ } | Sort-Object -Unique); $n = & $sum $rest
+            $ort = if ($ziele.Count -ge 3) { 'bei dir' } else { 'unklar' }
+            $wo = if ($ziele.Count -ge 3) { "Betroffen sind $($ziele.Count) Empfängerdomains ($(@($ziele | Select-Object -First 5) -join ', ')$(if ($ziele.Count -gt 5) { ', …' })). Das spricht für eine Ursache auf deiner Seite, etwa ein Signatur- oder Disclaimer-Gateway oder einen Virenscanner hinter dem Signieren. Diesen Schritt vor das Signieren legen." }
+                  else { "Die Mail wurde nach dem Signieren verändert: entweder auf deiner Seite (Signatur- oder Disclaimer-Gateway, Virenscanner, Verteiler) oder beim Empfänger. Aus diesen Berichten lässt sich das nicht entscheiden$(if ($ziele) { " (gemeldet von: $($ziele -join ', '))" }). Prüfen: Testmail an ein anderes Postfach schicken und dort im Kopf nach dkim=pass sehen." }
+            & $neu 'DkimGebrochen' $ort 'Mittel' $rest "$(Format-MailCount $n) mit ungültiger Signatur" "$(Format-MailCount $n) mit ungültiger DKIM-Signatur {tage}, DMARC bestand nur über SPF. $wo"
+        }
+
+        # ---- gar nicht signiert, nur SPF
+        foreach ($g in @(& $jeQuelle $nach['NurSpf'] | Where-Object { $_.Name })) {
+            $n = Format-MailCount (& $sum $g.Group); $wer = & $name $g.Group[0]
+            & $neu 'NurSpf' 'bei dir' 'Mittel' $g.Group "$wer`: $n ohne DKIM-Signatur" "$wer`: $n ohne DKIM-Signatur deiner Domain {tage}, DMARC bestand nur über SPF. Die Adresse ist in deinem SPF-Eintrag erlaubt, gehört also zu einem deiner Versandwege. Bei Weiterleitungen geht SPF verloren: für diesen Weg DKIM mit der eigenen Domain einrichten oder ihn über einen signierenden Dienst leiten."
+        }
+
+        # ---- zwei eigene Signaturen, eine gültig
+        $zwei = @($nach['ZweitSignatur'] | Where-Object { $_ })
+        if ($zwei) {
+            $n = Format-MailCount (& $sum $zwei)
+            & $neu 'ZweitSignatur' 'bei dir' 'Info' $zwei "$n mit einer zusätzlichen, veralteten Signatur" "$n mit zwei Signaturen deiner Domain {tage}, eine gültig, eine ungültig. DMARC besteht, es ist nichts zu tun. Meist entsteht das so: Exchange Online signiert, ein Gateway verändert die Mail und gibt sie zurück, am Ausgang wird neu signiert. Sauberer ist es, wenn das Gateway die alte Signatur vorher entfernt."
+        }
+
+        # ---- Weiterleitungen sind vom Absender aus nicht zu beheben, nur melden, wenn etwas durchfiel
+        foreach ($g in @(& $jeQuelle @($nach['Weiterleitung'] | Where-Object { $_ -and -not $_.DmarcPass }) | Where-Object { $_.Name })) {
+            $n = Format-MailCount (& $sum $g.Group); $wer = & $name $g.Group[0]
+            & $neu 'Weiterleitung' 'beim Empfänger' 'Info' $g.Group "$n nach einer Weiterleitung nicht bestanden" "$wer hat $n ohne DMARC-Pass weitergeleitet {tage}. Die Weiterleitung hat dabei die DKIM-Signatur verändert; vom Absender aus nicht zu beheben, nur zur Kenntnis."
         }
     }
+}
+
+function Get-DmarcRecommendation {
+    <#
+        Reine Regeln, testbar. Eingabe: Domain-Zusammenfassungen, Zeilen und Quellen (für die Sprungziele).
+        Ausgabe: Objekte mit Domain, Stufe (Hoch/Mittel/Info), Ort, Kurz (fürs Fazit), Text und Anchors.
+    #>
+    param([object[]]$Domains, [object[]]$Rows, [object[]]$Sources)
+    $ursachen = @(Get-DmarcCauses -Rows $Rows -Sources $Sources)
+    $ursachen
     foreach ($d in $Domains) {
         $tage = if ($d.From -and $d.To) { ($d.To - $d.From).TotalDays } else { 0 }
         # Strengere Stufe erst, wenn keine Mail mehr allein an SPF hängt: Unter quarantine/reject
         # fiele so eine Mail bei jeder Weiterleitung durch.
-        $spfOnly = 0; $spfDays = @()
-        foreach ($s in ($Sources | Where-Object Domain -eq $d.Domain)) {
-            foreach ($k in 'DkimGebrochen', 'NurSpf') {
-                if ($s.Findings -and $s.Findings[$k]) { $spfOnly += $s.Findings[$k]; $spfDays += @($s.FindingDays[$k]) }
-            }
-        }
-        $vorher = if ($spfOnly) { "Vor dem nächsten Schritt erst die Mittel-Punkte klären: $spfOnly Mails bestanden nur über SPF (zuletzt am $(([datetime](@($spfDays | Sort-Object)[-1])).ToString('dd.MM.yyyy'))). Unter einer strengeren Policy würden solche Mails nach einer Weiterleitung abgewiesen." }
+        # Was beim Empfänger entsteht, zählt nicht mit: Daran lässt sich hier nichts ändern.
+        $spfUrsachen = @($ursachen | Where-Object { $_.Domain -eq $d.Domain -and $_.Key -in 'DkimGebrochen', 'NurSpf' -and $_.Ort -ne 'beim Empfänger' })
+        $spfOnly = [int](($spfUrsachen | Measure-Object Count -Sum).Sum); $spfDays = @($spfUrsachen | ForEach-Object { $_.Days })
+        $vorher = if ($spfOnly) { "Vor dem nächsten Schritt erst die Punkte der Stufen Hoch und Mittel klären: $(Format-MailCount $spfOnly) nur über SPF bestanden (zuletzt am $(([datetime](@($spfDays | Sort-Object)[-1])).ToString('dd.MM.yyyy'))). Unter einer strengeren Policy würden solche Mails nach einer Weiterleitung abgewiesen." }
         # Stufen nach RFC 9989 (kein prozentualer Teilrollout mehr):
         # p=none -> p=quarantine; t=y -> p=quarantine -> p=reject; t=y -> p=reject.
         # t=y heißt: keine Durchsetzung, Empfänger wenden eine Stufe milder an.
@@ -522,24 +591,24 @@ function Get-DmarcRecommendation {
         $stufe = { param($schritt)
             $kopf = "Policy ist $policyText, $($d.PassPct) % bestehen DMARC über $([int]$tage) Tage."
             $text = if ($spfOnly) { "$kopf $vorher Danach: $schritt" } else { "$kopf Nächster Schritt: $schritt" }
-            [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Text = $text; Anchor = '' } }
+            [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Ort = ''; Kurz = ''; Anchors = @(); Text = $text; Anchor = '' } }
         switch ($d.Policy) {
             'none' {
                 if ($d.PassPct -ge 98 -and $tage -ge 14) { & $stufe 'p=quarantine; t=y (Testmodus, noch keine Durchsetzung).' }
                 else {
-                    [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Text = "Policy ist p=none (nur beobachten). Für eine strengere Stufe sollten über mindestens 14 Tage mehr als 98 % bestehen - aktuell $($d.PassPct) % über $([int]$tage) Tage."; Anchor = '' }
+                    [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Ort = ''; Kurz = ''; Anchors = @(); Text = "Policy ist p=none (nur beobachten). Für eine strengere Stufe sollten über mindestens 14 Tage mehr als 98 % bestehen - aktuell $($d.PassPct) % über $([int]$tage) Tage."; Anchor = '' }
                 }
             }
             'quarantine' {
                 if ($test) { if ($d.PassPct -ge 98 -and $tage -ge 14) { & $stufe 't=y entfernen, dann gilt p=quarantine.' } }
-                elseif ($d.PassPct -ge 99 -and $tage -ge 14) { & $stufe 'p=reject; t=y (Testmodus, wirkt wie quarantine).' }
+                elseif ($d.PassPct -ge 99 -and $tage -ge 14) { & $stufe 'p=reject; t=y. Das wirkt noch wie quarantine und kündigt reject nur an; bleibt alles unauffällig, später t=y entfernen.' }
             }
             'reject' {
                 if ($test -and $d.PassPct -ge 99 -and $tage -ge 14) { & $stufe 't=y entfernen, dann gilt p=reject.' }
             }
         }
         if ($d.Pct -and $d.Pct -ne '100') {
-            [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Text = "pct=$($d.Pct) ist nach RFC 9989 historisch und wird ignoriert. Für eine Testphase t=y verwenden, pct aus dem Eintrag entfernen. Empfänger, die noch nach RFC 7489 arbeiten, werten pct gegebenenfalls weiter aus."; Anchor = '' }
+            [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Ort = ''; Kurz = ''; Anchors = @(); Text = "pct=$($d.Pct) ist nach RFC 9989 historisch und wird ignoriert. Für eine Testphase t=y verwenden, pct aus dem Eintrag entfernen. Empfänger, die noch nach RFC 7489 arbeiten, werten pct gegebenenfalls weiter aus."; Anchor = '' }
         }
     }
 }
@@ -570,8 +639,8 @@ function Get-DmarcRuaFinding {
             $name = "$dom._report._dmarc.$ziel"
             $ok = @(& $Resolver $name | Where-Object { $_ -match '^\s*v\s*=\s*DMARC1\s*(;|$)' }).Count -gt 0
             if (-not $ok) {
-                [pscustomobject]@{ Domain = $dom; Stufe = 'Hoch'; Anchor = ''
-                    Text = "Berichte an $ziel werden verworfen: Der Eintrag $name (TXT ""v=DMARC1"") fehlt (RFC 9990, Abschnitt 4). Das Ziel muss ihn setzen; geht das nicht (etwa unter onmicrosoft.com), ein rua-Postfach auf der eigenen Domain verwenden." }
+                [pscustomobject]@{ Domain = $dom; Stufe = 'Mittel'; Ort = 'bei dir'; Anchor = ''; Anchors = @(); Kurz = "Freigabe für Berichte an $ziel fehlt im DNS"
+                    Text = "Deine Berichte gehen an eine fremde Domain ($ziel), und die hat dem nicht zugestimmt. Manche Anbieter schicken deshalb keine Berichte, die Auswertung kann also Lücken haben. Dein Mailversand ist nicht betroffen. Es fehlt der DNS-Eintrag $name (TXT ""v=DMARC1""; RFC 9990, Abschnitt 4), setzen muss ihn $ziel. Geht das nicht, etwa unter onmicrosoft.com, im DMARC-Eintrag (rua) ein Postfach auf der eigenen Domain angeben." }
             }
         }
     }
@@ -731,6 +800,7 @@ function New-DmarcHtmlReport {
 @media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#9198a1;--line:#3d444d;--ok:#3fb950;--bad:#f85149;--warn:#d29922;--card:#151b23;--hl:#2e2a14}}
 tr.hl td{background:var(--hl)}tr.det td{border-bottom:1px solid var(--line);padding-top:0}tr.det details{margin:2px 0;box-sizing:border-box;max-width:min(100%,calc(100vw - 56px));position:sticky;left:0}tr.det li,tr.det p{white-space:normal;overflow-wrap:anywhere}tr:target td{outline:2px solid var(--warn)}a{color:inherit}
 details{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 14px;margin:14px 0}summary{cursor:pointer;font-weight:600}
+.fazit{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin:8px 0}.fazit ul{margin:2px 0 6px;padding-left:20px}
 details li{margin:3px 0}.small{font-size:12px}
 body{background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,Segoe UI,sans-serif;margin:0;padding:16px;max-width:1200px;margin:auto}
 h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:28px 0 8px;border-bottom:1px solid var(--line);padding-bottom:4px}
@@ -740,22 +810,44 @@ th{font-weight:600;color:var(--mut)}td.n{text-align:right;font-variant-numeric:t
 .cards{display:flex;flex-wrap:wrap;gap:10px}.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 14px;min-width:150px}
 .card b{display:block;font-size:20px}.tag{font-size:12px;padding:1px 6px;border-radius:10px;border:1px solid var(--line)}
 svg text{fill:var(--mut);font-size:10px}
-td.dkim{overflow-wrap:anywhere;min-width:8em}td.auff{min-width:7em}
+td.dkim{overflow-wrap:anywhere;min-width:8em}td.auff{min-width:7em}td.wo{min-width:5.5em}td.dom{min-width:6em}td.dom,td.hin{overflow-wrap:anywhere}details.q{margin:4px 0;padding:2px 10px}details.q summary{font-weight:400;font-size:12px}
 @media (max-width:1100px){table{font-size:13px}th,td{padding:4px 5px}}@media (max-width:700px){body{padding:10px}}
 </style></head><body>
 <h1>$(& $e $Title)</h1><div class="mut">Quelle: $(& $e $Origin) · erstellt $(Get-Date -Format 'dd.MM.yyyy HH:mm') · DmarcReportAnalyzer $script:Version</div>
 "@)
 
+    # Fazit: je Domain, was zu tun ist und was nicht - offen und vor allen Zahlen.
+    [void]$sb.Append('<h2>Fazit</h2>')
+    foreach ($d in $Domains) {
+        $durch = $d.Count - $d.Pass; $hart = [int]$d.Quarantined + [int]$d.Rejected
+        $satz = if ($durch) { "$durch von $(Format-MailCount $d.Count) nicht bestanden$(if ($hart) { ", $hart in Quarantäne oder abgewiesen" })." }
+                elseif ($d.Count -eq 1) { 'Die eine gemeldete Mail hat DMARC bestanden.' } else { "Alle $($d.Count) gemeldeten Mails haben DMARC bestanden." }
+        [void]$sb.Append("<div class='fazit'><b>$(& $e $d.Domain)</b> $(& $e $satz)")
+        $mit = @($Recommendations | Where-Object { $_ -and $_.Domain -eq $d.Domain -and $_.Kurz })
+        $offen = @($mit | Where-Object Stufe -ne 'Info')
+        $teile = @(
+            @{ Titel = 'Bei dir zu tun'; Klasse = 'warn'; Liste = @($offen | Where-Object Ort -eq 'bei dir') }
+            @{ Titel = 'Zu klären'; Klasse = 'warn'; Liste = @($offen | Where-Object Ort -ne 'bei dir') }
+            @{ Titel = 'Nichts zu tun'; Klasse = 'mut'; Liste = @($mit | Where-Object Stufe -eq 'Info') })
+        if (-not $offen) { [void]$sb.Append("<div class='ok'>Für dich ist nichts zu tun.</div>") }
+        foreach ($t in $teile) {
+            if ($t.Liste.Count) { [void]$sb.Append("<div class='$($t.Klasse)'>$($t.Titel):</div><ul>$(-join @($t.Liste | ForEach-Object { "<li>$(& $e $_.Kurz)</li>" }))</ul>") }
+        }
+        [void]$sb.Append('</div>')
+    }
+
     [void]$sb.Append(@'
 <details><summary>So liest du den Bericht</summary><ul>
-<li><b>Woher die Zahlen kommen:</b> Empfänger wie Microsoft oder Google schicken täglich eine Zusammenfassung: welche IP-Adresse wie viele Mails mit deiner Domain im Absender geschickt hat und ob sie die Prüfungen bestanden. Inhalte und Empfänger stehen nicht drin. Nicht jeder Empfänger schickt Reports - die Zahlen sind eine Stichprobe, keine Gesamtmenge.</li>
-<li><b>DMARC-Pass</b> heißt: SPF <i>oder</i> DKIM hat bestanden <i>und</i> passt zur Absenderdomain (&bdquo;aligned&ldquo;). Damit ist bestätigt, dass die Mail wirklich von dir kommt.</li>
-<li><b>DKIM ist das Wichtigere:</b> Die Signatur übersteht Weiterleitungen, SPF nicht. Ziel ist, dass jede eigene Quelle mit DKIM aligned ist. Eine Mail, die nur über SPF besteht, fällt nach einer Weiterleitung durch.</li>
-<li><b>Spalte &bdquo;Auffällig&ldquo;</b> (gelb hinterlegte Zeilen): <i>kein DKIM, nur SPF</i> - der Versandweg signiert nicht; <i>DKIM gebrochen, nur SPF</i> - signiert, aber die Mail wurde danach verändert; <i>zweite Signatur gebrochen</i> - eine gültige Signatur blieb übrig, harmlos; <i>Weiterleitung</i> - jemand hat deine Mail weitergeleitet, kein fremder Absender; <i>DMARC fail</i> - nicht bestanden: fremder Dienst, vergessener eigener Dienst oder Missbrauch.</li>
+<li><b>Woher die Zahlen kommen:</b> Empfänger wie Microsoft oder Google schicken täglich eine Zusammenfassung: welche IP-Adresse wie viele Mails mit deiner Domain im Absender geschickt hat und ob sie die Prüfungen bestanden. Betreff, Inhalt und Empfängeradresse stehen nicht drin, höchstens die Domain des Empfängers. Nicht jeder Empfänger schickt Reports - die Zahlen sind eine Stichprobe, keine Gesamtmenge.</li>
+<li><b>DMARC-Pass</b> heißt: SPF <i>oder</i> DKIM hat bestanden <i>und</i> passt zur Absenderdomain (in den Berichten &bdquo;aligned&ldquo;). Damit ist bestätigt, dass die Mail wirklich von dir kommt.</li>
+<li><b>DKIM ist das Wichtigere:</b> Die Signatur übersteht Weiterleitungen, SPF nicht. Ziel ist, dass bei jeder eigenen Quelle DKIM passt. Eine Mail, die nur über SPF besteht, fällt nach einer Weiterleitung durch. Umgekehrt ist es normal, wenn bei weitergeleiteten Mails nur DKIM passt.</li>
+<li><b>Spalte &bdquo;Wo&ldquo;:</b> <i>bei dir</i> - auf deiner Seite zu beheben; <i>beim Empfänger</i> - das Muster in den Daten spricht für eine Ursache dort; <i>unklar</i> - aus den Berichten nicht zu entscheiden. Das ist eine Einschätzung, kein Beweis.</li>
+<li><b>Spalte &bdquo;Auffällig&ldquo;</b> (gelb hinterlegte Zeilen): <i>kein DKIM, nur SPF</i> - der Versandweg signiert nicht; <i>DKIM gebrochen, nur SPF</i> - signiert, aber die Mail wurde danach verändert, bei dir oder beim Empfänger; <i>gültig signiert, alte Signatur ungültig</i> - DMARC besteht, nichts zu tun; <i>Weiterleitung</i> - jemand hat deine Mail weitergeleitet, kein fremder Absender; <i>DMARC fail</i> - nicht bestanden: fremder Dienst, vergessener eigener Dienst oder Missbrauch.</li>
 <li><b>Spalte &bdquo;DKIM-Ergebnis&ldquo;:</b> je Zeile eine Kombination, wie sie in den Datensätzen vorkam (Signaturdomain=Ergebnis). Trug eine Mail mehrere Signaturen, sind sie mit &bdquo;+&ldquo; verbunden.</li>
 <li><b>Übersicht je Domain:</b> &bdquo;ausgewertet&ldquo; ist die Zahl der gemeldeten Mails; wie viele davon tatsächlich in Quarantäne kamen oder abgewiesen wurden, steht darunter. Die Policy ist nur die veröffentlichte Regel.</li>
 <li><b>Einzelheiten</b> unter einer auffälligen Quelle: je Datensatz Tag, Melder, Anzahl, Empfängerdomain (falls gemeldet), SPF, DKIM mit Selektor, Return-Path und Grund (etwa <i>forwarded</i>). Mit <code>-MessageTrace</code> stehen darunter die passenden Mails aus dem Message Trace des eigenen Tenants.</li>
-<li><b>Empfehlungen</b> nennen die Tage und verlinken die betroffene Zeile. Alle Einzeldatensätze (je Report und Tag) stehen in der CSV daneben, mit derselben Spalte &bdquo;Auffaellig&ldquo;.</li>
+<li><b>Empfehlungen</b> fassen zusammen, was dieselbe Ursache hat, nennen die Tage und verlinken die betroffenen Quellen. Alle Einzeldatensätze (je Report und Tag) stehen in der CSV daneben, mit derselben Spalte &bdquo;Auffaellig&ldquo;.</li>
+<li><b>Begriffe:</b> <i>Selektor</i> - Name des Schlüssels, mit dem signiert wurde; <i>Return-Path</i> - technische Absenderadresse, an die Fehlermeldungen gehen und die SPF prüft; <i>rua</i> - Adresse im DMARC-Eintrag, an die die Berichte gehen; <i>Message Trace</i> - Nachrichtenverfolgung in Exchange Online.</li>
 <li><b>Policy-Stufen:</b> p=none beobachtet nur, p=quarantine schickt Fehlschläge in den Junk-Ordner, p=reject weist sie ab. Eine Stufe weiter erst, wenn über mindestens 14 Tage nahezu alles besteht und keine Mail mehr allein an SPF hängt.</li>
 <li><b>Wie oft:</b> wöchentlich, solange du an der Policy drehst; sonst monatlich und nach jeder Änderung am Mailfluss (Connector, Gateway, neuer Versanddienst).</li>
 </ul></details>
@@ -767,18 +859,21 @@ td.dkim{overflow-wrap:anywhere;min-width:8em}td.auff{min-width:7em}
         # Menge und Policy getrennt, sonst liest sich "40 Mails · p=quarantine" wie "40 Mails in Quarantäne".
         $hart = [int]$d.Quarantined + [int]$d.Rejected
         $hartCls = if ($hart -gt 0) { 'bad' } else { 'mut' }
-        [void]$sb.Append("<div class='card'><span class='mut'>$(& $e $d.Domain)</span><b class='$cls'>$($d.PassPct) % Pass</b>$($d.Count) Mails ausgewertet<br><span class='$hartCls'>davon $hart in Quarantäne/abgewiesen</span><br>Policy: p=$(& $e $d.Policy)$(if ($d.Testing -eq 'y') { "; t=y (Test)" })$(if ($d.Np) { "; np=$(& $e $d.Np)" })$(if ($d.Pct -and $d.Pct -ne '100') { ", pct=$(& $e $d.Pct) (historisch)" })<br><span class='mut'>$(& $fmtDate $d.From) – $(& $fmtDate $d.To) · $($d.Reports) Reports · $($d.Sources) Quellen</span><br><span class='mut'>Berichtet von: $(& $e $d.Reporters)</span></div>")
+        [void]$sb.Append("<div class='card'><span class='mut'>$(& $e $d.Domain)</span><b class='$cls'>$($d.PassPct) % Pass</b>$(Format-MailCount $d.Count) ausgewertet<br><span class='$hartCls'>davon $hart in Quarantäne/abgewiesen</span><br>Policy: p=$(& $e $d.Policy)$(if ($d.Testing -eq 'y') { "; t=y (Test)" })$(if ($d.Np) { "; np=$(& $e $d.Np)" })$(if ($d.Pct -and $d.Pct -ne '100') { ", pct=$(& $e $d.Pct) (historisch)" })<br><span class='mut'>$(& $fmtDate $d.From) – $(& $fmtDate $d.To) · $($d.Reports) Reports · $($d.Sources) Quellen</span><br><span class='mut'>Berichtet von: $(& $e $d.Reporters)</span></div>")
     }
     [void]$sb.Append('</div>')
 
     [void]$sb.Append('<h2>Empfehlungen</h2>')
     if (-not $Recommendations) { [void]$sb.Append('<p class="ok">Keine Auffälligkeiten.</p>') }
     else {
-        [void]$sb.Append('<div class="wrap"><table><tr><th>Stufe</th><th>Domain</th><th>Hinweis</th></tr>')
+        [void]$sb.Append('<div class="wrap"><table><tr><th>Stufe</th><th>Domain</th><th>Wo</th><th>Hinweis</th></tr>')
         foreach ($r in ($Recommendations | Sort-Object @{ Expression = { @{ Hoch = 0; Mittel = 1; Info = 2 }[$_.Stufe] } }, Domain)) {
             $cls = @{ Hoch = 'bad'; Mittel = 'warn'; Info = 'mut' }[$r.Stufe]
-            $link = if ($r.Anchor) { " <a class='small' href='#$(& $e $r.Anchor)'>&rarr; Zeile</a>" } else { '' }
-            [void]$sb.Append("<tr><td class='$cls'>$(& $e $r.Stufe)</td><td>$(& $e $r.Domain)</td><td>$(& $e $r.Text)$link</td></tr>")
+            $a = @($r.Anchors | Where-Object { $_ })
+            $link = if ($a.Count -eq 1) { " <a class='small' href='#$(& $e $a[0])'>&rarr; Zeile</a>" }
+                    elseif ($a.Count) { $ip = @{}; foreach ($q in $Sources) { $ip[$q.Id] = $q.SourceIp }
+                        "<details class='q'><summary>$($a.Count) Quellen</summary>$(@($a | ForEach-Object { "<a class='small' href='#$(& $e $_)'>$(& $brk $ip[$_])</a>" }) -join '<br>')</details>" } else { '' }
+            [void]$sb.Append("<tr><td class='$cls'>$(& $e $r.Stufe)</td><td class='dom'>$(& $e $r.Domain)</td><td class='wo'>$(& $e $r.Ort)</td><td class='hin'>$(& $e $r.Text)$link</td></tr>")
         }
         [void]$sb.Append('</table></div>')
     }
@@ -820,10 +915,10 @@ td.dkim{overflow-wrap:anywhere;min-width:8em}td.auff{min-width:7em}
             $i++
         }
         [void]$sb.Append("</svg></div><div class='mut'><span class='ok'>■</span> DMARC-Pass &nbsp; <span class='bad'>■</span> DMARC-Fail &nbsp; <span style='color:var(--line)'>▬</span> Tag ohne Report</div>")
-        [void]$sb.Append("<div class='mut small'>Höhe: Mails je Tag nach Beginn des Report-Zeitraums; die gestrichelte Linie ist der höchste Tag ($max Mails).</div>")
+        [void]$sb.Append("<div class='mut small'>Höhe: Mails je Tag nach Beginn des Report-Zeitraums, alle Domains zusammen; die gestrichelte Linie ist der höchste Tag ($max Mails).</div>")
     }
 
-    [void]$sb.Append('<h2>Quellen</h2><div class="wrap"><table><tr><th>Domain</th><th>Quelle</th><th>Dienst</th><th>Auffällig</th><th>Zeitraum</th><th class="n">Mails</th><th class="n">DMARC-Pass</th><th class="n">DKIM aligned</th><th class="n">SPF aligned</th><th class="n">Quarantäne/<wbr>Reject</th><th>DKIM-Ergebnis</th><th>Berichtet von</th></tr>')
+    [void]$sb.Append('<h2>Quellen</h2><p class="mut small">&bdquo;Passt&ldquo; heißt: Prüfung bestanden, und die geprüfte Domain gehört zum Absender. Für DMARC genügt eins von beiden, DKIM oder SPF.</p><div class="wrap"><table><tr><th>Domain</th><th>Quelle</th><th>Dienst</th><th>Auffällig</th><th>Zeitraum</th><th class="n">Mails</th><th class="n">DMARC-Pass</th><th class="n">DKIM passt</th><th class="n">SPF passt</th><th class="n">Quarantäne/<wbr>Reject</th><th>DKIM-Ergebnis</th><th>Berichtet von</th></tr>')
     foreach ($s in $Sources) {
         $pct = if ($s.Count) { [math]::Round(100.0 * $s.DmarcPass / $s.Count) } else { 0 }
         $cls = if ($pct -ge 98) { 'ok' } elseif ($pct -ge 50) { 'warn' } else { 'bad' }
@@ -878,7 +973,7 @@ td.dkim{overflow-wrap:anywhere;min-width:8em}td.auff{min-width:7em}
         }
     }
     [void]$sb.Append('</table></div>')
-    [void]$sb.Append("<p class='mut'>&bdquo;Aligned&ldquo; heißt: Die Domain aus DKIM bzw. SPF passt zur Absenderdomain im From. DMARC besteht, wenn mindestens eins davon aligned ist. Alle Einzeldatensätze stehen in der CSV daneben.</p></body></html>")
+    [void]$sb.Append("<p class='mut'>Alle Einzeldatensätze stehen in der CSV daneben.</p></body></html>")
     return $sb.ToString()
 }
 
@@ -1188,7 +1283,7 @@ if (-not $NoMicrosoftRanges) {
 
 $domains = @(Get-DmarcDomainSummary -Rows $rows)
 $sources = @(Get-DmarcSources -Rows $rows)
-$recs    = @(Get-DmarcRecommendation -Domains $domains -Sources $sources)
+$recs    = @(Get-DmarcRecommendation -Domains $domains -Rows $rows -Sources $sources)
 if (-not $NoRuaCheck) {
     Write-Host 'rua-Ziele prüfen ... (abschalten mit -NoRuaCheck)' -ForegroundColor Gray
     $recs = @(Get-DmarcRuaFinding -Domains @($domains.Domain)) + $recs

@@ -11,7 +11,7 @@ Add-Type -AssemblyName System.IO.Compression
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($skript, [ref]$null, [ref]$null)
 foreach ($fn in 'ConvertFrom-DmarcAttachment', 'ConvertFrom-DmarcXml', 'Get-DmarcRows', 'Get-SenderService',
                 'Test-DomainRelated', 'Get-DmarcRowFinding', 'Get-FindingLabel', 'Format-DayList',
-                'Get-DmarcSources', 'Get-DmarcDomainSummary', 'Get-DmarcRecommendation', 'Get-DmarcRuaFinding', 'New-DmarcHtmlReport',
+                'Get-DmarcSources', 'Get-DmarcDomainSummary', 'Format-MailCount', 'Get-DmarcCauses', 'Get-DmarcRecommendation', 'Get-DmarcRuaFinding', 'New-DmarcHtmlReport',
                 'Get-GraphPages', 'Get-GraphAccessToken', 'ConvertTo-Base64Url', 'New-PkceVerifier',
                 'Get-PkceChallenge', 'ConvertFrom-AuthRedirect', 'Get-GraphTokenBrowser',
                 'Test-IpInCidr', 'Test-Microsoft365Ip', 'Get-ReporterTargets', 'Select-TraceCandidates',
@@ -149,10 +149,17 @@ T 'Tage-Liste kurz'              (Format-DayList @('2026-11-17', '2026-11-16', '
 
 Write-Output "`n######## Empfehlungen ########"
 function D($pctPass, $policy, $tage, $pct = '100') { [pscustomobject]@{ Domain = 'contoso.com'; PassPct = $pctPass; Policy = $policy; Pct = $pct; From = [datetime]'2026-11-01'; To = ([datetime]'2026-11-01').AddDays($tage) } }
+# Zeilen einer Quelle: die Befunde aus $f, der Rest nicht bestanden ($count - $pass) bzw. sauber.
+function Z($count, $dkim = $true, $spf = $true, $auth = 'contoso.com=pass', $an = '', $tag = '2026-11-16', $ip = '198.51.100.7', $svc = '', $ptr = '') {
+    [pscustomobject]@{ Domain = 'contoso.com'; HeaderFrom = 'contoso.com'; SourceIp = $ip; Ptr = $ptr; Service = $svc; Count = $count; DkimAligned = $dkim; SpfAligned = $spf
+        DmarcPass = ($dkim -or $spf); DkimAuth = $auth; EnvelopeTo = $an; Begin = [datetime]$tag; End = ([datetime]$tag).AddDays(1); Reporter = 'Example Mail'; ReportId = 'r'; Disposition = 'none'; Reason = '' } }
 function S($count, $pass, $dkim, $svc = '', $ptr = '', $f = @{}, $days = '2026-11-16') {
-    $fdays = @{}; foreach ($k in @($f.Keys)) { $fdays[$k] = @($days) }
-    [pscustomobject]@{ Id = 'src-7'; Domain = 'contoso.com'; SourceIp = '198.51.100.7'; Ptr = $ptr; Service = $svc; Count = $count; DmarcPass = $pass; DkimAligned = $dkim; Findings = $f; FindingDays = $fdays } }
-function Empf($d, $s) { @(Get-DmarcRecommendation -Domains @($d) -Sources @($s)) }
+    $x = @{ tag = $days; svc = $svc; ptr = $ptr }
+    if ($f['NurSpf']) { Z $f['NurSpf'] $false $true '' @x }
+    if ($f['DkimGebrochen']) { Z $f['DkimGebrochen'] $false $true 'contoso.com=fail' @x }
+    if ($count - $pass) { Z ($count - $pass) $false $false '' @x }
+    if ($dkim) { Z $dkim @x } }
+function Empf($d, $s) { @(Get-DmarcRecommendation -Domains @($d) -Rows @($s) -Sources @(if ($s) { Get-DmarcSources -Rows @($s) })) }
 $r = Empf (D 99 'reject' 30) (S 50 0 0)
 T 'unbekannte Fehlquelle: Hoch'  ((($r | Where-Object Stufe -eq 'Hoch').Text) -match 'keinem bekannten Dienst') $true
 $r = Empf (D 99 'reject' 30) (S 50 0 0 'SendGrid')
@@ -160,9 +167,39 @@ T 'bekannter Dienst: DKIM-Hinweis' ((($r | Where-Object Stufe -eq 'Hoch').Text) 
 $r = Empf (D 99 'reject' 30) (S 50 50 10 '' '' @{ NurSpf = 40 })
 T 'nur über SPF: Mittel'         @($r | Where-Object Stufe -eq 'Mittel').Count 1
 T '... mit Tag'                  ($r[0].Text -match 'am 16\.11\.') $true
-T '... mit Sprungziel'           $r[0].Anchor 'src-7'
+T '... mit Sprungziel'           $r[0].Anchor 'src-1'
 $r = Empf (D 99 'reject' 30) (S 50 50 10 'Microsoft 365' '' @{ DkimGebrochen = 40 })
 T 'gebrochen: Veränderung statt einrichten' ((($r | Where-Object Stufe -eq 'Mittel').Text) -match 'nach dem Signieren verändert') $true
+T 'gebrochen ohne Empfänger: unklar' $r[0].Ort 'unklar'
+
+# Ursachen: eine Meldung je Ursache, "beim Empfänger" nur mit Beleg
+$gut = @(Z 5 -an 'a.example'; Z 5 -an 'b.example'; Z 5 -an 'c.example')
+function Kaputt($n, $an, $tag, $ip) { Z $n $false $true 'contoso.com=fail' $an $tag $ip 'Microsoft 365' }
+$paar = @(Kaputt 2 'kunde.example' '2026-11-16' '192.0.2.1'; Kaputt 1 'kunde.example' '2026-11-17' '192.0.2.2'; Z 2 -an 'kunde.example' -tag '2026-11-16'; Z 1 -an 'kunde.example' -tag '2026-11-17')
+$r = Empf (D 99.5 'quarantine' 20) ($paar + $gut)
+$u = @($r | Where-Object Key -eq 'DkimGebrochen')
+T 'Paar: eine Meldung für zwei Adressen' "$($u.Count) $($u[0].Count) $($u[0].Anchors.Count)" '1 3 2'
+T 'Paar: beim Empfänger, nichts zu tun' "$($u[0].Ort)|$($u[0].Stufe)" 'beim Empfänger|Info'
+T 'Paar: Text nennt Empfänger und Grund' ($u[0].Text -match '3 Mails an kunde\.example.*genauso viele Mails mit gültiger.*Bei 3 anderen') $true
+T 'Paar: hält die Policy nicht zurück' (($r | Where-Object { $_.Text -match 'Policy ist' }).Text -match 'Nächster Schritt: p=reject') $true
+$u = @(Empf (D 99 'reject' 30) @($paar | Select-Object -First 3) | Where-Object Key -eq 'DkimGebrochen')
+T 'ungleiche Zahl, sonst niemand: unklar' "$($u.Count) $($u[0].Ort) $($u[0].Stufe)" '1 unklar Mittel'
+$u = @(Empf (D 99 'reject' 30) @((Kaputt 1 'kunde.example' '2026-11-16' '192.0.2.1'), (Z 1 -an 'kunde.example')) | Where-Object Key -eq 'DkimGebrochen')
+T 'ein einzelnes Paar kann Zufall sein: unklar' $u[0].Ort 'unklar'
+$u = @(Empf (D 99 'reject' 30) @('192.0.2.1', '192.0.2.2' | ForEach-Object { Z 1 $false $true '' -ip $_ -svc 'Microsoft 365' }))
+T 'ein Dienst, zwei Adressen: eine Meldung' "$($u.Count) $($u[0].Count)" '1 2'
+$u = @(Empf (D 99 'reject' 30) (@(Kaputt 1 'kunde.example' '2026-11-16' '192.0.2.1') + $gut) | Where-Object Key -eq 'DkimGebrochen')
+T 'einziger Betroffener unter vieren: beim Empfänger' "$($u[0].Ort) $($u[0].Text -match 'Nur dieser Empfänger')" 'beim Empfänger True'
+$u = @(Empf (D 99 'reject' 30) (@('x', 'y', 'z' | ForEach-Object { Kaputt 1 "$_.example" '2026-11-16' '192.0.2.1' }) + $gut) | Where-Object Key -eq 'DkimGebrochen')
+T 'drei Empfänger betroffen: bei dir' "$($u.Count) $($u[0].Ort) $($u[0].Stufe)" '1 bei dir Mittel'
+$u = @(Empf (D 99 'reject' 30) @(Z 1 $false $false 'contoso.com=fail' 'kunde.example'))
+T 'Fail mit eigener Signatur: eher Weiterleitung' "$($u[0].Ort) $($u[0].Stufe) $($u[0].Text -match 'an kunde\.example.*eher nicht für Missbrauch')" 'unklar Mittel True'
+$u = @(Empf (D 99 'reject' 30) @(Z 1 $false $false 'fremd.example=pass'))
+T 'Fail mit fremder Signatur: Hoch' "$($u[0].Ort) $($u[0].Stufe)" 'unklar Hoch'
+$u = @(Empf (D 99 'reject' 30) @(Z 1 $false $false '' -svc 'SendGrid'; Z 9 -svc 'SendGrid'))
+T 'einzelner Fail eines guten Dienstes wird gemeldet' "$($u[0].Stufe) $($u[0].Count)" 'Mittel 1'
+$u = @(Empf (D 99 'reject' 30) @(Z 3 -auth 'contoso.com=pass; contoso.com=fail'))
+T 'zwei Signaturen: nur Info'    "$($u.Count) $($u[0].Stufe) $($u[0].Key)" '1 Info ZweitSignatur'
 $r = Empf (D 99 'reject' 30) (S 6 6 6 'Weiterleitung (Google)' '' @{ Weiterleitung = 6 })
 T 'Weiterleitung mit Pass: still' $r.Count 0
 $r = Empf (D 99 'reject' 30) (S 6 0 0 'Weiterleitung (Google)' '' @{ Weiterleitung = 6 })
@@ -198,8 +235,8 @@ $dns = @{
 $res = { param($n) $dns[$n] }
 $rf = @(Get-DmarcRuaFinding -Domains 'contoso.com', 'fabrikam.com', 'ohne.example' -Resolver $res)
 T 'rua: nur das fehlende Ziel'   $rf.Count 1
-T 'rua: Befund nennt Ziel und Eintrag' ($rf[0].Text -match '^Berichte an contoso\.onmicrosoft\.com werden verworfen.*contoso\.com\._report\._dmarc\.contoso\.onmicrosoft\.com') $true
-T 'rua: Stufe Hoch'              $rf[0].Stufe 'Hoch'
+T 'rua: Befund nennt Ziel und Eintrag' ($rf[0].Text -match 'fremde Domain \(contoso\.onmicrosoft\.com\).*Mailversand ist nicht betroffen.*contoso\.com\._report\._dmarc\.contoso\.onmicrosoft\.com') $true
+T 'rua: Mittel, bei dir'         "$($rf[0].Stufe) $($rf[0].Ort)" 'Mittel bei dir'
 $dns['contoso.com._report._dmarc.contoso.onmicrosoft.com'] = @('v=DMARC1')
 T 'rua: mit Freigabe still'      @(Get-DmarcRuaFinding -Domains 'contoso.com' -Resolver $res).Count 0
 $dns['contoso.com._report._dmarc.contoso.onmicrosoft.com'] = @('irgendwas')
@@ -224,14 +261,22 @@ T 'Fremddaten werden kodiert'    ($html -match '<script>alert') $false
 T '... und stehen kodiert drin'  ($html -match '&lt;script&gt;alert') $true
 T 'Domain-Karte vorhanden'       ($html -match 'contoso\.com') $true
 $bd = @(Get-DmarcDomainSummary -Rows $bfr)
-$bh = New-DmarcHtmlReport -Domains $bd -Sources $bfs -Recommendations @(Get-DmarcRecommendation -Domains $bd -Sources $bfs) -Rows $bfr -Title 'T' -Origin 'T'
+$bh = New-DmarcHtmlReport -Domains $bd -Sources $bfs -Recommendations @(Get-DmarcRecommendation -Domains $bd -Rows $bfr -Sources $bfs) -Rows $bfr -Title 'T' -Origin 'T'
 $zid = ($bfs | Where-Object SourceIp -eq '192.0.2.20').Id
 T 'auffällige Zeile hervorgehoben' ($bh -match "<tr id='$zid' class='hl'>") $true
 T 'saubere Zeile nicht'          ($bh -match "<tr id='$(($bfs | Where-Object SourceIp -eq '192.0.2.24').Id)' class='hl'>") $false
 T 'Empfehlung verlinkt Zeile'    ($bh -match "href='#$zid'") $true
 T 'DKIM-Zelle: Signaturen mit +' ($bh -match "class='small dkim'>contoso\.com=pass \+ contoso\.com=fail<") $true
 T 'Befund mit Anzahl im HTML'    ($bh -match 'kein DKIM, nur SPF: 4') $true
-T 'Lesehilfe vorhanden'          ($bh -match 'So liest du den Bericht') $true
+T 'Fazit steht vor den Zahlen'   (($bh.IndexOf('<h2>Fazit</h2>') -gt 0) -and ($bh.IndexOf('<h2>Fazit</h2>') -lt $bh.IndexOf('So liest du')) -and ($bh.IndexOf('So liest du') -lt $bh.IndexOf('<h2>Übersicht'))) $true
+T 'Fazit: Zahl und beide Listen' ($bh -match "<b>contoso\.com</b> 1 von 22 Mails nicht bestanden\..*Bei dir zu tun:.*192\.0\.2\.20: 4 Mails ohne DKIM.*Zu klären:.*Nichts zu tun:</div><ul><li>8 Mails mit einer zus") $true
+$sh = New-DmarcHtmlReport -Domains @(Get-DmarcDomainSummary -Rows $gut) -Sources @(Get-DmarcSources -Rows $gut) -Recommendations @() -Rows $gut -Title 'T' -Origin 'T'
+T 'Fazit: alles gut'             ($sh -match 'Alle 15 gemeldeten Mails haben DMARC bestanden\..*Für dich ist nichts zu tun') $true
+$ph = New-DmarcHtmlReport -Domains @(Get-DmarcDomainSummary -Rows ($paar + $gut)) -Sources @(Get-DmarcSources -Rows ($paar + $gut)) -Recommendations @(Empf (D 99 'reject' 30) ($paar + $gut)) -Rows ($paar + $gut) -Title 'T' -Origin 'T'
+T 'mehrere Quellen aufklappbar verlinkt' ($ph -match "2 Quellen</summary><a class='small' href='#src-\d+'>192\.<wbr>0\.<wbr>2\.<wbr>\d</a><br>") $true
+T 'Hinweis bricht lange Namen um' (($ph -match 'td\.hin\{overflow-wrap:anywhere\}') -and ($ph -match "<td class='hin'>")) $true
+T 'Spalte Wo'                    ($ph -match "<td class='wo'>beim Empf") $true
+T 'Lesehilfe vorhanden\'          ($bh -match 'So liest du den Bericht') $true
 T 'keine externen Quellen'      ($html -match '(src|href)\s*=\s*["'']https?://') $false
 
 Write-Output "`n######## Darstellung: Karte, Verlauf, Tabelle ########"

@@ -60,10 +60,13 @@ Hosts ohne Konsole mit „An error occurred when writing to a listener“ scheit
 
 Die Lesehilfe steht auch im Bericht selbst, aufklappbar unter „So liest du den Bericht“.
 
+- **Fazit:** steht ganz oben und sagt je Domain, was bei dir zu tun ist, was zu klären ist und was du
+  liegen lassen kannst.
 - **Übersicht je Domain:** Anteil der Mails mit DMARC-Pass, Policy, Zeitraum, Reporter.
-- **Empfehlungen:** nach Dringlichkeit sortiert. Jede quellenbezogene Empfehlung nennt die Tage
-  und springt per Link zur betroffenen Zeile.
-- **Quellen:** je Domain und IP-Adresse. Sie zeigen Zeitraum, Mengen, DKIM- bzw. SPF-Alignment, das
+- **Empfehlungen:** nach Dringlichkeit sortiert, eine Zeile je Ursache und nicht je IP-Adresse. Jede nennt
+  die Tage und verlinkt die betroffenen Quellen. Die Spalte **Wo** schätzt ein, wo die Ursache liegt:
+  „bei dir“, „beim Empfänger“ oder „unklar“.
+- **Quellen:** je Domain und IP-Adresse. Sie zeigen Zeitraum, Mengen, ob DKIM bzw. SPF zur Absenderdomain passt (Alignment), das
   rohe DKIM-Ergebnis und die Spalte **Auffällig**. Auffällige Zeilen sind gelb hinterlegt.
   Quellen in den Adressbereichen von Exchange Online heißen „Microsoft 365“, auch ohne
   passenden Rückwärtsnamen.
@@ -75,10 +78,18 @@ Die Lesehilfe steht auch im Bericht selbst, aufklappbar unter „So liest du den
 | Auffällig | Bedeutung | Was tun |
 |---|---|---|
 | kein DKIM, nur SPF | Der Versandweg signiert nicht mit der eigenen Domain | DKIM einrichten oder über einen signierenden Dienst senden |
-| DKIM gebrochen, nur SPF | Signiert, aber die Mail wurde danach verändert | Das verändernde System (Signatur-/Disclaimer-Gateway, Scanner, Verteiler) vor das Signieren legen |
-| zweite Signatur gebrochen | Eine gültige Signatur blieb übrig | nichts – harmlos |
+| DKIM gebrochen, nur SPF | Signiert, aber die Mail wurde danach verändert | „Bei dir“: das verändernde System (Signatur-/Disclaimer-Gateway, Scanner, Verteiler) vor das Signieren legen. „Beim Empfänger“: nichts |
+| gültig signiert, alte Signatur ungültig | Zwei Signaturen der eigenen Domain, eine davon gültig; meist hat ein Gateway die Mail nach der ersten Signatur verändert | nichts, DMARC besteht |
 | Weiterleitung | Ein bekannter Weiterleiter (Google, GMX/WEB.DE) hat die Mail weitergereicht, oder der Empfänger meldet als Grund `forwarded`, `mailing_list` bzw. `trusted_forwarder` | nichts – vom Absender aus nicht zu beheben |
-| DMARC fail | Nicht bestanden | Dienst identifizieren: gewollt → DKIM/SPF einrichten, sonst Missbrauch |
+| DMARC fail | Nicht bestanden | Dienst identifizieren: gewollt → DKIM/SPF einrichten, sonst Missbrauch. Mit einer ungültigen Signatur der eigenen Domain eher eine veränderte Weiterleitung |
+
+**Wann heißt es „beim Empfänger“?** Eine ungültige Signatur sagt nur, dass die Mail nach dem
+Signieren verändert wurde, nicht von wem. Der Bericht nennt den Empfänger als Ursache, wenn die
+Daten dafür sprechen: Er meldet je Tag genauso viele gültige wie ungültige Signaturen (dann zählt er
+jede Mail vermutlich zweimal, vor und nach einem eigenen System), oder er ist der einzige mit
+ungültigen Signaturen, während mindestens drei andere Empfängerdomains gültige melden. Sind drei
+oder mehr Empfängerdomains betroffen, heißt es „bei dir“, sonst „unklar“. Das bleibt eine
+Einschätzung. Empfänger, die keine Empfängerdomain melden, lassen sich so nicht zuordnen.
 
 **Welche Mail war es? (`-MessageTrace`)** Mit dem Schalter sucht das Skript zu jeder auffälligen
 Quelle (DMARC fail, nur SPF, DKIM gebrochen) im Message Trace von Exchange Online die Mails mit
@@ -96,7 +107,7 @@ stehen im HTML unter „Einzelheiten“ und zusätzlich in `<Bericht>.trace.csv`
 milder an); einen prozentualen Teilrollout gibt es nicht mehr, `pct` ist historisch und wird ignoriert.
 Der nächste Schritt wird erst
 empfohlen, wenn über mindestens 14 Tage 98 % bzw. 99 % bestehen **und** keine Mail mehr allein an
-SPF hängt. Unter einer strengeren Policy würde eine solche Mail nach jeder Weiterleitung
+SPF hängt. Was beim Empfänger entsteht, zählt dabei nicht mit. Unter einer strengeren Policy würde eine solche Mail nach jeder Weiterleitung
 abgewiesen.
 
 **Wie oft?** Wöchentlich, solange an der Policy gedreht wird. Sonst monatlich und nach jeder
