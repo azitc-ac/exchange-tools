@@ -65,7 +65,8 @@ Check 'anderer Fehler: es wird gewartet' ($script:gewartet -eq 3)
 $global:EwsNetz = @{}; $global:EwsVersuche = @()
 $null = Fehler { Find-EwsUrl -MailboxSmtp 'a@example.test' }
 Check 'eigener Server antwortet: er wird genommen' ($script:wert -eq "https://$eigen/EWS/Exchange.asmx" -and $global:EwsVersuche.Count -eq 1)
-$global:EwsNetz = @{ $eigen = $vertrauen; $fqdn = $vertrauen }
+# Ohne Domäne sind Kurzname und FQDN gleich.
+$global:EwsNetz = @{}; foreach ($name in $eigen, $fqdn) { $global:EwsNetz[$name] = $vertrauen }
 $null = Fehler { Find-EwsUrl -MailboxSmtp 'a@example.test' }
 Check 'sonst die interne Adresse aus Exchange' ($script:wert -eq 'https://mail.example.test/EWS/Exchange.asmx')
 $global:EwsNetz['mail.example.test'] = New-Object Exception '401'
