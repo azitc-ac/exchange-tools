@@ -12,7 +12,12 @@ Kleiner Dialog für Exchange Online: E-Mail-Kontakt aus einer filterbaren Liste 
 
 `-UserPrincipalName` ist optional; ohne Angabe fragt die Anmeldung nach dem Konto. Besteht in der
 Sitzung schon eine aktive Verbindung zu Exchange Online, wird sie weiterverwendet und nicht neu
-angemeldet.
+angemeldet. Weitere Angaben braucht es nicht: Fehlt das Modul `ExchangeOnlineManagement` oder ist es zu
+alt, wird es beim Start für den angemeldeten Benutzer installiert. Bis die Liste steht, zeigt ein kleines
+Fenster, was gerade geschieht.
+
+Der Titel der Liste nennt die Organisation, mit der du verbunden bist. Prüfe ihn, wenn du mehrere Mandanten
+verwaltest.
 
 ## Bedienung
 
@@ -20,12 +25,13 @@ angemeldet.
 
 - Filterzeile über alle Spalten (Name, Alias, beide Adressen), filtert beim Tippen
 - `Esc` oder ✕ leert den Filter, `↓` springt in die Liste
-- Doppelklick, `Enter` oder **OK** öffnet den Bearbeiten-Dialog; die Liste bleibt offen, mehrere
-  Kontakte lassen sich nacheinander ändern
+- Doppelklick, `Enter` oder **Bearbeiten...** öffnet den Bearbeiten-Dialog; die Liste bleibt offen, mehrere
+  Kontakte lassen sich nacheinander ändern. **Schließen** beendet das Werkzeug
 
 **Bearbeiten**
 
-- Beide Adressen werden vor dem Speichern auf gültiges Format geprüft
+- Beide Adressen werden vor dem Speichern auf gültiges Format geprüft; bei einer
+  ungültigen Adresse wird nichts gespeichert. Auch `Enter` direkt im Adressfeld übernimmt die Eingabe
 - An Exchange gehen nur die Felder, die sich tatsächlich geändert haben
 - Option *Neue externe Adresse auch in EmailAddresses eintragen* (Vorgabe: an) – siehe unten
 - Nach dem Speichern wird der Kontakt neu gelesen, die Zeile aktualisiert und unten kurz
@@ -67,6 +73,5 @@ diese Adresse im Tenant als Kontakt aufgelöst werden sollen.
 
 ## Voraussetzungen
 
-Modul `ExchangeOnlineManagement` (Version 3, wegen `Get-ConnectionInformation`), Windows
-PowerShell 5.1. Rechte zum Ändern von E-Mail-Kontakten, etwa über die Rolle `Mail Recipients`
+Windows PowerShell 5.1 und das Modul `ExchangeOnlineManagement` ab 3.6.0 (wird bei Bedarf installiert). Rechte zum Ändern von E-Mail-Kontakten, etwa über die Rolle `Mail Recipients`
 (enthalten in `Organization Management` und `Recipient Management`).

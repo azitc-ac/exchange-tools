@@ -1,4 +1,19 @@
-﻿param(
+﻿<#
+.SYNOPSIS
+    Adressen von E-Mail-Kontakten in Exchange Online in einem Fenster bearbeiten.
+
+.DESCRIPTION
+    Zeigt alle E-Mail-Kontakte zum Filtern und Bearbeiten: primäre Adresse, externe Adresse und
+    weitere Adressen. Geändert wird erst mit "Speichern". Fehlt das Modul ExchangeOnlineManagement,
+    wird es für den angemeldeten Benutzer installiert.
+
+.PARAMETER UserPrincipalName
+    Konto für die Anmeldung. Ohne Angabe fragt die Anmeldung danach.
+
+.EXAMPLE
+    .\Edit-MailContactAddresses.ps1
+#>
+param(
     # Konto für Connect-ExchangeOnline; ohne Angabe fragt die Anmeldung nach
     [string]$UserPrincipalName
 )
@@ -11,12 +26,174 @@ $script:Version = '1.1.0'
 $script:RequiredModuleVersion = '3.6.0'
 $script:RequiredCmdlets       = @('Get-MailContact', 'Set-MailContact')
 $script:ToolIsGui             = $true
-# <prolog:exo v1 - Quelle: build/Prolog.Exo.ps1, eingefügt von build/Sync-Prolog.ps1.
+$script:ToolLanguage = 'de'
+# <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
+#                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
+# Erwartet davor gesetzt:
+#   $script:ToolLanguage = 'de'|'en'      (Sprache der Rückfragen, Vorgabe de)
+#   $script:ToolIsGui    = $true|$false   (bei $true keine Konsolenausgabe)
+
+function Get-ToolText([string]$De, [string]$En) { if ($script:ToolLanguage -eq 'en') { $En } else { $De } }
+
+# Kann hier jemand antworten? Geplante Aufgaben, Dienste, -NonInteractive und umgeleitete Eingaben nicht.
+function Test-ToolInteractive {
+    if (-not [Environment]::UserInteractive) { return $false }
+    if (@([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^[-/]noni' }).Count) { return $false }
+    try { return -not [Console]::IsInputRedirected } catch { return $true }
+}
+
+# Fragt einen Wert ab, bis er passt. -Check gibt bei einem Fehler den Hinweistext zurück, sonst nichts.
+function Read-ToolValue {
+    param(
+        [Parameter(Mandatory)][string]$Prompt,
+        [string]$Default,
+        [scriptblock]$Check,
+        [switch]$Optional,
+        [string]$ParameterName
+    )
+    if (-not (Test-ToolInteractive)) {
+        if ($Optional -or $Default) { return $Default }
+        throw (Get-ToolText "Ohne Rückfrage muss die Angabe als Parameter -$ParameterName kommen. Es fehlt: $Prompt" `
+                            "Without a prompt, the value must be passed as parameter -$ParameterName. Missing: $Prompt")
+    }
+    $hint = if ($Default) { " [$Default]" } elseif ($Optional) { Get-ToolText ' (leer = überspringen)' ' (empty = skip)' } else { '' }
+    while ($true) {
+        # Anführungszeichen entfernen: "Als Pfad kopieren" im Explorer setzt sie um den Pfad.
+        $value = "$(Read-Host "$Prompt$hint")".Trim().Trim('"')
+        if (-not $value) { $value = $Default }
+        if (-not $value) {
+            if ($Optional) { return '' }
+            Write-Host (Get-ToolText '  Hier wird eine Angabe gebraucht.' '  A value is needed here.') -ForegroundColor Yellow
+            continue
+        }
+        $problem = if ($Check) { & $Check $value }
+        if (-not $problem) { return $value }
+        Write-Host "  $problem" -ForegroundColor Yellow
+    }
+}
+
+# Auswahl aus einer nummerierten Liste, gibt den Index ab 0 zurück.
+function Read-ToolChoice {
+    param(
+        [Parameter(Mandatory)][string]$Prompt,
+        [Parameter(Mandatory)][string[]]$Options,
+        [int]$Default = 0,
+        [string]$ParameterName
+    )
+    if (-not (Test-ToolInteractive)) {
+        throw (Get-ToolText "Ohne Rückfrage muss die Auswahl als Parameter kommen: $ParameterName. Es fehlt: $Prompt" `
+                            "Without a prompt, the choice must be passed as a parameter: $ParameterName. Missing: $Prompt")
+    }
+    Write-Host "`n$Prompt" -ForegroundColor Cyan
+    for ($i = 0; $i -lt $Options.Count; $i++) { Write-Host ('  {0}  {1}' -f ($i + 1), $Options[$i]) }
+    while ($true) {
+        $value = "$(Read-Host "$(Get-ToolText 'Nummer' 'Number') [$($Default + 1)]")".Trim()
+        if (-not $value) { return $Default }
+        $number = 0
+        if ([int]::TryParse($value, [ref]$number) -and $number -ge 1 -and $number -le $Options.Count) { return $number - 1 }
+        Write-Host (Get-ToolText "  Bitte eine Zahl von 1 bis $($Options.Count)." "  Please enter a number from 1 to $($Options.Count).") -ForegroundColor Yellow
+    }
+}
+
+# Ja/Nein-Frage. Ohne Bediener gilt die Vorgabe, deshalb bei Änderungen -DefaultYes weglassen.
+function Read-ToolYesNo {
+    param([Parameter(Mandatory)][string]$Prompt, [switch]$DefaultYes)
+    if (-not (Test-ToolInteractive)) { return [bool]$DefaultYes }
+    $hint = if ($DefaultYes) { Get-ToolText '[J/n]' '[Y/n]' } else { Get-ToolText '[j/N]' '[y/N]' }
+    while ($true) {
+        $value = "$(Read-Host "$Prompt $hint")".Trim()
+        if (-not $value) { return [bool]$DefaultYes }
+        if ($value -match '^(j|ja|y|yes)$') { return $true }
+        if ($value -match '^(n|nein|no)$') { return $false }
+    }
+}
+
+# Bietet am Ende an, einen Bericht oder Ordner zu öffnen. Ohne Bediener geschieht nichts.
+function Open-ToolResult([string]$Path) {
+    if (-not (Test-ToolInteractive) -or -not (Test-Path -LiteralPath $Path)) { return }
+    if (Read-ToolYesNo -Prompt (Get-ToolText 'Ergebnis jetzt öffnen?' 'Open the result now?') -DefaultYes) { Invoke-Item -LiteralPath $Path }
+}
+
+# Sorgt dafür, dass ein Modul aus der PowerShell Gallery in ausreichender Fassung da ist.
+# Fehlt es, wird es für den angemeldeten Benutzer installiert. Gibt das Modul zurück, sonst Abbruch mit Grund.
+function Install-ToolModule {
+    param([Parameter(Mandatory)][string]$Name, [string]$MinimumVersion = '0.0')
+    $find = { Get-Module -ListAvailable $Name | Where-Object { $_.Version -ge [Version]$MinimumVersion } |
+              Sort-Object Version -Descending | Select-Object -First 1 }
+    $module = & $find
+    if ($module) { return $module }
+
+    $text = Get-ToolText "Das Modul $Name fehlt oder ist zu alt und wird jetzt für deinen Benutzer installiert. Das dauert etwa eine Minute." `
+                         "The module $Name is missing or too old and is now being installed for your user. This takes about a minute."
+    if (-not $script:ToolIsGui) { Write-Host $text -ForegroundColor Cyan }
+    Write-Progress -Activity $Name -Status $text
+    try {
+        if ($PSVersionTable.PSEdition -ne 'Core') {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            # Ohne diesen Anbieter fragt Install-Module nach, in einem Fenster ohne Konsole bliebe es dabei stehen.
+            if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [Version]'2.8.5.201' })) {
+                $null = Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force -ErrorAction Stop
+            }
+        }
+        Install-Module -Name $Name -MinimumVersion $MinimumVersion -Scope CurrentUser -Repository PSGallery -Force -AllowClobber -ErrorAction Stop
+    } catch {
+        throw (Get-ToolText "Das Modul $Name ließ sich nicht installieren: $($_.Exception.Message)`n`nOhne Internetzugang auf einem anderen Rechner laden (Save-Module $Name) und in einen Ordner aus `$env:PSModulePath kopieren." `
+                            "The module $Name could not be installed: $($_.Exception.Message)`n`nWithout internet access, download it on another computer (Save-Module $Name) and copy it to a folder in `$env:PSModulePath.")
+    } finally { Write-Progress -Activity $Name -Completed }
+
+    $module = & $find
+    if (-not $module) {
+        throw (Get-ToolText "Das Modul $Name wurde installiert, ist aber nicht auffindbar. Bitte ein neues PowerShell-Fenster öffnen und erneut starten." `
+                            "The module $Name was installed but cannot be found. Please open a new PowerShell window and start again.")
+    }
+    $module
+}
+
+# Nach "Mit PowerShell ausführen" schließt sich das Fenster sofort. Dann auf Enter warten, sonst nicht.
+function Wait-ToolWindow {
+    if (-not (Test-ToolInteractive)) { return }
+    try {
+        $me = Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction Stop
+        $parent = Get-Process -Id $me.ParentProcessId -ErrorAction Stop
+        if ($parent.ProcessName -ne 'explorer' -or $me.CommandLine -notmatch '\.ps1' -or $me.CommandLine -match '-noe') { return }
+    } catch { return }
+    $null = Read-Host (Get-ToolText "`nFertig. Enter schließt das Fenster" "`nDone. Press Enter to close the window")
+}
+# </prolog:start>
+
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+[System.Windows.Forms.Application]::EnableVisualStyles()
+
+# Hinweisfenster für Installation, Anmeldung und Laden. Es steht oben am Bildschirm, damit das
+# Anmeldefenster in der Mitte frei bleibt, und wird nach jeder Textänderung sofort gezeichnet.
+function New-LoadingForm {
+    $f = New-Object System.Windows.Forms.Form -Property @{
+        Text = 'E-Mail-Kontakte'; ClientSize = New-Object System.Drawing.Size(420, 70)
+        FormBorderStyle = 'FixedDialog'; ControlBox = $false; StartPosition = 'Manual'
+        Font = New-Object System.Drawing.Font('Segoe UI', 9)
+    }
+    $f.Controls.Add((New-Object System.Windows.Forms.Label -Property @{ Name = 'Hinweis'; Dock = 'Fill'; TextAlign = 'MiddleCenter' }))
+    $b = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $f.Location = New-Object System.Drawing.Point(($b.X + [int](($b.Width - $f.Width) / 2)), ($b.Y + 60))
+    $f
+}
+function Set-LoadingText($Form, [string]$Text) {
+    $Form.Controls['Hinweis'].Text = $Text
+    if (-not $Form.Visible) { $Form.Show() }
+    $Form.Refresh()
+    [System.Windows.Forms.Application]::DoEvents()
+}
+
+$ladeFenster = New-LoadingForm
+Set-LoadingText $ladeFenster "Anmeldung an Exchange Online...`nFehlt das Modul, wird es zuerst installiert (etwa eine Minute)."
+try {
+# <prolog:exo v2 - Quelle: build/Prolog.Exo.ps1, eingefügt von build/Sync-Prolog.ps1.
 #                  NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
 # Erwartet davor gesetzt:
 #   $script:RequiredModuleVersion = '3.6.0'            (Mindestversion ExchangeOnlineManagement)
 #   $script:RequiredCmdlets       = @('Get-MailContact')  (Cmdlets, die das Werkzeug wirklich braucht)
 #   $script:ToolIsGui             = $true|$false       (bei $true kommen Fehler als MessageBox)
+#   Start-Prolog                                        (liefert Install-ToolModule)
 #   $UserPrincipalName                                  (optional, aus dem param-Block)
 function Initialize-ExoPrerequisite {
     [CmdletBinding()]
@@ -33,7 +210,7 @@ function Initialize-ExoPrerequisite {
         if ($Gui) {
             try {
                 Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
-                [void][System.Windows.Forms.MessageBox]::Show($Text, 'Voraussetzung fehlt', 'OK', 'Warning')
+                [void][System.Windows.Forms.MessageBox]::Show($Text, (Get-ToolText 'Voraussetzung fehlt' 'Prerequisite missing'), 'OK', 'Warning')
             } catch { Write-Warning $Text }
         }
         throw $Text
@@ -41,7 +218,8 @@ function Initialize-ExoPrerequisite {
 
     # 1. Windows PowerShell 5.1 oder PowerShell 7+ - dazwischen gibt es nichts Brauchbares.
     if ($PSVersionTable.PSVersion -lt [Version]'5.1') {
-        Stop-WithReason "Dieses Werkzeug braucht mindestens Windows PowerShell 5.1, gefunden: $($PSVersionTable.PSVersion)."
+        Stop-WithReason (Get-ToolText "Dieses Werkzeug braucht mindestens Windows PowerShell 5.1, gefunden: $($PSVersionTable.PSVersion)." `
+                                      "This tool needs at least Windows PowerShell 5.1, found: $($PSVersionTable.PSVersion).")
     }
 
     # 2. PowerShell 5.1 spricht ohne Zutun noch TLS 1.0 - die PowerShell Gallery und
@@ -51,18 +229,14 @@ function Initialize-ExoPrerequisite {
             [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     }
 
-    # 3. Modul vorhanden und neu genug?
+    # 3. Modul vorhanden und neu genug? Sonst installieren (Install-ToolModule aus dem Start-Prolog).
     $min = [Version]$MinimumVersion
-    $mod = Get-Module -ListAvailable ExchangeOnlineManagement |
-           Sort-Object Version -Descending | Select-Object -First 1
-    if (-not $mod) {
-        Stop-WithReason ("Das Modul ExchangeOnlineManagement fehlt (mindestens $MinimumVersion nötig).`n`n" +
-                         "Installieren mit:`n    Install-Module ExchangeOnlineManagement -Scope CurrentUser -MinimumVersion $MinimumVersion")
-    }
-    if ($mod.Version -lt $min) {
-        Stop-WithReason ("ExchangeOnlineManagement $($mod.Version) ist zu alt, mindestens $MinimumVersion nötig.`n`n" +
-                         "Aktualisieren mit:`n    Update-Module ExchangeOnlineManagement`n" +
-                         "oder:`n    Install-Module ExchangeOnlineManagement -Scope CurrentUser -MinimumVersion $MinimumVersion -Force")
+    try { $null = Install-ToolModule -Name ExchangeOnlineManagement -MinimumVersion $MinimumVersion }
+    catch { Stop-WithReason $_.Exception.Message }
+    $loaded = Get-Module ExchangeOnlineManagement | Sort-Object Version -Descending | Select-Object -First 1
+    if ($loaded -and $loaded.Version -lt $min) {
+        Stop-WithReason (Get-ToolText "In diesem Fenster ist noch ExchangeOnlineManagement $($loaded.Version) geladen, gebraucht wird $MinimumVersion. Bitte ein neues PowerShell-Fenster öffnen und erneut starten." `
+                                      "This window still has ExchangeOnlineManagement $($loaded.Version) loaded, $MinimumVersion is needed. Please open a new PowerShell window and start again.")
     }
     # Gezielt die passende Version laden - sonst greift bei mehreren installierten
     # Fassungen die zuerst gefundene, die auch die alte sein kann.
@@ -79,7 +253,7 @@ function Initialize-ExoPrerequisite {
         Connect-ExchangeOnline @p
         $live = Get-ConnectionInformation -ErrorAction SilentlyContinue |
                 Where-Object { $_.State -eq 'Connected' -and $_.TokenStatus -eq 'Active' }
-        if (-not $live) { Stop-WithReason 'Die Anmeldung an Exchange Online ist nicht zustande gekommen.' }
+        if (-not $live) { Stop-WithReason (Get-ToolText 'Die Anmeldung an Exchange Online ist nicht zustande gekommen.' 'The sign-in to Exchange Online did not succeed.') }
     }
 
     # 5. Modul geladen heißt noch nicht berechtigt: in Exchange Online bringt RBAC nur die
@@ -87,18 +261,27 @@ function Initialize-ExoPrerequisite {
     #    das soll hier stehen und nicht später als "Begriff wird nicht erkannt".
     $fehlt = @($Cmdlets | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) })
     if ($fehlt) {
-        Stop-WithReason ("Angemeldet als $($live.UserPrincipalName) an $($live.Organization), aber diese Cmdlets fehlen:`n" +
+        Stop-WithReason ((Get-ToolText "Angemeldet als $($live.UserPrincipalName) an $($live.Organization), aber diese Cmdlets fehlen:`n" `
+                                        "Signed in as $($live.UserPrincipalName) to $($live.Organization), but these cmdlets are missing:`n") +
                          ("    " + ($fehlt -join "`n    ")) +
-                         "`n`nDas ist eine Frage der RBAC-Rolle, nicht der Installation.")
+                         (Get-ToolText "`n`nDas ist eine Frage der RBAC-Rolle, nicht der Installation." `
+                                       "`n`nThis is a matter of the RBAC role, not of the installation."))
     }
 
     $live | Select-Object -First 1
 }
 $script:ExoConnection = Initialize-ExoPrerequisite
 # </prolog:exo>
-
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-[System.Windows.Forms.Application]::EnableVisualStyles()
+}
+catch {
+    $ladeFenster.Close()
+    # Fehlende Voraussetzungen zeigt der Prolog selbst an, andere Fehler (etwa eine abgebrochene
+    # Anmeldung) blieben in der EXE ohne dieses Fenster unsichtbar.
+    if ("$($_.TargetObject)" -ne $_.Exception.Message) {
+        [void][System.Windows.Forms.MessageBox]::Show("Die Anmeldung an Exchange Online ist gescheitert:`n`n$($_.Exception.Message)", 'Fehler', 'OK', 'Error')
+    }
+    throw
+}
 
 $font    = New-Object System.Drawing.Font('Segoe UI', 9)
 $columns = 'Name', 'Alias', 'PrimarySmtpAddress', 'ExternalEmailAddress'
@@ -136,6 +319,27 @@ function ConvertTo-ProxyAddress($Entry) {
 function Test-SmtpAddress([string]$Address) {
     if ([string]::IsNullOrWhiteSpace($Address)) { return $false }
     try { $null = [System.Net.Mail.MailAddress]::new($Address); $true } catch { $false }
+}
+
+# Macht $Address zur primären Adresse der Liste. Steht sie schon als sekundäre darin, wird sie
+# befördert statt doppelt angelegt. Gibt bei einer unbrauchbaren Adresse den Hinweistext zurück.
+function Set-PrimaryEntry([System.Collections.ArrayList]$Entries, [string]$Address) {
+    $wert = $Address.Trim()
+    if (-not (Test-SmtpAddress $wert)) { return "Ungültige primäre Adresse: '$wert'" }
+    $prim = @($Entries | Where-Object { $_.IsPrimary }) | Select-Object -First 1
+    if ($prim -and $prim.Address -ieq $wert) { return }
+    $treffer = @($Entries | Where-Object { $_.IsSmtp -and $_.Address -ieq $wert }) | Select-Object -First 1
+    foreach ($a in $Entries) { if ($a.IsSmtp) { $a.IsPrimary = $false } }
+    if ($treffer) { $treffer.IsPrimary = $true }
+    else { [void]$Entries.Add([pscustomobject]@{ Prefix = 'SMTP'; Address = $wert; IsPrimary = $true; IsSmtp = $true }) }
+}
+
+# Trägt eine geänderte externe Adresse als sekundäre in die Liste ein, falls sie dort fehlt.
+function Add-ExternalEntry([System.Collections.ArrayList]$Entries, [string]$Address, [string]$Previous) {
+    $wert = $Address.Trim()
+    if ($wert -ieq $Previous -or -not (Test-SmtpAddress $wert)) { return }
+    if (@($Entries | Where-Object { $_.IsSmtp -and $_.Address -ieq $wert }).Count) { return }
+    [void]$Entries.Add([pscustomobject]@{ Prefix = 'smtp'; Address = $wert; IsPrimary = $false; IsSmtp = $true })
 }
 
 function Set-ContactRow([System.Data.DataRow]$Row, $Contact) {
@@ -304,7 +508,7 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
     $form.CancelButton = $btnCancel
 
     # --- Liste und Primärfeld halten sich gegenseitig aktuell ---------------------
-    function Update-AddressList {
+    function Update-AddressList([switch]$KeepPrimaryField) {
         $lv.BeginUpdate()
         $lv.Items.Clear()
         foreach ($e in $adressen) {
@@ -319,7 +523,7 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
         $lv.EndUpdate()
 
         $prim = @($adressen | Where-Object { $_.IsPrimary }) | Select-Object -First 1
-        if ($prim) { $fields['PrimarySmtpAddress'].Text = $prim.Address }
+        if ($prim -and -not $KeepPrimaryField) { $fields['PrimarySmtpAddress'].Text = $prim.Address }
 
         $andere = @($adressen | Where-Object { -not $_.IsSmtp }).Count
         $lblInfo.Text = "$($adressen.Count) Adressen" + $(if ($andere) { ", davon $andere nicht bearbeitbar (X500/SIP)" } else { '' })
@@ -375,16 +579,8 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
 
     # Primärfeld geändert -> die primäre Adresse in der Liste zieht nach.
     $fields['PrimarySmtpAddress'].Add_Leave({
-            $wert = $fields['PrimarySmtpAddress'].Text.Trim()
-            if (-not (Test-SmtpAddress $wert)) { return }
-            $prim = @($adressen | Where-Object { $_.IsPrimary }) | Select-Object -First 1
-            if ($prim -and $prim.Address -ieq $wert) { return }
-            # Steht der Wert schon als sekundäre Adresse drin, wird sie befördert
-            # statt ein zweites Mal angelegt.
-            $treffer = @($adressen | Where-Object { $_.IsSmtp -and $_.Address -ieq $wert }) | Select-Object -First 1
-            foreach ($a in $adressen) { if ($a.IsSmtp) { $a.IsPrimary = $false } }
-            if ($treffer) { $treffer.IsPrimary = $true }
-            else { [void]$adressen.Add([pscustomobject]@{ Prefix = 'SMTP'; Address = $wert; IsPrimary = $true; IsSmtp = $true }) }
+            # Ungültiges bleibt im Feld stehen, die Meldung kommt beim Speichern.
+            if (Set-PrimaryEntry $adressen $fields['PrimarySmtpAddress'].Text) { return }
             Update-AddressList; Update-ButtonState
         })
 
@@ -392,11 +588,8 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
     # sie nach dem Speichern unbemerkt nachzutragen.
     $fields['ExternalEmailAddress'].Add_Leave({
             if (-not $chkAddProxy.Checked) { return }
-            $wert = $fields['ExternalEmailAddress'].Text.Trim()
-            if (-not (Test-SmtpAddress $wert)) { return }
-            if (@($adressen | Where-Object { $_.IsSmtp -and $_.Address -ieq $wert }).Count) { return }
-            [void]$adressen.Add([pscustomobject]@{ Prefix = 'smtp'; Address = $wert; IsPrimary = $false; IsSmtp = $true })
-            Update-AddressList; Update-ButtonState
+            Add-ExternalEntry $adressen $fields['ExternalEmailAddress'].Text (ConvertTo-PlainAddress $kontakt.ExternalEmailAddress)
+            Update-AddressList -KeepPrimaryField; Update-ButtonState
         })
 
     $btnSave.Add_Click({
@@ -405,6 +598,17 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
                 [System.Windows.Forms.MessageBox]::Show("Ungültige Adresse: '$newExternal'", 'Fehler', 'OK', 'Warning') | Out-Null
                 return
             }
+            # Enter speichert, ohne dass das Feld den Fokus verliert. Deshalb beide Felder hier übernehmen.
+            $problem = Set-PrimaryEntry $adressen $fields['PrimarySmtpAddress'].Text
+            if ($problem) {
+                [System.Windows.Forms.MessageBox]::Show($problem, 'Fehler', 'OK', 'Warning') | Out-Null
+                [void]$fields['PrimarySmtpAddress'].Focus()
+                return
+            }
+            if ($chkAddProxy.Checked) {
+                Add-ExternalEntry $adressen $newExternal (ConvertTo-PlainAddress $kontakt.ExternalEmailAddress)
+            }
+            Update-AddressList; Update-ButtonState
             $prim = @($adressen | Where-Object { $_.IsPrimary })
             if ($prim.Count -ne 1) {
                 [System.Windows.Forms.MessageBox]::Show(
@@ -462,10 +666,12 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
 $table = New-Object System.Data.DataTable
 $columns + 'Guid' | ForEach-Object { [void]$table.Columns.Add($_) }
 
+Set-LoadingText $ladeFenster "Kontakte aus $($script:ExoConnection.Organization) werden geladen..."
 # Importierte Cmdlets richten sich nicht nach der Fehlervorgabe des Skripts, daher -ErrorAction Stop.
 # Eine leere oder halbe Liste sähe sonst aus, als gäbe es nicht mehr Kontakte.
 try { $kontakte = @(Get-MailContact -ResultSize Unlimited -ErrorAction Stop) }
 catch {
+    $ladeFenster.Close()
     [System.Windows.Forms.MessageBox]::Show("Die Kontakte ließen sich nicht vollständig lesen:`n`n$($_.Exception.Message)", 'Fehler', 'OK', 'Error') | Out-Null
     exit 1
 }
@@ -479,7 +685,7 @@ foreach ($contact in $kontakte) {
 
 #region Auswahl-Dialog
 $mainForm = New-Object System.Windows.Forms.Form -Property @{
-    Text          = 'Zu ändernden Kontakt auswählen'
+    Text          = "E-Mail-Kontakte - $($script:ExoConnection.Organization)"
     ClientSize    = New-Object System.Drawing.Size(1100, 600)
     MinimumSize   = New-Object System.Drawing.Size(600, 300)
     StartPosition = 'CenterScreen'
@@ -529,9 +735,9 @@ $lblStatus = New-Object System.Windows.Forms.Label -Property @{
 $statusTimer = New-Object System.Windows.Forms.Timer -Property @{ Interval = 5000 }
 $statusTimer.Add_Tick({ $statusTimer.Stop(); $lblStatus.Text = '' })
 $btnEdit = New-Object System.Windows.Forms.Button -Property @{
-    Text = 'OK'; Width = 100; Location = New-Object System.Drawing.Point(885, 8); Anchor = 'Bottom, Right' }
+    Text = 'Bearbeiten...'; Width = 100; Location = New-Object System.Drawing.Point(885, 8); Anchor = 'Bottom, Right' }
 $btnClose = New-Object System.Windows.Forms.Button -Property @{
-    Text = 'Abbrechen'; Width = 100; Location = New-Object System.Drawing.Point(990, 8); Anchor = 'Bottom, Right'; DialogResult = 'Cancel' }
+    Text = 'Schließen'; Width = 100; Location = New-Object System.Drawing.Point(990, 8); Anchor = 'Bottom, Right'; DialogResult = 'Cancel' }
 $bottomPanel.Controls.AddRange(@($lblCount, $lblStatus, $btnEdit, $btnClose))
 
 # Reihenfolge wichtig: Fill-Control zuerst hinzufügen, damit Top/Bottom korrekt docken
@@ -572,9 +778,12 @@ $btnEdit.Add_Click({ Edit-SelectedContact })
 $mainForm.Add_Shown({
         $grid.Columns['Guid'].Visible = $false
         Update-Count
+        $mainForm.Activate()
         $txtFilter.Focus()
     })
 
+# Vor ShowDialog schließen: Das aktive Fenster wird Besitzer der Liste und nähme sie sonst mit.
+$ladeFenster.Close()
 [void]$mainForm.ShowDialog()
 $statusTimer.Dispose()
 $mainForm.Dispose()
