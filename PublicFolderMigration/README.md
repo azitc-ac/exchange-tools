@@ -1,85 +1,22 @@
 # Public Folder to Shared Mailbox Migration (On-Premises Exchange)
 
-Robust PowerShell toolset for migrating Exchange public folder structure and content to shared mailboxes on-premises using EWS Managed API.
+Copies public folders of an on-premises Exchange organization with items and permissions into shared mailboxes. It can be
+repeated for new items, switches the mail flow of the folders to the mailbox when you are ready, and can undo that switch.
 
-## Overview
+## Getting started
 
-This project provides a window, two scripts and their function library for public folder migration:
-
-- **`Start-PublicFolderMigration.ps1`** – Window. Choose folders, see the plan, copy, switch the mail flow, undo. It calls `Migrate-PublicFolders.ps1` and shows the command.
-- **`Migrate-PublicFolders.ps1`** – Orchestrator script. Orchestrates the end-to-end migration: folder hierarchy creation, item copying, permission migration, and mailflow cutover.
-- **`Migrate-PublicFolders-BatchLevel1.ps1`** – Batch script. Runs the migration once per top-level folder, each into its own mailbox.
-- **`PFmig-Functions.ps1`** – Function library. Provides helpers for EWS connectivity, folder management, item copying, and error handling.
-
-**Key Features:**
-- ✅ Interactive public folder and OU selection (with caching)
-- ✅ Automatic shared mailbox creation with SMTP provisioning
-- ✅ Per-item error handling (one item failure doesn't abort migration)
-- ✅ Oversized/corrupt item filtering via `MaxItemSize` (skipped, not failed)
-- ✅ Incremental item copying via CSV deduplication log
-- ✅ Folder hierarchy and traversal permission management
-- ✅ Mail-enabled PF address migration and mailflow cutover
-- ✅ Active mailbox access testing with retry logic
-- ✅ Robust error classification (auth vs. transient vs. store unavailability)
-- ✅ Full transcript logging and CSV report generation
-- ✅ PowerShell 5.1 compatible
-
-## Requirements
-
-### Software
-- **Windows PowerShell 5.1** – PowerShell 7 cannot load the Exchange snap-in
-- **EWS Managed API 2.2** (Microsoft.Exchange.WebServices.dll)
-  - Every Exchange server has it in its `Bin` folder, the script finds it there
-  - Elsewhere the script offers to download it, see [EWS Managed API](#ews-managed-api)
-- **Windows Integrated Authentication** with Exchange
-
-### Permissions
-- **ApplicationImpersonation RBAC role** assigned to running user account
-  ```powershell
-  New-ManagementRoleAssignment -Role ApplicationImpersonation -User <domain\username>
-  ```
-  (RBAC cache can take ~15 minutes to propagate)
-- Read access to source public folders
-- Mailbox creation rights in target OU
-
-### Environment
-- Exchange 2013 SP1 or later (on-premises)
-- Running on Exchange server or with Management Tools installed
-
-## Installation
+```powershell
+.\Start-PublicFolderMigration.ps1        # window
+.\Migrate-PublicFolders.ps1              # asks in the console
+.\Migrate-PublicFolders.ps1 -PublicFolderPath '\Projects' -TargetMailboxName 'PF_Projects' -WhatIf
+```
+Run it in Windows PowerShell on an Exchange server. Start with the preview: it changes nothing in Exchange and shows what
+would be copied. Get the files from the [release](https://github.com/azitc-ac/exchange-tools/releases) or with git:
 
 ```powershell
 git clone https://github.com/azitc-ac/exchange-tools.git
 cd exchange-tools\PublicFolderMigration
 ```
-
-## EWS Managed API
-
-On an Exchange server there is nothing to do. The script looks for `Microsoft.Exchange.WebServices.dll` in this order:
-1. Explicit path passed to `Load-EWSManagedAPI` (`-DllPath`)
-2. Environment variable `EWS_MANAGED_API_DLL`
-3. Next to the scripts and in the `lib` subfolder
-4. Legacy MSI install (registry `HKLM\SOFTWARE\Microsoft\Exchange\Web Services`)
-5. `Bin` folder of the Exchange server
-
-If it is missing, the script asks whether to download the official package `Microsoft.Exchange.WebServices` 2.2.0 from
-nuget.org to `lib`. The DLL is only used if it has a valid Microsoft signature. An unattended run does not download
-anything and stops with a message.
-
-Without internet access, download the package on another computer, open the `.nupkg` as a ZIP file and copy
-`lib\40\Microsoft.Exchange.WebServices.dll` to `lib` next to the scripts, then:
-```powershell
-Unblock-File .\lib\Microsoft.Exchange.WebServices.dll
-```
-
-### Verify it loads
-```powershell
-. .\PFmig-Functions.ps1
-Load-EWSManagedAPI -Verbose
-# -> "EWS Managed API loaded from: ...\lib\Microsoft.Exchange.WebServices.dll"
-```
-
-## Usage
 
 ### Window
 ```powershell
@@ -155,6 +92,100 @@ was closed or the connection broke during a cutover. It can be repeated. Items a
   -OUforMBX 'OU=SharedMailboxes,DC=example,DC=com'
 ```
 
+## What it changes
+
+The public folders are only read, except when you switch the mail flow. `-WhatIf` changes nothing in Exchange.
+
+| Where | What |
+|---|---|
+| Active Directory / Exchange | Creates the shared mailbox if it does not exist and gives your account FullAccess to it |
+| Target mailbox | Creates the folders and copies the items. Items stay in the public folders |
+| Permissions of the mailbox | Transfers FullAccess, folder permissions and Send-As, unless you use `-CopyOnly`. Makes parent folders visible for everyone, see [Permissions on parent folders](#permissions-on-parent-folders) |
+| Mail flow, only with `-CutoverMailflow` | Mail-disables the public folders, moves their addresses to the mailbox, sets its primary address and switches off its e-mail address policy. `-RollbackCutover` gives the folders their addresses back |
+| Script folder | Log, CSV reports, the list of copied items and the chosen OU (`PFMig.OU.config`). If the EWS Managed API is missing, its DLL in `lib` after you agree |
+
+## Result
+
+- **Console:** Concise status with per-folder item counts (copied / skipped / oversized / failed)
+- **Transcript:** `PFMig_<timestamp>.log` – full details
+- **Report:** `PFMig_<timestamp>_report.csv` – status per folder
+- **Oversized Report:** `PFMig_<timestamp>_oversized.csv` – items skipped for exceeding `MaxItemSize`
+- **Failed Report:** `PFMig_<timestamp>_failed.csv` – items that could not be copied, with error message
+- **Copy log:** `PFMig_copied_<mailbox-guid>.csv` in the script folder – the items already copied. Keep it until the
+  migration is finished, otherwise the next run copies everything again. Logs of version 1.1.0 and older
+  (`<mailbox-smtp>.csv`) are still read. They can contain failed items without a mark; to retry those, delete their
+  rows using the UIDs in `PFMig_<timestamp>_failed.csv`
+
+## Requirements
+
+### Software
+- **Windows PowerShell 5.1** – PowerShell 7 cannot load the Exchange snap-in
+- **EWS Managed API 2.2** (Microsoft.Exchange.WebServices.dll)
+  - Every Exchange server has it in its `Bin` folder, the script finds it there
+  - Elsewhere the script offers to download it, see [EWS Managed API](#ews-managed-api)
+- **Windows Integrated Authentication** with Exchange
+
+### Permissions
+- **ApplicationImpersonation RBAC role** assigned to running user account
+  ```powershell
+  New-ManagementRoleAssignment -Role ApplicationImpersonation -User <domain\username>
+  ```
+  (RBAC cache can take ~15 minutes to propagate)
+- Read access to source public folders
+- Mailbox creation rights in target OU
+
+### Environment
+- Exchange 2013 SP1 or later (on-premises)
+- Running on Exchange server or with Management Tools installed
+
+## EWS Managed API
+
+On an Exchange server there is nothing to do. The script looks for `Microsoft.Exchange.WebServices.dll` in this order:
+1. Explicit path passed to `Load-EWSManagedAPI` (`-DllPath`)
+2. Environment variable `EWS_MANAGED_API_DLL`
+3. Next to the scripts and in the `lib` subfolder
+4. Legacy MSI install (registry `HKLM\SOFTWARE\Microsoft\Exchange\Web Services`)
+5. `Bin` folder of the Exchange server
+
+If it is missing, the script asks whether to download the official package `Microsoft.Exchange.WebServices` 2.2.0 from
+nuget.org to `lib`. The DLL is only used if it has a valid Microsoft signature. An unattended run does not download
+anything and stops with a message.
+
+Without internet access, download the package on another computer, open the `.nupkg` as a ZIP file and copy
+`lib\40\Microsoft.Exchange.WebServices.dll` to `lib` next to the scripts, then:
+```powershell
+Unblock-File .\lib\Microsoft.Exchange.WebServices.dll
+```
+
+### Verify it loads
+```powershell
+. .\PFmig-Functions.ps1
+Load-EWSManagedAPI -Verbose
+# -> "EWS Managed API loaded from: ...\lib\Microsoft.Exchange.WebServices.dll"
+```
+
+## Overview
+
+This project provides a window, two scripts and their function library for public folder migration:
+
+- **`Start-PublicFolderMigration.ps1`** – Window. Choose folders, see the plan, copy, switch the mail flow, undo. It calls `Migrate-PublicFolders.ps1` and shows the command.
+- **`Migrate-PublicFolders.ps1`** – Orchestrator script. Orchestrates the end-to-end migration: folder hierarchy creation, item copying, permission migration, and mailflow cutover.
+- **`Migrate-PublicFolders-BatchLevel1.ps1`** – Batch script. Runs the migration once per top-level folder, each into its own mailbox.
+- **`PFmig-Functions.ps1`** – Function library. Provides helpers for EWS connectivity, folder management, item copying, and error handling.
+
+**Key Features:**
+- ✅ Interactive public folder and OU selection (with caching)
+- ✅ Automatic shared mailbox creation with SMTP provisioning
+- ✅ Per-item error handling (one item failure doesn't abort migration)
+- ✅ Oversized/corrupt item filtering via `MaxItemSize` (skipped, not failed)
+- ✅ Incremental item copying via CSV deduplication log
+- ✅ Folder hierarchy and traversal permission management
+- ✅ Mail-enabled PF address migration and mailflow cutover
+- ✅ Active mailbox access testing with retry logic
+- ✅ Robust error classification (auth vs. transient vs. store unavailability)
+- ✅ Full transcript logging and CSV report generation
+- ✅ PowerShell 5.1 compatible
+
 ## Parameters
 
 | Name | Type | Default | Description |
@@ -163,7 +194,7 @@ was closed or the connection broke during a cutover. It can be repeated. Items a
 | OUforMBX | string | (OGV select) | OU for shared mailbox (cached) |
 | TargetMailboxName | string | (auto-derived) | Mailbox name |
 | DoNotCopyItems | switch | false | Folder structure only |
-| CopyOnly | switch | false | Folders and items only: no permissions in the mailbox are set or changed |
+| CopyOnly | switch | false | Folders and items only: the permissions of the public folders are not transferred. On a new mailbox your own account still gets FullAccess |
 | CutoverMailflow | switch | false | Disable PF, assign addresses |
 | RollbackCutover | string | (none) | Address file of a cutover; gives the folders their addresses back and ends, see [Undo a Cutover](#undo-a-cutover) |
 | PermissionMode | string | FullMailbox | `FullMailbox`: FullAccess for everyone who has Owner, PublishingEditor or Editor (or the same single rights) on **every** migrated folder; all others keep their rights per folder. `FolderACL`: rights per folder for everyone |
@@ -225,18 +256,6 @@ Import-Csv .\PFMig_<timestamp>_oversized.csv | Format-Table Subject, Size
 Import-Csv .\PFMig_<timestamp>_failed.csv   | Format-Table Subject, ErrorMessage
 ```
 
-## Output
-
-- **Console:** Concise status with per-folder item counts (copied / skipped / oversized / failed)
-- **Transcript:** `PFMig_<timestamp>.log` – full details
-- **Report:** `PFMig_<timestamp>_report.csv` – status per folder
-- **Oversized Report:** `PFMig_<timestamp>_oversized.csv` – items skipped for exceeding `MaxItemSize`
-- **Failed Report:** `PFMig_<timestamp>_failed.csv` – items that could not be copied, with error message
-- **Copy log:** `PFMig_copied_<mailbox-guid>.csv` in the script folder – the items already copied. Keep it until the
-  migration is finished, otherwise the next run copies everything again. Logs of version 1.1.0 and older
-  (`<mailbox-smtp>.csv`) are still read. They can contain failed items without a mark; to retry those, delete their
-  rows using the UIDs in `PFMig_<timestamp>_failed.csv`
-
 ## Permissions on parent folders
 
 Outlook only shows a folder when all folders above it are visible. The script therefore gives `Default` the right
@@ -294,12 +313,12 @@ If this fails with `401 Unauthorized`, the RBAC role assignment hasn't propagate
 
 ### No items copied
 1. Check source permissions
-2. Verify source folder not empty: `Get-PublicFolder <path> -ResultSize Unlimited | Get-PublicFolderItem`
+2. Verify source folder not empty: `Get-PublicFolder <path> -ResultSize Unlimited | Get-PublicFolderItemStatistics`
 3. Check the copy log: `PFMig_copied_<mailbox-guid>.csv`
 
 ### "Fehler beim Verschiebungs- oder Kopiervorgang" (Error during move/copy)
 Usually caused by items that are too large or corrupt for EWS `Copy()`.
-- The script skips items above `-MaxItemSize` (default 10 MB) automatically – see [Handling Oversized / Corrupt Items](#handling-oversized--corrupt-items).
+- The script skips items above `-MaxItemSize` (default 48 MB) automatically – see [Handling Oversized / Corrupt Items](#handling-oversized--corrupt-items).
 - If many items still fail, lower the threshold or inspect `PFMig_<timestamp>_failed.csv`.
   ```powershell
   .\Migrate-PublicFolders.ps1 -PublicFolderPath '\YourFolder' -MaxItemSize 5MB
@@ -307,9 +326,10 @@ Usually caused by items that are too large or corrupt for EWS `Copy()`.
 
 ## Architecture
 
-**Two separate scripts:**
+**Separate files:**
 - `PFmig-Functions.ps1` – Pure helpers (EWS, folders, items, error handling)
 - `Migrate-PublicFolders.ps1` – Orchestration only (preflight, mailbox, permissions, reports)
+- `Start-PublicFolderMigration.ps1` and `Migrate-PublicFolders-BatchLevel1.ps1` – call `Migrate-PublicFolders.ps1`
 
 **Error handling:**
 - **Auth failures** → Fail fast with diagnostic hints
@@ -324,7 +344,6 @@ Usually caused by items that are too large or corrupt for EWS `Copy()`.
 
 1. **Exchange on a domain controller:** mailbox store provisioning is often delayed (configuration not supported by Microsoft); the script retries access, a re-run continues with the existing mailbox
 2. **Certificate exception per process:** the EWS Managed API has no per-request certificate hook, so `-SkipCertificateCheck` uses the process-wide callback, restricted to the Exchange host and reset at the end; a TLS connection to that host that is already open stays reusable within the same session
-3. **No hierarchy-only:** Parent folders must be migrated first
 
 ## License
 

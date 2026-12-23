@@ -721,7 +721,7 @@ function Test-EwsMailboxAccess {
     }
 
     $secs = $MaxAttempts * $DelaySeconds
-    if ($lastMsg -match '(?i)temporarily unavailable|MailboxStoreUnavailable|failed to get the correct properties|voruebergehend nicht verfuegbar') {
+    if ($lastMsg -match '(?i)temporarily unavailable|MailboxStoreUnavailable|failed to get the correct properties|vor(ü|ue)bergehend nicht verf(ü|ue)gbar') {
         # Store/database reports unavailability -> not a permission/impersonation problem.
         throw ("EWS access to {0} [{1}] failed after {2}s: mailbox store/database is 'temporarily unavailable'. " -f $Context, $MailboxSmtp, $secs) +
               "This is NOT a permission/impersonation problem. Please verify: " +

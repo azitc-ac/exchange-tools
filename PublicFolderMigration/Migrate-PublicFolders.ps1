@@ -23,7 +23,8 @@
     Creates the folders only, without items.
 
 .PARAMETER CopyOnly
-    Copies folders and items, but sets no permissions.
+    Copies folders and items, but does not transfer the permissions of the public folders. On a new mailbox your
+    own account still gets FullAccess.
 
 .PARAMETER CutoverMailflow
     Disables the mail-enabled folders and moves their addresses to the target mailbox.

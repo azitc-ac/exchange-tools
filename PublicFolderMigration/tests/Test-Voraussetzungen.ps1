@@ -6,6 +6,7 @@
     Es gibt keine Verbindung und keinen Download: EWS-Klassen, Webabruf und Signaturprüfung sind
     nachgebildet. Geprüft wird:
       - ein Zertifikatsfehler beendet das Warten auf das Postfach sofort und bleibt als solcher erkennbar,
+      - "vorübergehend nicht verfügbar" wird auf Deutsch, in Umschrift und auf Englisch erkannt,
       - die Suche nimmt die erste Adresse, die antwortet; eine EWS-Fehlerantwort zählt als Antwort,
       - die DLL aus dem NuGet-Paket landet nur mit gültiger Signatur von Microsoft im Ordner lib,
       - ohne Bediener oder bei "Nein" wird nichts geladen,
@@ -60,6 +61,14 @@ Check 'Zertifikatsfehler bleibt als solcher erkennbar' (Test-CertificateFailure 
 $global:EwsNetz = @{ 'ex01.example.test' = (New-Object Exception 'noch nicht bereit') }
 $null = Fehler { Test-EwsMailboxAccess -Service $dienst -MailboxSmtp 'pf@example.test' -MaxAttempts 3 }
 Check 'anderer Fehler: es wird gewartet' ($script:gewartet -eq 3)
+foreach ($meldung in 'Der Informationsspeicher ist vorübergehend nicht verfügbar.', 'Der Informationsspeicher ist voruebergehend nicht verfuegbar.', 'The mailbox database is temporarily unavailable.') {
+    $global:EwsNetz = @{ 'ex01.example.test' = (New-Object Exception $meldung) }
+    $m = Fehler { Test-EwsMailboxAccess -Service $dienst -MailboxSmtp 'pf@example.test' -MaxAttempts 2 }
+    Check "Datenbank nicht verfügbar wird erkannt: $meldung" ($m -match 'NOT a permission' -and $m.Contains($meldung))
+}
+$global:EwsNetz = @{ 'ex01.example.test' = (New-Object Exception 'noch nicht bereit') }
+$m = Fehler { Test-EwsMailboxAccess -Service $dienst -MailboxSmtp 'pf@example.test' -MaxAttempts 2 }
+Check 'anderer Fehler wird nicht der Datenbank zugeschrieben' ($m -and $m -notmatch 'NOT a permission')
 
 # Suche nach dem Endpunkt
 $global:EwsNetz = @{}; $global:EwsVersuche = @()
