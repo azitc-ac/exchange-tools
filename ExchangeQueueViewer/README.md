@@ -25,7 +25,9 @@ Das Exchange-Snap-in wird selbst geladen. Fehlt es oder die Berechtigung, sagt d
 - Automatische Aktualisierung in wählbarem Abstand (Vorgabe 30 s). Sortierung und Auswahl bleiben
   erhalten; ist der Server nicht erreichbar, steht das in der Statuszeile
 - Anhalten, Fortsetzen, sofortiger Zustellversuch (`Suspend-`, `Resume-`, `Retry-Queue`), auch für
-  mehrere markierte Warteschlangen auf einmal
+  mehrere markierte Warteschlangen auf einmal. Vor dem Anhalten nennt ein Dialog die Warteschlangen;
+  angehalten wird nur mit **Suspend**, Enter und Esc brechen ab. Die Mails bleiben darin liegen, bis
+  jemand **Resume Queue** wählt
 
 **Nachrichten**
 

@@ -340,6 +340,56 @@ function Show-DeleteAllDialog {
     return $win.Tag
 }
 
+# ===========================
+# Dialog: Suspend Queue
+# ===========================
+function New-SuspendQueueDialog {
+    # Angehalten wird nur nach Klick auf "Suspend", dann steht $true in Tag. Enter und Esc brechen ab.
+    param([string[]]$Queue)
+    $win = New-Object Windows.Window
+    $win.Title = 'Suspend Queue'
+    $win.SizeToContent = 'WidthAndHeight'; $win.MinWidth = 420; $win.MaxWidth = 640
+    $win.ResizeMode = 'NoResize'; $win.ShowInTaskbar = $false
+    $win.WindowStartupLocation = 'CenterOwner'
+
+    $panel = New-Object Windows.Controls.StackPanel
+    $panel.Margin = '16'
+    $frage = New-Object Windows.Controls.TextBlock
+    $frage.Text = if ($Queue.Count -eq 1) { 'Suspend this queue?' } else { "Suspend these $($Queue.Count) queues?" }
+    $name = New-Object Windows.Controls.TextBlock
+    # Höchstens zehn Namen, sonst wächst der Dialog über den Bildschirm hinaus.
+    $zeilen = @($Queue | Select-Object -First 10)
+    if ($Queue.Count -gt 10) { $zeilen += "... and $($Queue.Count - 10) more" }
+    $name.Text = $zeilen -join "`n"; $name.FontWeight = 'SemiBold'; $name.TextWrapping = 'Wrap'; $name.Margin = '0,8,0,12'
+    $hinweis = New-Object Windows.Controls.TextBlock
+    $hinweis.Text = 'Messages stay in a suspended queue and are not delivered until someone selects "Resume Queue".'
+    $hinweis.TextWrapping = 'Wrap'; $hinweis.Margin = '0,0,0,16'
+
+    $knoepfe = New-Object Windows.Controls.StackPanel
+    $knoepfe.Orientation = 'Horizontal'; $knoepfe.HorizontalAlignment = 'Right'
+    $anhalten = New-Object Windows.Controls.Button
+    $anhalten.Content = 'Suspend'; $anhalten.MinWidth = 90; $anhalten.Height = 26; $anhalten.Margin = '0,0,8,0'
+    $abbrechen = New-Object Windows.Controls.Button
+    $abbrechen.Content = 'Cancel'; $abbrechen.MinWidth = 90; $abbrechen.Height = 26
+    $abbrechen.IsCancel = $true; $abbrechen.IsDefault = $true
+    $anhalten.Add_Click({ $win.Tag = $true; $win.Close() }.GetNewClosure())
+    $abbrechen.Add_Click({ $win.Close() }.GetNewClosure())
+
+    foreach ($k in $anhalten, $abbrechen) { [void]$knoepfe.Children.Add($k) }
+    foreach ($e in $frage, $name, $hinweis, $knoepfe) { [void]$panel.Children.Add($e) }
+    $win.Content = $panel
+    return $win
+}
+
+function Show-SuspendQueueDialog {
+    # Rückgabe: $true nur, wenn angehalten werden soll.
+    param([string[]]$Queue, $Owner)
+    $win = New-SuspendQueueDialog -Queue $Queue
+    if ($Owner) { $win.Owner = $Owner }
+    [void]$win.ShowDialog()
+    return ($win.Tag -eq $true)
+}
+
 function Invoke-ForEachItem {
     # Führt die Aktion je Eintrag aus. Rückgabe: je Fehlschlag eine Zeile mit Eintrag und Grund.
     param([string[]]$Identity, [scriptblock]$Action)
@@ -715,7 +765,13 @@ function Open-QueueViewerDialog {
     }
     $selectedQueues = { $dataGrid.SelectedItems | ForEach-Object { $_.Identity.ToString() } }
 
-    $doSuspendQueue = { & $runOnQueues 'Suspend' 'Suspended' @(& $selectedQueues) { param($id) Suspend-Queue -Identity $id -Confirm:$false -ErrorAction Stop } }
+    # Die Namen stehen vor der Rückfrage fest: angehalten wird, was der Dialog nennt.
+    $doSuspendQueue = {
+        $names = @(& $selectedQueues)
+        if (-not $names.Count) { return }
+        if (-not (Show-SuspendQueueDialog -Queue $names -Owner $window)) { return }
+        & $runOnQueues 'Suspend' 'Suspended' $names { param($id) Suspend-Queue -Identity $id -Confirm:$false -ErrorAction Stop }
+    }
     $miSuspend.Add_Click({ & $doSuspendQueue })
     $btnSuspendQueue.Add_Click({ & $doSuspendQueue })
 

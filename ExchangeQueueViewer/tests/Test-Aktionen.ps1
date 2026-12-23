@@ -47,6 +47,8 @@ $txtStatus = [pscustomobject]@{ Text = '' }
 $loadQueues = { $txtStatus.Text = 'Queues: 3' }
 $reloadMessages = { $script:neugeladen = $true }
 $confirmDelete = { $true }
+$window = $null
+function Show-SuspendQueueDialog { param($Queue, $Owner) $true }
 foreach ($n in 'runOnQueues', 'selectedQueues', 'runOnMessages') { Set-Variable $n (Get-Block $n) }
 
 foreach ($f in @(
