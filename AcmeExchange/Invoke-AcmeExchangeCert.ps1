@@ -1,5 +1,5 @@
-#Requires -Version 5.1
-#Requires -RunAsAdministrator
+﻿#Requires -Version 5.1
+
 <#
 .SYNOPSIS
     Let's Encrypt (ACME) certificate lifecycle for Exchange Server on-premises,
@@ -7,13 +7,16 @@
     an interactive one-time setup wizard and an unattended daily renewal job.
 
 .DESCRIPTION
-    -Setup        Interactive wizard. Bootstraps Azure (app registration with
-                  certificate credential, least-privilege role on the DNS zone),
-                  collects Exchange and notification settings, requests the
-                  first certificate, installs it and registers the scheduled task.
-                  Re-runnable: existing resources are detected and reused.
+    Without a mode the script shows a menu and changes nothing before you confirm.
+    In an unattended session a mode is required.
 
-    -Renew        Default. Calls Submit-Renewal; if a new certificate is issued it
+    -Setup        Interactive wizard, preparation only. Bootstraps Azure (app registration
+                  with certificate credential, least-privilege role on the DNS zone),
+                  collects Exchange and notification settings and writes config.json.
+                  It issues no certificate and registers no task: that is -Renew and
+                  -InstallTask. Re-runnable: existing resources are detected and reused.
+
+    -Renew        Calls Submit-Renewal; if a new certificate is issued it
                   is installed on every configured Exchange server (Import-/
                   Enable-ExchangeCertificate), verified with real TLS handshakes,
                   connector TlsCertificateName values are updated and the old
@@ -33,7 +36,8 @@
     -Status       Show bound certificates, days to expiry, connectors, order state.
     -TestMail     Send a test notification.
     -InstallTask  (Re-)register the scheduled task (SYSTEM, daily).
-    -Staging      Use the Let's Encrypt staging environment (with -Setup/-ForceRenew).
+    -Staging      Use the Let's Encrypt staging environment (with -Renew/-ForceRenew). A staging
+                  certificate is never installed on a server.
 
 .NOTES
     Only dependency: Posh-ACME (https://github.com/rmbolger/Posh-ACME).
@@ -63,10 +67,157 @@ param(
     [switch]$NonInteractive,
     [switch]$SkipInstall,
     [switch]$Yes,
-    [string]$ConfigPath   # default: config.json next to this script (set below)
+    [string]$ConfigPath   # default: config.json next to this script, else the one of the GUI (set below)
 )
+
+# Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
+$script:ToolLanguage = 'en'
+$script:ToolIsGui    = $false
+# <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
+#                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
+# Erwartet davor gesetzt:
+#   $script:ToolLanguage = 'de'|'en'      (Sprache der Rückfragen, Vorgabe de)
+#   $script:ToolIsGui    = $true|$false   (bei $true keine Konsolenausgabe)
+
+function Get-ToolText([string]$De, [string]$En) { if ($script:ToolLanguage -eq 'en') { $En } else { $De } }
+
+# Kann hier jemand antworten? Geplante Aufgaben, Dienste, -NonInteractive und umgeleitete Eingaben nicht.
+function Test-ToolInteractive {
+    if (-not [Environment]::UserInteractive) { return $false }
+    if (@([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^[-/]noni' }).Count) { return $false }
+    try { return -not [Console]::IsInputRedirected } catch { return $true }
+}
+
+# Fragt einen Wert ab, bis er passt. -Check gibt bei einem Fehler den Hinweistext zurück, sonst nichts.
+function Read-ToolValue {
+    param(
+        [Parameter(Mandatory)][string]$Prompt,
+        [string]$Default,
+        [scriptblock]$Check,
+        [switch]$Optional,
+        [string]$ParameterName
+    )
+    if (-not (Test-ToolInteractive)) {
+        if ($Optional -or $Default) { return $Default }
+        throw (Get-ToolText "Ohne Rückfrage muss die Angabe als Parameter -$ParameterName kommen. Es fehlt: $Prompt" `
+                            "Without a prompt, the value must be passed as parameter -$ParameterName. Missing: $Prompt")
+    }
+    $hint = if ($Default) { " [$Default]" } elseif ($Optional) { Get-ToolText ' (leer = überspringen)' ' (empty = skip)' } else { '' }
+    while ($true) {
+        # Anführungszeichen entfernen: "Als Pfad kopieren" im Explorer setzt sie um den Pfad.
+        $value = "$(Read-Host "$Prompt$hint")".Trim().Trim('"')
+        if (-not $value) { $value = $Default }
+        if (-not $value) {
+            if ($Optional) { return '' }
+            Write-Host (Get-ToolText '  Hier wird eine Angabe gebraucht.' '  A value is needed here.') -ForegroundColor Yellow
+            continue
+        }
+        $problem = if ($Check) { & $Check $value }
+        if (-not $problem) { return $value }
+        Write-Host "  $problem" -ForegroundColor Yellow
+    }
+}
+
+# Auswahl aus einer nummerierten Liste, gibt den Index ab 0 zurück.
+function Read-ToolChoice {
+    param(
+        [Parameter(Mandatory)][string]$Prompt,
+        [Parameter(Mandatory)][string[]]$Options,
+        [int]$Default = 0,
+        [string]$ParameterName
+    )
+    if (-not (Test-ToolInteractive)) {
+        throw (Get-ToolText "Ohne Rückfrage muss die Auswahl als Parameter kommen: $ParameterName. Es fehlt: $Prompt" `
+                            "Without a prompt, the choice must be passed as a parameter: $ParameterName. Missing: $Prompt")
+    }
+    Write-Host "`n$Prompt" -ForegroundColor Cyan
+    for ($i = 0; $i -lt $Options.Count; $i++) { Write-Host ('  {0}  {1}' -f ($i + 1), $Options[$i]) }
+    while ($true) {
+        $value = "$(Read-Host "$(Get-ToolText 'Nummer' 'Number') [$($Default + 1)]")".Trim()
+        if (-not $value) { return $Default }
+        $number = 0
+        if ([int]::TryParse($value, [ref]$number) -and $number -ge 1 -and $number -le $Options.Count) { return $number - 1 }
+        Write-Host (Get-ToolText "  Bitte eine Zahl von 1 bis $($Options.Count)." "  Please enter a number from 1 to $($Options.Count).") -ForegroundColor Yellow
+    }
+}
+
+# Ja/Nein-Frage. Ohne Bediener gilt die Vorgabe, deshalb bei Änderungen -DefaultYes weglassen.
+function Read-ToolYesNo {
+    param([Parameter(Mandatory)][string]$Prompt, [switch]$DefaultYes)
+    if (-not (Test-ToolInteractive)) { return [bool]$DefaultYes }
+    $hint = if ($DefaultYes) { Get-ToolText '[J/n]' '[Y/n]' } else { Get-ToolText '[j/N]' '[y/N]' }
+    while ($true) {
+        $value = "$(Read-Host "$Prompt $hint")".Trim()
+        if (-not $value) { return [bool]$DefaultYes }
+        if ($value -match '^(j|ja|y|yes)$') { return $true }
+        if ($value -match '^(n|nein|no)$') { return $false }
+    }
+}
+
+# Bietet am Ende an, einen Bericht oder Ordner zu öffnen. Ohne Bediener geschieht nichts.
+function Open-ToolResult([string]$Path) {
+    if (-not (Test-ToolInteractive) -or -not (Test-Path -LiteralPath $Path)) { return }
+    if (Read-ToolYesNo -Prompt (Get-ToolText 'Ergebnis jetzt öffnen?' 'Open the result now?') -DefaultYes) { Invoke-Item -LiteralPath $Path }
+}
+
+# Sorgt dafür, dass ein Modul aus der PowerShell Gallery in ausreichender Fassung da ist.
+# Fehlt es, wird es für den angemeldeten Benutzer installiert. Gibt das Modul zurück, sonst Abbruch mit Grund.
+function Install-ToolModule {
+    param([Parameter(Mandatory)][string]$Name, [string]$MinimumVersion = '0.0')
+    $find = { Get-Module -ListAvailable $Name | Where-Object { $_.Version -ge [Version]$MinimumVersion } |
+              Sort-Object Version -Descending | Select-Object -First 1 }
+    $module = & $find
+    if ($module) { return $module }
+
+    $text = Get-ToolText "Das Modul $Name fehlt oder ist zu alt und wird jetzt für deinen Benutzer installiert. Das dauert etwa eine Minute." `
+                         "The module $Name is missing or too old and is now being installed for your user. This takes about a minute."
+    if (-not $script:ToolIsGui) { Write-Host $text -ForegroundColor Cyan }
+    Write-Progress -Activity $Name -Status $text
+    try {
+        if ($PSVersionTable.PSEdition -ne 'Core') {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            # Ohne diesen Anbieter fragt Install-Module nach, in einem Fenster ohne Konsole bliebe es dabei stehen.
+            if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [Version]'2.8.5.201' })) {
+                $null = Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force -ErrorAction Stop
+            }
+        }
+        Install-Module -Name $Name -MinimumVersion $MinimumVersion -Scope CurrentUser -Repository PSGallery -Force -AllowClobber -ErrorAction Stop
+    } catch {
+        throw (Get-ToolText "Das Modul $Name ließ sich nicht installieren: $($_.Exception.Message)`n`nOhne Internetzugang auf einem anderen Rechner laden (Save-Module $Name) und in einen Ordner aus `$env:PSModulePath kopieren." `
+                            "The module $Name could not be installed: $($_.Exception.Message)`n`nWithout internet access, download it on another computer (Save-Module $Name) and copy it to a folder in `$env:PSModulePath.")
+    } finally { Write-Progress -Activity $Name -Completed }
+
+    $module = & $find
+    if (-not $module) {
+        throw (Get-ToolText "Das Modul $Name wurde installiert, ist aber nicht auffindbar. Bitte ein neues PowerShell-Fenster öffnen und erneut starten." `
+                            "The module $Name was installed but cannot be found. Please open a new PowerShell window and start again.")
+    }
+    $module
+}
+
+# Nach "Mit PowerShell ausführen" schließt sich das Fenster sofort. Dann auf Enter warten, sonst nicht.
+function Wait-ToolWindow {
+    if (-not (Test-ToolInteractive)) { return }
+    try {
+        $me = Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction Stop
+        $parent = Get-Process -Id $me.ParentProcessId -ErrorAction Stop
+        if ($parent.ProcessName -ne 'explorer' -or $me.CommandLine -notmatch '\.ps1' -or $me.CommandLine -match '-noe') { return }
+    } catch { return }
+    $null = Read-Host (Get-ToolText "`nFertig. Enter schließt das Fenster" "`nDone. Press Enter to close the window")
+}
+# </prolog:start>
+
+function Resolve-ConfigPath {
+    <# config.json next to the script wins. If there is none, the one the GUI writes is used, so both
+       front-ends work with the same settings. #>
+    param([string]$ScriptDir, [string]$GuiPath = 'C:\Tools\AcmeExchange\config.json')
+    $own = Join-Path $ScriptDir 'config.json'
+    if (-not (Test-Path -LiteralPath $own) -and (Test-Path -LiteralPath $GuiPath)) { return $GuiPath }
+    return $own
+}
+$script:ConfigPathGiven = [bool]$ConfigPath
 # not as a param default: with [CmdletBinding()] Windows PowerShell 5.1 leaves $PSScriptRoot empty there
-if (-not $ConfigPath) { $ConfigPath = Join-Path $PSScriptRoot 'config.json' }
+if (-not $ConfigPath) { $ConfigPath = Resolve-ConfigPath -ScriptDir $PSScriptRoot }
 
 Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
@@ -81,7 +232,7 @@ $script:UsedFallback    = @()
 $script:ExchangeLoaded  = $false
 $script:BundleRoot      = $null   # set by the GUI/exe launcher; else the script's own folder is used
 $script:NonInteractive  = [bool]$NonInteractive   # when set, Read-* helpers return their defaults (GUI-driven)
-$script:SkipInstall     = [bool]$SkipInstall      # when set, -Setup issues the cert but does not install it on any server
+$script:SkipInstall     = [bool]$SkipInstall -or [bool]$Staging   # when set, a certificate is issued/validated but not installed on any server
 $script:AuthKeyChanged  = $false                  # set when a new app auth key was just registered (needs Entra propagation)
 
 # First-party public client that can obtain tokens for ARM and Graph via device code.
@@ -339,11 +490,7 @@ function Connect-Bootstrap {
     } catch {
         Write-Log "First-party device code login failed: $($_.Exception.Message)" WARN
         Write-Log 'Falling back to Az.Accounts (Connect-AzAccount -UseDeviceAuthentication).' WARN
-        if (-not (Get-Module Az.Accounts -ListAvailable)) {
-            if (Read-YesNo 'Az.Accounts is not installed. Install it now (CurrentUser scope)?' $true) {
-                Install-Module Az.Accounts -Scope CurrentUser -Force -AllowClobber
-            } else { throw 'No usable login method.' }
-        }
+        $null = Install-ToolModule -Name Az.Accounts
         Import-Module Az.Accounts
         $azParams = @{ UseDeviceAuthentication = $true }
         if ($TenantHint -ne 'organizations') { $azParams.Tenant = $TenantHint }
@@ -414,6 +561,11 @@ function Connect-ExchangeManagement {
         return
     }
     throw 'Exchange management tools not found on this machine. Run the script on an Exchange server.'
+}
+
+function Test-Elevated {
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    return (New-Object Security.Principal.WindowsPrincipal $id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
 function Get-LocalServerName { $env:COMPUTERNAME.ToUpper() }
@@ -584,6 +736,15 @@ function Initialize-PoshAcme {
         if (-not $Quiet) { Write-Log "Posh-ACME server set to $server" INFO }
     }
     if (-not $Quiet) { Write-Log "Posh-ACME $((Get-Module Posh-ACME).Version) ready, home = $acmeHome, server = $server" INFO }
+}
+
+function Test-StagingServer {
+    # True when the ACME server in use only issues test certificates. Clients do not trust them, so
+    # they never belong on a server - no matter whether the switch or the config selected it.
+    if ($Staging) { return $true }
+    if (-not $script:Config -or -not $script:Config.PSObject.Properties['Acme']) { return $false }
+    if (-not $script:Config.Acme.PSObject.Properties['Server']) { return $false }
+    return ("$($script:Config.Acme.Server)" -match 'STAG|_TEST$')
 }
 
 function Test-PfxMode {
@@ -1445,7 +1606,12 @@ function Invoke-Renewal {
     }
 
     if ($script:SkipInstall) {
-        Write-Log "SkipInstall: certificate $($newCert.Thumbprint) is ready but NOT installed on any server (rehearsal)." WARN
+        Write-Log "Rehearsal: certificate $($newCert.Thumbprint) is ready but NOT installed on any server." WARN
+        return
+    }
+    if (Test-StagingServer) {
+        Write-Log "Staging certificate $($newCert.Thumbprint): NOT installed on any server. The config uses the ACME server '$($script:Config.Acme.Server)'. Run -Setup without -Staging (or clear 'Staging' in the GUI and save) to switch to production." WARN
+        Invoke-ExpiryCheck   # the certificate in production still needs watching
         return
     }
 
@@ -1596,6 +1762,7 @@ function Register-RenewalTask {
     $trigger   = New-ScheduledTaskTrigger -Daily -At $t.Time -RandomDelay (New-TimeSpan -Minutes 30)
     $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
     $settings  = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 2) -MultipleInstances IgnoreNew
+    if ($mode -eq '-Renew' -and (Test-StagingServer)) { Write-Log 'The config uses a staging server: the task issues test certificates and installs nothing.' WARN }
     Register-ScheduledTask -TaskName $t.Name -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
     Write-Log "Scheduled task '$($t.Name)' registered (SYSTEM, daily at $($t.Time) + up to 30 min random delay, mode $mode)." OK
 }
@@ -1614,7 +1781,7 @@ function Unregister-RenewalTask {
 #region ---------------------------------------------------------------- Setup wizard
 function Step-Preflight {
     param($Cfg)
-    Show-Banner 'Step 1/10 - Preflight'
+    Show-Banner 'Step 1/8 - Preflight'
     Connect-ExchangeManagement
     Write-Log "Exchange server: $(Get-LocalServerName)" OK
 
@@ -1656,7 +1823,7 @@ function Step-Preflight {
 
 function Step-Login {
     param($Cfg)
-    Show-Banner 'Step 2/10 - Azure sign-in (bootstrap)'
+    Show-Banner 'Step 2/8 - Azure sign-in (bootstrap)'
     $Cfg.Azure.BootstrapClientId = Read-Default 'Bootstrap client id (first-party public client)' $Cfg.Azure.BootstrapClientId
     $hint = Read-Default 'Tenant id or domain (leave empty for the signed-in user''s home tenant)' $Cfg.Azure.TenantId
     if (-not $hint) { $hint = 'organizations' }
@@ -1667,7 +1834,7 @@ function Step-Login {
 
 function Step-Discovery {
     param($Cfg, $Tok)
-    Show-Banner 'Step 3/10 - Discovery: DNS zone and subscription (auto)'
+    Show-Banner 'Step 3/8 - Discovery: DNS zone and subscription (auto)'
     $subs = @((Invoke-Arm GET '/subscriptions' $Tok.Arm -ApiVersion '2022-12-01').value | Where-Object { $_.state -eq 'Enabled' })
     if (-not $subs.Count) { throw 'No enabled subscriptions visible for this account.' }
 
@@ -1718,7 +1885,7 @@ function Step-Discovery {
 
 function Step-AppRegistration {
     param($Cfg, $Tok)
-    Show-Banner 'Step 4/10 - App registration'
+    Show-Banner 'Step 4/8 - App registration'
     $mainZone = ($Cfg.Azure.DnsZoneIds[0] -split '/')[-1]
     $Cfg.Azure.AppDisplayName = Read-Default 'App registration display name' $(if ($Cfg.Azure.AppDisplayName) { $Cfg.Azure.AppDisplayName } else { "ACME-DNS-$mainZone" })
     $name = $Cfg.Azure.AppDisplayName
@@ -1744,7 +1911,7 @@ function Step-AppRegistration {
 
 function Step-AuthCertificate {
     param($Cfg, $Tok)
-    Show-Banner 'Step 5/10 - App credential: certificate (no secret)'
+    Show-Banner 'Step 5/8 - App credential: certificate (no secret)'
     $cert = $null
     if ($Cfg.Azure.AuthCertThumbprint) {
         $cert = Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Thumbprint -eq $Cfg.Azure.AuthCertThumbprint -and $_.NotAfter -gt (Get-Date).AddDays(90) -and $_.HasPrivateKey }
@@ -1794,7 +1961,7 @@ function Step-AuthCertificate {
 
 function Step-Role {
     param($Cfg, $Tok)
-    Show-Banner 'Step 6/10 - Least privilege: DNS TXT role on the zone(s)'
+    Show-Banner 'Step 6/8 - Least privilege: DNS TXT role on the zone(s)'
     $sub = $Cfg.Azure.SubscriptionId
     $roleName = $Cfg.Azure.RoleName
     $subScope = "/subscriptions/$sub"
@@ -1829,7 +1996,7 @@ function Step-Role {
 
 function Step-ExchangeParams {
     param($Cfg)
-    Show-Banner 'Step 7/10 - Exchange parameters'
+    Show-Banner 'Step 7/8 - Exchange parameters'
     Connect-ExchangeManagement
     $all = Get-ExchangeServer -ErrorAction Stop | Where-Object { $_.ServerRole -match 'Mailbox' -and $_.AdminDisplayVersion.Major -ge 15 } | ForEach-Object { $_.Name.ToUpper() }
     Write-Host "  Mailbox servers in the organization: $($all -join ', ')"
@@ -1852,7 +2019,7 @@ function Step-ExchangeParams {
 
 function Step-Notify {
     param($Cfg)
-    Show-Banner 'Step 8/10 - Notifications'
+    Show-Banner 'Step 8/8 - Notifications'
     $Cfg.Notify.SmtpServer = Read-Default 'SMTP server' $Cfg.Notify.SmtpServer
     $Cfg.Notify.Port = [int](Read-Default 'SMTP port' $Cfg.Notify.Port)
     $Cfg.Notify.UseSsl = Read-YesNo 'Use STARTTLS/SSL?' ([bool]$Cfg.Notify.UseSsl)
@@ -1864,64 +2031,6 @@ function Step-Notify {
     if (Read-YesNo 'Send a test mail now?' $true) {
         Send-Notification -Subject 'Test notification' -Body "This is a test from the setup wizard on $(Get-LocalServerName)." -Level Info
     }
-}
-
-function Step-FirstCertificate {
-    param($Cfg)
-    Show-Banner 'Step 9/10 - First certificate'
-    $script:Config = $Cfg
-    Save-Config $Cfg
-    Initialize-PoshAcme
-    $main = Get-MainDomain
-    $existing = Get-PAOrderSafe -MainDomain $main
-    if ($existing -and $existing.status -eq 'valid' -and -not (Read-YesNo "An order for $main already exists (expires $($existing.CertExpires)). Request a new certificate anyway?" $false)) {
-        Write-Log 'Keeping existing order. Use -Renew / -ForceRenew later.' INFO
-        # still make sure plugin args are current
-        Set-PAOrder -MainDomain $main -PluginArgs (Get-AzurePluginArgs $Cfg) | Out-Null
-        return
-    }
-    Initialize-PAAccountSafe $Cfg.Acme.Contact
-    $pfxPass = -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 24 | ForEach-Object { [char]$_ })
-    $params = @{
-        Domain        = $Cfg.Acme.Domains
-        Plugin        = 'Azure'
-        PluginArgs    = Get-AzurePluginArgs $Cfg
-        Contact       = $Cfg.Acme.Contact
-        AcceptTOS     = $true
-        PfxPass       = $pfxPass
-        FriendlyName  = "$main (Let's Encrypt)"
-        CertKeyLength = $Cfg.Acme.KeyLength
-        Force         = $true
-        Verbose       = $false
-    }
-    if ($script:AuthKeyChanged) {
-        Write-Log 'A new app credential was just registered; waiting 30s for Entra ID to propagate it before requesting the certificate ...' INFO
-        Start-Sleep -Seconds 30
-    }
-    Write-Log "Requesting certificate for $($Cfg.Acme.Domains -join ', ') via Azure DNS-01 ..." STEP
-    $cert = $null
-    for ($try = 1; $try -le 4; $try++) {
-        try { $cert = New-PACertificate @params; break }
-        catch {
-            # 401/unauthorized right after a credential change is Entra propagation lag - wait and retry
-            if ($try -lt 4 -and ($_.Exception.Message -match '401|Unauthorized|AADSTS')) {
-                Write-Log "Certificate request failed with an auth error (attempt $try/4), likely credential propagation - retrying in 30s ..." WARN
-                Start-Sleep -Seconds 30
-                continue
-            }
-            throw
-        }
-    }
-    if (-not $cert) { throw 'New-PACertificate returned nothing.' }
-    Write-Log "Issued: $($cert.Thumbprint), valid until $($cert.NotAfter)" OK
-    if ($script:SkipInstall) {
-        Write-Log "SkipInstall set: certificate issued but NOT installed on any server (rehearsal). PFX in the Posh-ACME state." WARN
-        Write-Log "Do not point production servers at a staging certificate - run production setup to install for real." WARN
-        return
-    }
-    $result = Install-Certificate -PACert $cert
-    Write-Log "Installed on $($result.Servers -join ', '); connectors changed: $(@($result.Connectors).Count); removed: $(@($result.Removed).Count); fallback: $($result.Fallback -join ',')" OK
-    Write-EventLogEntry -Message "Initial certificate $($cert.Thumbprint) installed by setup wizard." -Type Information -Id 9000
 }
 
 function Get-AzurePluginArgs {
@@ -1991,7 +2100,7 @@ function Invoke-SetupWizard {
     Show-Banner "Invoke-AcmeExchangeCert v$script:ScriptVersion - Setup"
     Write-Host '  This wizard is re-runnable. Existing Azure resources and settings are detected and reused.'
     Write-Host "  Config file: $ConfigPath"
-    if ($Staging) { Write-Host '  Using Let''s Encrypt STAGING.' -ForegroundColor Yellow }
+    if ($Staging) { Write-Host '  -Staging is not stored: the scheduled task must never work with test certificates. Rehearse with -Renew -Staging after the setup.' -ForegroundColor Yellow }
 
     $cfg = Get-DefaultConfig
     $old = Read-Config
@@ -2007,7 +2116,7 @@ function Invoke-SetupWizard {
         }
         Write-Log 'Existing configuration loaded as defaults.' INFO
     }
-    if ($Staging) { $cfg.Acme.Server = 'LE_STAGE' } else { $cfg.Acme.Server = 'LE_PROD' }
+    $cfg.Acme.Server = 'LE_PROD'
 
     $provider = if ($cfg.Acme.DnsProvider) { $cfg.Acme.DnsProvider } else { 'Azure' }
     Step-Preflight $cfg
@@ -2042,6 +2151,8 @@ function Invoke-SetupWizard {
     Write-Host '      It issues and installs the certificate on its first run, then renews automatically.' -ForegroundColor Yellow
     Write-Host "      GUI: create the scheduled task     CLI: .\$(Split-Path $PSCommandPath -Leaf) -InstallTask"
     Write-Host ''
+    Write-Host '  Rehearsal first (test certificate, installs nothing):'
+    Write-Host "      GUI: tick Staging, step 2           CLI: .\$(Split-Path $PSCommandPath -Leaf) -Renew -Staging"
     Write-Host '  To confirm it works right away (recommended) - run it once and check the result:'
     Write-Host "      Start-ScheduledTask -TaskName '$($cfg.Task.Name)'"
     Write-Host "      .\$(Split-Path $PSCommandPath -Leaf) -Status"
@@ -2192,40 +2303,193 @@ function Invoke-Teardown {
 }
 #endregion
 
+#region ---------------------------------------------------------------- Start without a mode
+function Resolve-RunMode {
+    <# The mode to run. 'Menu' when none was given and someone can answer. The scheduled task passes
+       its mode explicitly and therefore never gets here with a question. #>
+    param([string]$ParameterSet, [string[]]$Bound = @(), [bool]$CanAsk)
+    if ($ParameterSet -ne 'Renew' -or $Bound -contains 'Renew' -or $Bound -contains 'ForceRenew') { return $ParameterSet }
+    if ($CanAsk) { return 'Menu' }
+    throw 'No mode given, nothing was done. Pass one of: -Status, -Renew, -ForceRenew, -ImportPfx, -InstallTask, -Setup, -TestMail, -RemoveTask, -SetPfxPassword, -Teardown.'
+}
+
+function Get-InstallPlan {
+    <# What an installation will change, as text lines. Read-only. #>
+    param([string]$Subject, [string]$NewThumbprint)
+    $ex = $script:Config.Exchange
+    "Certificate : $Subject"
+    "Servers     : $(@($ex.Servers) -join ', ')"
+    "Services    : $($ex.Services) (also becomes the internal transport certificate when SMTP is included)"
+    'Interruption: a short iisreset on each server'
+    if ($ex.UpdateConnectors) { 'Connectors  : TlsCertificateName is moved to the new certificate where it names this subject' }
+    if (-not $ex.RemoveOldCertificate) { 'Old ones    : kept'; return }
+    try {
+        Connect-ExchangeManagement
+        $old = @()
+        foreach ($n in $ex.Servers) {
+            $old += @(Get-ExchangeCertificate -Server $n -ErrorAction Stop | Where-Object {
+                $_.Subject -eq $Subject -and $_.Issuer -ne $_.Subject -and $_.Thumbprint -ne $NewThumbprint
+            } | ForEach-Object { "$n $($_.Thumbprint) (until $($_.NotAfter.ToString('yyyy-MM-dd')))" })
+        }
+        if ($old.Count) { 'Removed after a successful installation:'; $old | ForEach-Object { "   $_" } } else { 'Old ones    : none with this subject' }
+    } catch { "Old ones    : certificates with the same subject are removed, the list could not be read: $($_.Exception.Message)" }
+}
+
+function Confirm-Install {
+    param([string]$Subject, [string]$NewThumbprint)
+    Write-Host ''
+    Get-InstallPlan -Subject $Subject -NewThumbprint $NewThumbprint | ForEach-Object { Write-Host "  $_" }
+    Write-Host ''
+    return (Read-ToolYesNo -Prompt 'Install now?')
+}
+
+function New-PfxConfig {
+    <# Asks for the few settings the PFX mode needs and writes config.json. No Azure, no DNS. #>
+    Show-Banner 'Settings for importing a PFX'
+    Connect-ExchangeManagement
+    $servers = Read-ToolValue -Prompt 'Exchange servers to install on (comma separated)' -Default (Get-LocalServerName) -Check {
+        param($v)
+        foreach ($n in @($v -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+            try { $null = Resolve-ExchangeServer $n } catch { return "'$n' was not found: $($_.Exception.Message)" }
+        }
+    }
+    $isMail = { param($v) if (@($v -split ',' | Where-Object { $_.Trim() -notmatch '^[^@\s]+@[^@\s]+$' }).Count) { 'Please enter e-mail addresses.' } }
+    $to = Read-ToolValue -Prompt 'Recipients for warnings by mail (comma separated)' -Optional -Check $isMail
+    $cfg = Get-DefaultConfig
+    $cfg.Pfx.Enabled = $true
+    $cfg.Exchange.Servers = @($servers -split ',' | ForEach-Object { $_.Trim().ToUpper() } | Where-Object { $_ })
+    if ($to) {
+        $cfg.Notify.To = @($to -split ',' | ForEach-Object { $_.Trim() })
+        $cfg.Notify.From = Read-ToolValue -Prompt 'Sender address' -Default "acme@$(($cfg.Notify.To[0] -split '@')[1])" -Check $isMail
+    }
+    $homeDir = $cfg.Paths.Home
+    if (-not (Test-Path $homeDir)) { New-Item -ItemType Directory -Path $homeDir -Force | Out-Null }
+    Protect-PfxPath -Path $homeDir
+    Save-Config $cfg
+    $script:Config = Read-Config
+    Write-Host "  Drop folder for PFX files: $((Get-PfxSettings).DropFolder)"
+}
+
+function Select-RunMode {
+    <# Menu for a start without a mode. Returns the mode to run, or 'Exit'. Everything that changes a
+       server is shown first and needs a Yes. #>
+    $command = ".\$(Split-Path $PSCommandPath -Leaf)"
+    $tail = if ($script:ConfigPathGiven) { " -ConfigPath `"$ConfigPath`"" } else { '' }
+    if (-not $script:Config) {
+        Write-Host "  No configuration found at $ConfigPath."
+        Write-Host '  For Cloudflare, Route 53, GoDaddy, DigitalOcean and IONOS use Setup.exe.'
+        $i = Read-ToolChoice -Prompt 'What do you want to do?' -ParameterName '-Setup or -SetPfxPassword' -Options @(
+            'Exit, change nothing'
+            "Prepare Let's Encrypt with Azure DNS (signs in to Azure, issues no certificate yet)"
+            'Prepare the import of a PFX issued elsewhere (installs nothing yet)')
+        if ($i -eq 0) { return 'Exit' }
+        if ($i -eq 1) { Write-Host "  Next time directly: $command -Setup$tail"; return 'Setup' }
+        New-PfxConfig
+        Write-Host "  Next time directly: $command -SetPfxPassword$tail"
+        return 'SetPfxPassword'
+    }
+
+    $items = [ordered]@{ Status = 'Show status (changes nothing)' }
+    if (-not (Test-PfxMode)) {
+        $items.Rehearsal = 'Rehearsal: get a test certificate from the staging server, install nothing'
+        $items.Renew     = 'Renew the certificate if it is due and install it'
+    }
+    $items.ImportPfx   = 'Import a PFX and install it'
+    $items.InstallTask = 'Create the scheduled task that renews and installs every day by itself'
+    if (-not (Test-PfxMode)) { $items.Setup = 'Set up again (Azure app, servers, mail)' }
+    $items.Exit = 'Exit, change nothing'
+    $keys = @($items.Keys)
+    $choice = $keys[(Read-ToolChoice -Prompt 'What do you want to do?' -Options @($items.Values) -ParameterName '-Status, -Renew, -ImportPfx, -InstallTask, -Setup')]
+
+    $switches = "-$choice"
+    switch ($choice) {
+        'Exit' { return 'Exit' }
+        'Rehearsal' {
+            $script:Staging = $true; $script:SkipInstall = $true
+            $switches = '-Renew -Staging'; $choice = 'Renew'
+        }
+        'Renew' {
+            if (Test-StagingServer) { Write-Host '  The config uses a staging server: nothing will be installed.' -ForegroundColor Yellow }
+            elseif (-not (Confirm-Install -Subject (Get-CertSubject (Get-MainDomain)))) { $choice = 'Exit' }
+        }
+        'ImportPfx' {
+            $newest = try { (Resolve-PfxFile -Path '').FullName } catch { '' }
+            $script:PfxPath = Read-ToolValue -Prompt 'PFX file' -Default $newest -ParameterName 'PfxPath' -Check {
+                param($v) if (-not (Test-Path -LiteralPath $v -PathType Leaf)) { 'This file does not exist.' } }
+            if (-not (Test-Path (Get-PfxSettings).PasswordFile)) {
+                Write-Host '  The PFX password is stored encrypted for this computer, so the scheduled task can use it.'
+                Set-PfxPasswordFile
+            }
+            $cert = New-CertFromPfx -Path $script:PfxPath
+            $script:ImportPfx = $true
+            $switches = "-ImportPfx -PfxPath `"$($script:PfxPath)`""
+            if (-not (Confirm-Install -Subject $cert.Subject -NewThumbprint $cert.Thumbprint)) { $choice = 'Exit' }
+        }
+        'InstallTask' {
+            $t = $script:Config.Task
+            Write-Host "  '$($t.Name)' runs daily at $($t.Time) as SYSTEM and installs a new certificate without asking, including an iisreset."
+            if (-not (Read-ToolYesNo -Prompt 'Create the task?')) { $choice = 'Exit' }
+        }
+    }
+    Write-Host "  Next time directly: $command $switches$tail"
+    return $choice
+}
+#endregion
+
 #region ---------------------------------------------------------------- Main
+$runMode  = $PSCmdlet.ParameterSetName
+$exitCode = 0
+$canAsk   = (Test-ToolInteractive) -and -not $NonInteractive
 try {
-    if ($PSCmdlet.ParameterSetName -eq 'Setup') {
-        Invoke-SetupWizard
+    $runMode = Resolve-RunMode -ParameterSet $runMode -Bound @($PSBoundParameters.Keys) -CanAsk $canAsk
+    if (-not (Test-Elevated)) {
+        if ($runMode -ne 'Menu') { throw 'This script must run elevated (Run as Administrator).' }
+        Write-Host 'Administrative rights are needed. Restarting in a new window ...'
+        $elevate = @('-NoProfile', '-NoExit', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"")
+        if ($script:ConfigPathGiven) { $elevate += @('-ConfigPath', "`"$ConfigPath`"") }
+        Start-Process -FilePath powershell.exe -Verb RunAs -ArgumentList $elevate
         exit 0
     }
-    if ($PSCmdlet.ParameterSetName -eq 'Teardown') {
+
+    if ($runMode -eq 'Menu') {
+        Show-Banner "Invoke-AcmeExchangeCert v$script:ScriptVersion"
+        Write-Host "  Config file: $ConfigPath"
+        $script:Config = Read-Config
+        $runMode = Select-RunMode
+        if ($runMode -eq 'Exit') { Write-Host '  Nothing was changed.' }
+    }
+    if ($runMode -eq 'Setup') { Invoke-SetupWizard }
+    elseif ($runMode -eq 'Teardown') {
         $script:Config = Read-Config
         if ($script:Config) { try { Initialize-Logging $script:Config.Paths.Home } catch { } }
         Invoke-Teardown
-        exit 0
     }
+    elseif ($runMode -ne 'Exit') {
+        $script:Config = Read-Config
+        if (-not $script:Config -and $canAsk -and $runMode -in 'SetPfxPassword', 'ImportPfx') { New-PfxConfig }
+        if (-not $script:Config) { throw "No configuration at $ConfigPath. Run with -Setup first (or with -SetPfxPassword to import PFX files)." }
+        Initialize-Logging $script:Config.Paths.Home
+        Write-Log "Configuration: $ConfigPath" INFO
 
-    $script:Config = Read-Config
-    if (-not $script:Config) { throw "No configuration at $ConfigPath. Run with -Setup first." }
-    Initialize-Logging $script:Config.Paths.Home
-
-    switch ($PSCmdlet.ParameterSetName) {
-        'Status'         { Show-Status }
-        'TestMail'       { Send-Notification -Subject 'Test notification' -Body "Manual test from $(Get-LocalServerName)." -Level Info }
-        'InstallTask'    { Register-RenewalTask }
-        'RemoveTask'     { Unregister-RenewalTask }
-        'SetPfxPassword' { Set-PfxPasswordFile -Password $PfxPassword }
-        'ImportPfx'      { Invoke-PfxImport }
-        default          { Invoke-Renewal }
+        switch ($runMode) {
+            'Status'         { Show-Status }
+            'TestMail'       { Send-Notification -Subject 'Test notification' -Body "Manual test from $(Get-LocalServerName)." -Level Info }
+            'InstallTask'    { Register-RenewalTask }
+            'RemoveTask'     { Unregister-RenewalTask }
+            'SetPfxPassword' { Set-PfxPasswordFile -Password $PfxPassword }
+            'ImportPfx'      { Invoke-PfxImport }
+            'Renew'          { Invoke-Renewal }
+        }
     }
-    exit 0
 } catch {
     $msg = "$($_.Exception.Message)`r`n`r`nAt: $($_.InvocationInfo.PositionMessage)"
     Write-Log $msg ERROR
-    if ($script:Config -and $PSCmdlet.ParameterSetName -in @('Renew', 'ImportPfx')) {
+    if ($script:Config -and $runMode -in @('Renew', 'ImportPfx')) {
         Write-EventLogEntry -Message $msg -Type Error -Id 9001
         Send-Notification -Subject "ERROR during certificate renewal on $(Get-LocalServerName)" -Body $msg -Level Error
     }
-    exit 1
+    $exitCode = 1
 }
+if ($canAsk) { Wait-ToolWindow }
+exit $exitCode
 #endregion

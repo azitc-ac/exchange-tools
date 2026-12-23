@@ -35,6 +35,17 @@ $BundleRoot =
 if (-not $EnginePath) { $EnginePath = Join-Path $BundleRoot 'Invoke-AcmeExchangeCert.ps1' }
 if (-not (Test-Path $EnginePath)) { throw "Engine script not found: $EnginePath" }
 
+# Setup.exe asks for administrative rights by itself; started as a script, restart with them.
+# Without them every button would fail in the engine.
+if ($PSCommandPath -and -not $SelfTest) {
+    $me = New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())
+    if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        Start-Process -FilePath powershell.exe -Verb RunAs -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass',
+            '-File', "`"$PSCommandPath`"", '-ConfigPath', "`"$ConfigPath`"", '-EnginePath', "`"$EnginePath`"")
+        return
+    }
+}
+
 # --- load the engine's pure helpers (config skeleton + DNS provider table) ---
 $engineAst = [System.Management.Automation.Language.Parser]::ParseFile($EnginePath, [ref]$null, [ref]$null)
 $script:BootstrapClientId = '1950a258-227b-4e31-a9cf-717495945fc2'
@@ -105,6 +116,10 @@ $script:Strings = @{
         logSetupStarted='Azure-Einrichtung in eigener Konsole gestartet. Gerätecode dort eingeben. Danach einmalig "2. Zertifikat holen + installieren" oder gleich den Task anlegen.'
         logRenewStarted='Zertifikatslauf in eigener Konsole gestartet (Modus: {0}).'
         logStatus='Status wird abgerufen ...'; logTaskAdd='Task-Anlage ausgeführt.'; logTaskDel='Task-Entfernung ausgeführt.'
+        logFailed='FEHLGESCHLAGEN (Exitcode {0}). Der Grund steht in den Zeilen darüber.'
+        cfgUnreadable='Die vorhandene Konfiguration {0} ist nicht lesbar und wird nicht überschrieben: {1}'
+        vTitle='Es fehlen Angaben'; vIntro='Bitte erst ergänzen:'; vDomains='Domains'; vContact='Kontakt-E-Mail'; vServers='Exchange-Server'
+        vServices='Dienste (IIS und/oder SMTP)'; vTime='Startzeit im Format HH:mm, zum Beispiel 03:00'; vCred='Zugangsdaten: {0}'
         logTestMail='Sende Test-Mail an: {0} über {1}:{2} ...'; logSecrets='DNS-Zugangsdaten werden einmalig an die Engine übergeben (danach verschlüsselt in Posh-ACME).'
         logLangSet='Sprache: Deutsch'; err='FEHLER: {0}'; logBusy='Ein Vorgang läuft noch - bitte warten.'; logNoLogDir='Log-Verzeichnis noch nicht vorhanden: {0}'; logCfgReloaded='Konfiguration aktualisiert - Subscription/App aus dem Setup übernommen.'
         modeStaging='STAGING (nur holen)'; modeProd='PRODUKTIV (holen + installieren)'
@@ -141,6 +156,10 @@ $script:Strings = @{
         logSetupStarted='Azure setup started in its own console. Enter the device code there. Then run "2. Get + install certificate" once, or just create the task.'
         logRenewStarted='Certificate run started in its own console (mode: {0}).'
         logStatus='Retrieving status ...'; logTaskAdd='Task creation executed.'; logTaskDel='Task removal executed.'
+        logFailed='FAILED (exit code {0}). The reason is in the lines above.'
+        cfgUnreadable='The existing configuration {0} cannot be read and is not overwritten: {1}'
+        vTitle='Something is missing'; vIntro='Please fill in first:'; vDomains='Domains'; vContact='Contact e-mail'; vServers='Exchange servers'
+        vServices='Services (IIS and/or SMTP)'; vTime='Start time as HH:mm, for example 03:00'; vCred='Credentials: {0}'
         logTestMail='Sending test mail to: {0} via {1}:{2} ...'; logSecrets='DNS credentials are handed to the engine once (kept encrypted by Posh-ACME afterwards).'
         logLangSet='Language: English'; err='ERROR: {0}'; logBusy='A task is still running - please wait.'; logNoLogDir='Log directory does not exist yet: {0}'; logCfgReloaded='Configuration refreshed - subscription/app from setup applied.'
         modeStaging='STAGING (issue only)'; modeProd='PRODUCTION (issue + install)'
@@ -412,6 +431,7 @@ function Set-Language([string]$lang) {
 function Set-FormFromConfig($cfg) {
     $txtDomains.Text  = (@($cfg.Acme.Domains) -join ', ')
     $txtContact.Text  = [string]$cfg.Acme.Contact
+    $chkStaging.Checked = ([string]$cfg.Acme.Server -eq 'LE_STAGE')
     $txtServers.Text  = (@($cfg.Exchange.Servers) -join ', ')
     $svc = [string]$cfg.Exchange.Services
     $chkIIS.Checked   = $svc -match 'IIS'
@@ -444,30 +464,32 @@ function Split-Csv($s) { @($s -split ',' | ForEach-Object { $_.Trim() } | Where-
 
 function Get-ConfigFromForm {
     $cfg = New-Config
-    # Preserve fields the form does not manage (Azure app identity, credential, zone ids, tenant,
-    # ACME server) so saving from the GUI never wipes what -Setup created.
+    # Start from the stored file and change only what the form shows. Everything else - switches such
+    # as RemoveOldCertificate, the PFX settings, the Azure identity - keeps its value.
+    $otherServices = @()
     if (Test-Path $ConfigPath) {
-        try {
-            $old = Get-Content $ConfigPath -Raw | ConvertFrom-Json
-            if ($old.PSObject.Properties['Azure']) {
-                foreach ($p in 'SubscriptionId','TenantId','AppId','AppObjectId','SpObjectId','AuthCertThumbprint','RoleName','BootstrapClientId') {
-                    if ($old.Azure.PSObject.Properties[$p]) { $cfg.Azure[$p] = $old.Azure.$p }
-                }
-                if ($old.Azure.PSObject.Properties['DnsZoneIds']) { $cfg.Azure.DnsZoneIds = @($old.Azure.DnsZoneIds) }
-            }
-            if ($old.PSObject.Properties['Acme'] -and $old.Acme.PSObject.Properties['Server']) { $cfg.Acme.Server = $old.Acme.Server }
-        } catch { }
+        try { $old = Get-Content $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json; if (-not $old) { throw 'empty file' } }
+        catch { throw ((T 'cfgUnreadable') -f $ConfigPath, $_.Exception.Message) }
+        foreach ($sec in $old.PSObject.Properties) {
+            if ($cfg.Contains($sec.Name) -and $cfg[$sec.Name] -is [Collections.IDictionary]) {
+                if ($sec.Value) { foreach ($p in $sec.Value.PSObject.Properties) { $cfg[$sec.Name][$p.Name] = $p.Value } }
+            } else { $cfg[$sec.Name] = $sec.Value }
+        }
+        $cfg.Azure.DnsZoneIds = @($cfg.Azure.DnsZoneIds)
+        $otherServices = @(Split-Csv ([string]$cfg.Exchange.Services) | Where-Object { $_ -notin 'IIS', 'SMTP' })
     }
-    $cfg.Acme.Domains  = Split-Csv $txtDomains.Text
+    # A staging server in the config would make the task work with test certificates.
+    if ($cfg.Acme.Server -eq 'LE_STAGE' -and -not $chkStaging.Checked) { $cfg.Acme.Server = 'LE_PROD' }
+    $cfg.Acme.Domains  = @(Split-Csv $txtDomains.Text)
     $cfg.Acme.Contact  = $txtContact.Text.Trim()
-    $svc = @(); if ($chkIIS.Checked) { $svc += 'IIS' }; if ($chkSMTP.Checked) { $svc += 'SMTP' }
-    $cfg.Exchange.Servers  = Split-Csv $txtServers.Text
+    $svc = @(); if ($chkIIS.Checked) { $svc += 'IIS' }; if ($chkSMTP.Checked) { $svc += 'SMTP' }; $svc += $otherServices
+    $cfg.Exchange.Servers  = @(Split-Csv $txtServers.Text)
     $cfg.Exchange.Services = ($svc -join ',')
     if ($txtHome.Text.Trim()) { $cfg.Paths.Home = $txtHome.Text.Trim() }
     $cfg.Notify.SmtpServer = $txtSmtp.Text.Trim()
     $p = 25; [void][int]::TryParse($txtPort.Text.Trim(), [ref]$p); $cfg.Notify.Port = $p
     $cfg.Notify.From = $txtFrom.Text.Trim()
-    $cfg.Notify.To   = Split-Csv $txtTo.Text
+    $cfg.Notify.To   = @(Split-Csv $txtTo.Text)
     $w = 14; [void][int]::TryParse($txtWarn.Text.Trim(), [ref]$w); $cfg.Notify.WarnDaysBeforeExpiry = $w
     $cfg.Notify.SendSuccessMail = [bool]$chkSuccess.Checked
     if ($txtTaskName.Text.Trim()) { $cfg.Task.Name = $txtTaskName.Text.Trim() }
@@ -512,11 +534,50 @@ function Save-GuiConfig {
 }
 
 function Load-GuiConfig {
-    if (-not (Test-Path $ConfigPath)) { Write-GuiLog ((T 'logNoConfig') -f $ConfigPath); Set-FormFromConfig (New-Config); return }
-    $cfg = Get-Content $ConfigPath -Raw | ConvertFrom-Json
+    if (-not (Test-Path $ConfigPath)) { Write-GuiLog ((T 'logNoConfig') -f $ConfigPath); Set-FormFromConfig (New-Config); $txtServers.Text = $env:COMPUTERNAME.ToUpper(); return }
+    $cfg = Get-Content $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
     Set-FormFromConfig $cfg
     if ($cfg.PSObject.Properties['Ui'] -and $cfg.Ui.PSObject.Properties['Language'] -and $cfg.Ui.Language) { Set-Language ([string]$cfg.Ui.Language) }
     Write-GuiLog ((T 'logLoaded') -f $ConfigPath)
+}
+
+function Get-MissingInput {
+    <# Names of required fields that are empty or wrong. $For: 'Setup', 'Renew' or 'Task'. #>
+    param([string]$For, [bool]$PfxMode, [bool]$HasStoredOrder)
+    if (-not $PfxMode -or $For -ne 'Task') {
+        if (-not @(Split-Csv $txtDomains.Text).Count) { T 'vDomains' }
+        if ($txtContact.Text.Trim() -notmatch '^[^@\s]+@[^@\s]+$') { T 'vContact' }
+    }
+    if (-not @(Split-Csv $txtServers.Text).Count) { T 'vServers' }
+    if (-not $chkIIS.Checked -and -not $chkSMTP.Checked) { T 'vServices' }
+    if ($For -eq 'Task' -and $txtTaskTime.Text.Trim() -notmatch '^([01]?\d|2[0-3]):[0-5]\d$') { T 'vTime' }
+    # The credentials are needed once; after the first certificate Posh-ACME keeps them.
+    if ($For -eq 'Renew' -and -not $HasStoredOrder) {
+        $boxes = @($txtCred1, $txtCred2)
+        for ($i = 0; $i -lt @($script:CurFields).Count; $i++) {
+            if (-not $boxes[$i].Text.Trim()) { (T 'vCred') -f $script:CurFields[$i].Label }
+        }
+    }
+}
+
+function Test-StoredOrder {
+    # Posh-ACME keeps one folder per server; an order below it holds the credentials. An order from a
+    # rehearsal does not help the production server.
+    $store = Join-Path $(if ($txtHome.Text.Trim()) { $txtHome.Text.Trim() } else { 'C:\Tools\AcmeExchange' }) `
+                       "Posh-ACME\$(if ($chkStaging.Checked) { 'LE_STAGE' } else { 'LE_PROD' })"
+    return [bool]@(Get-ChildItem $store -Filter order.json -Recurse -ErrorAction SilentlyContinue).Count
+}
+
+function Test-PfxConfig {
+    try { return [bool](Get-Content $ConfigPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json).Pfx.Enabled } catch { return $false }
+}
+
+function Confirm-Input([string]$For) {
+    $missing = @(Get-MissingInput -For $For -PfxMode (Test-PfxConfig) -HasStoredOrder (Test-StoredOrder))
+    if (-not $missing.Count) { return $true }
+    $text = (T 'vIntro') + "`n`n- " + ($missing -join "`n- ")
+    [void][System.Windows.Forms.MessageBox]::Show($text, (T 'vTitle'), 'OK', 'Warning')
+    return $false
 }
 
 # --------------------------------------------------------------- run engine
@@ -553,7 +614,9 @@ function Drain-Capture {
         Read-CaptureStream 'Out' 'OutPos'   # final drain for anything flushed at exit
         Read-CaptureStream 'Err' 'ErrPos'
         $logTimer.Stop()
-        if ($script:Cap.DoneMsg) { Write-GuiLog $script:Cap.DoneMsg }
+        $code = $script:Cap.Proc.ExitCode
+        if ($code -ne 0) { Write-GuiLog ((T 'logFailed') -f $code) }
+        elseif ($script:Cap.DoneMsg) { Write-GuiLog $script:Cap.DoneMsg }
         foreach ($k in 'Out', 'Err') { $p = $script:Cap[$k]; if ($p -and (Test-Path $p)) { Remove-Item $p -Force -ErrorAction SilentlyContinue } }
         $script:Cap.Proc = $null
     }
@@ -565,6 +628,8 @@ function Start-EngineCapture([string[]]$engineArgs, [string]$DoneMsg) {
     $err = Join-Path $env:TEMP ("acme-err-{0}.log" -f [guid]::NewGuid())
     $script:Cap.Out = $out; $script:Cap.Err = $err; $script:Cap.OutPos = 0; $script:Cap.ErrPos = 0; $script:Cap.DoneMsg = $DoneMsg
     $script:Cap.Proc = Start-Process powershell.exe -ArgumentList ($psArgs -join ' ') -WindowStyle Minimized -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+    # Reading the handle keeps it open; without that Windows PowerShell 5.1 returns no ExitCode later.
+    $null = $script:Cap.Proc.Handle
     $logTimer.Start()
 }
 
@@ -629,6 +694,7 @@ $btnDiscover.Add_Click({
 # Run now - Step 1: prepare Azure only (no certificate, no server change). Needs the device-code sign-in.
 $btnSetup.Add_Click({
     try {
+        if (-not (Confirm-Input 'Setup')) { return }
         Save-GuiConfig
         $r = [System.Windows.Forms.MessageBox]::Show((T 'mbSetupBody') + (T 'mbSetupTail'), (T 'mbSetupTitle'), 'YesNo', 'Question')
         if ($r -ne 'Yes') { return }
@@ -642,6 +708,7 @@ $btnSetup.Add_Click({
 # Run now - Step 2: issue the certificate and install it on the servers (also the renewal path).
 $btnRenew.Add_Click({
     try {
+        if (-not (Confirm-Input 'Renew')) { return }
         Save-GuiConfig
         $srv = (Split-Csv $txtServers.Text) -join ', '
         if ($chkStaging.Checked) { $detail = (T 'mbRenewStaging') -f $srv; $icon = 'Question' }
@@ -668,7 +735,7 @@ $btnRenew.Add_Click({
 })
 
 $btnTaskAdd.Add_Click({
-    try { Save-GuiConfig; Start-EngineCapture @('-InstallTask') (T 'logTaskAdd') }
+    try { if (-not (Confirm-Input 'Task')) { return }; Save-GuiConfig; Start-EngineCapture @('-InstallTask') (T 'logTaskAdd') }
     catch { Write-GuiLog ((T 'err') -f $_.Exception.Message) }
 })
 $btnTaskDel.Add_Click({
@@ -699,6 +766,10 @@ function Set-InitialCues {
     Update-AppCue
 }
 $txtDomains.Add_TextChanged({ Update-AppCue })
+$txtDomains.Add_Leave({
+    $d = @(Split-Csv $txtDomains.Text)
+    if ($d.Count -and -not $txtFrom.Text.Trim()) { $txtFrom.Text = 'acme@' + ($d[0] -replace '^\*\.', '') }
+})
 $form.Add_Shown({ Set-InitialCues })
 
 # initial language + load

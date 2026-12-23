@@ -58,5 +58,57 @@ try {
     Check 'help returns when the box is emptied' ($cue.Visible)
 } finally { $form.Close(); $form.Dispose() }
 
+# saving keeps everything the form does not show, and required fields are checked first
+foreach ($fn in 'New-Config', 'Split-Csv', 'Get-ConfigFromForm', 'Get-MissingInput', 'Drain-Capture', 'Read-CaptureStream', 'Start-EngineCapture') {
+    . ([scriptblock]::Create($ast.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq $fn }, $false).Extent.Text))
+}
+function T([string]$key) { if ($key -in 'vCred', 'cfgUnreadable', 'logFailed') { "$key {0}" } else { $key } }
+function Write-GuiLog($msg) { $script:lines += $msg }
+function Box($Text) { [pscustomobject]@{ Text = $Text } }
+function Tick($Checked) { [pscustomobject]@{ Checked = $Checked } }
+$script:Lang = 'de'; $script:CurFields = @()
+$txtDomains = Box 'mail.contoso.example'; $txtContact = Box 'a@contoso.example'; $txtServers = Box 'EX01'; $txtHome = Box ''
+$txtSmtp = Box 'localhost'; $txtPort = Box '25'; $txtFrom = Box ''; $txtTo = Box ''; $txtWarn = Box '14'; $txtSub = Box ''; $txtApp = Box ''
+$txtTaskName = Box 'Task'; $txtTaskTime = Box '03:00'; $txtCred1 = Box ''; $txtCred2 = Box ''
+$chkIIS = Tick $true; $chkSMTP = Tick $true; $chkSuccess = Tick $true; $chkStaging = Tick $false
+$cboProvider = [pscustomobject]@{ SelectedItem = 'Azure' }
+$ConfigPath = Join-Path ([IO.Path]::GetTempPath()) ("acme-gui-{0}.json" -f [guid]::NewGuid())
+try {
+    @{ Acme = @{ Server = 'LE_STAGE'; KeyLength = '4096'; Domains = @('x') }; Azure = @{ AppId = 'app'; AuthCertWarnDays = 30; DnsZoneIds = @('zone') }
+       Exchange = @{ Services = 'IIS,SMTP,IMAP'; RemoveOldCertificate = $false; UpdateConnectors = $false; PrivateKeyExportable = $false }
+       Notify = @{ UseSsl = $true }; Paths = @{ BackupKeep = 9 }; Pfx = @{ Enabled = $true; Subject = 'CN=Müller' }; Own = @{ Note = 1 }
+    } | ConvertTo-Json -Depth 5 | Set-Content $ConfigPath -Encoding UTF8
+    $c = Get-ConfigFromForm
+    Check 'saving keeps the switches of the installation' (-not $c.Exchange.RemoveOldCertificate -and -not $c.Exchange.UpdateConnectors -and -not $c.Exchange.PrivateKeyExportable)
+    Check 'saving keeps the PFX mode and its text' ($c.Pfx.Enabled -and $c.Pfx.Subject -eq 'CN=Müller')
+    Check 'saving keeps the other settings' ($c.Notify.UseSsl -and $c.Paths.BackupKeep -eq 9 -and $c.Acme.KeyLength -eq '4096' -and $c.Azure.AppId -eq 'app' -and $c.Azure.AuthCertWarnDays -eq 30 -and $c.Own.Note -eq 1)
+    Check 'services the form does not show stay' ($c.Exchange.Services -eq 'IIS,SMTP,IMAP')
+    Check 'the form wins for what it shows' ((@($c.Acme.Domains) -join ',') -eq 'mail.contoso.example' -and (@($c.Exchange.Servers) -join ',') -eq 'EX01')
+    Check 'Staging not ticked: the production server is stored' ($c.Acme.Server -eq 'LE_PROD')
+    [IO.File]::WriteAllText($ConfigPath, '{ broken')
+    $err = try { $null = Get-ConfigFromForm; '' } catch { $_.Exception.Message }
+    Check 'an unreadable config is not overwritten' ($err -match 'cfgUnreadable')
+
+    Check 'complete input: nothing missing' (-not @(Get-MissingInput 'Renew' $false $false).Count)
+    $txtServers.Text = ''; $txtDomains.Text = ' '; $txtTaskTime.Text = '25:00'
+    Check 'missing servers and domains are named' ((@(Get-MissingInput 'Renew' $false $false) -join ',') -eq 'vDomains,vServers')
+    Check 'a wrong start time is named for the task' (@(Get-MissingInput 'Task' $false $false) -contains 'vTime')
+    Check 'PFX mode: the task needs no domains' (@(Get-MissingInput 'Task' $true $false) -notcontains 'vDomains')
+    $script:CurFields = @((Get-DnsProviders)['Cloudflare'].Fields)
+    Check 'missing credentials are named until an order exists' ((@(Get-MissingInput 'Renew' $false $false) -match 'vCred').Count -eq 1 -and -not (@(Get-MissingInput 'Renew' $false $true) -match 'vCred').Count)
+
+    # the result line follows the exit code of the engine
+    $logTimer = New-Object System.Windows.Forms.Timer
+    $engine = $EnginePath; $EnginePath = [IO.Path]::ChangeExtension($ConfigPath, 'ps1')
+    foreach ($n in 0, 3) {
+        [IO.File]::WriteAllText($EnginePath, "param(`$ConfigPath) exit $n")
+        $script:lines = @(); $script:Cap = @{ Proc = $null }
+        Start-EngineCapture @() 'done'
+        [void]$script:Cap.Proc.WaitForExit(30000); Drain-Capture
+        Check "exit code $n is reported as $(if ($n) { 'failed' } else { 'done' })" (($script:lines -join ',') -eq $(if ($n) { "logFailed $n" } else { 'done' }))
+    }
+    Remove-Item $EnginePath; $EnginePath = $engine
+} finally { Remove-Item $ConfigPath -Force -ErrorAction SilentlyContinue }
+
 Write-Output "  $script:pass passed, $script:fail failed"
 if ($script:fail) { exit 1 }

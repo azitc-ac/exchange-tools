@@ -30,11 +30,15 @@ The window is grouped into sections (English UI labels):
 - **Run now (manual)** - **1. Set up Azure (once)** (labelled **1. Prepare (once)** for non-Azure
   providers) and **2. Get + install certificate**. Both open a console so you can watch progress
   and complete the Azure device-code sign-in. Tick **Staging** first for a dry run against the
-  Let's Encrypt test CA.
+  Let's Encrypt test CA. Required fields are checked before anything starts.
 - **Scheduled task (recommended)** - task name and start time, **Create task** / **Remove task**.
   This is the intended steady state: create the task once and it renews + installs automatically;
   the manual buttons above are only for the first run or ad-hoc runs.
-- **Log** - streams engine output live without freezing the window.
+- **Log** - streams engine output live without freezing the window. If an action fails, the last line
+  says so with the exit code.
+
+Saving changes only what the window shows. Settings made elsewhere (for example
+`RemoveOldCertificate`, `UpdateConnectors`, IMAP/POP services or the PFX mode) keep their value.
 
 A fresh clone shows grey example placeholders as fill-in help; real defaults (`localhost:25`,
 14 warn days, IIS + SMTP, the task name and `03:00`) are already filled in.
@@ -50,35 +54,43 @@ GUI from the repository root (needs the build-time module `ps2exe`; embeds `icon
 
 ## Command line (Invoke-AcmeExchangeCert.ps1)
 
+Started **without a mode**, the engine shows a menu: status (Enter), rehearsal, renew, import a PFX,
+create the task, set up. Before it installs anything it lists the servers, the interruption and the
+certificates that will be removed, and asks; Enter means No. Without administrative rights it restarts
+itself with them. In an unattended session a mode is required: without one the engine stops and changes
+nothing. With a mode it runs without that question, as the scheduled task does.
+
+Settings come from `-ConfigPath`, else from `config.json` next to the script, else from
+`C:\Tools\AcmeExchange\config.json`, where the GUI keeps them. Every run logs the file in use.
+
 The engine is one script with these modes:
 
 | Mode           | What it does |
 |----------------|--------------|
 | `-Setup`       | Interactive, re-runnable wizard - **preparation only**. For **Azure**: creates an Entra app registration with a **certificate credential (no secret)** and a least-privilege **DNS TXT Contributor** role scoped to your DNS zone(s); for the other providers it only prepares Exchange and config. Collects Exchange and mail settings and writes `config.json`. It does **not** issue a certificate or register the task - that is `-Renew` (GUI: "2. Get + install certificate") and `-InstallTask`. |
-| `-Renew`       | Default. Runs daily as SYSTEM. Renews when due (Posh-ACME `Submit-Renewal`), installs on all configured Exchange servers, verifies with real TLS handshakes, updates connector `TlsCertificateName`, removes the superseded certificate, sends a success mail. Otherwise checks expiry and warns. |
+| `-Renew`       | Runs daily as SYSTEM. Renews when due (Posh-ACME `Submit-Renewal`), installs on all configured Exchange servers, verifies with real TLS handshakes, updates connector `TlsCertificateName`, removes the superseded certificate, sends a success mail. Otherwise checks expiry and warns. |
 | `-ForceRenew`  | Force a new certificate now (also re-installs everywhere). |
 | `-ImportPfx`   | **Install a PFX issued elsewhere - no ACME, no DNS, no Azure.** Takes `-PfxPath`, or the newest `*.pfx` in the drop folder, and runs the exact same deployment pipeline as `-Renew`. Unattended: the password comes from `-SetPfxPassword`. See [Importing a PFX instead of using ACME](#importing-a-pfx-instead-of-using-acme). |
 | `-SetPfxPassword` | Store the PFX password once, DPAPI-encrypted for this machine, so the SYSTEM task can read it without a prompt. |
 | `-Status`      | Presented certificates per server (probe) vs. Exchange metadata, connectors, order state, task state. |
 | `-TestMail`    | Send a test notification. |
 | `-InstallTask` | (Re-)register the scheduled task. |
-| `-Staging`     | Use the Let's Encrypt staging environment (`-Setup -Staging` for a dry run). |
+| `-Staging`     | Use the Let's Encrypt staging environment (`-Renew -Staging` for a dry run). A staging certificate is **never installed** on a server, not even by the scheduled task. |
 | `-Teardown`    | **Remove everything the tool created** for a clean slate: Entra app registration + service principal, the role assignment(s) on the zone(s), the custom role, the local auth certificate, the scheduled task, `POSHACME_HOME`, and the state folder (moved aside as a backup). Needs an interactive admin sign-in; add `-Yes` to skip the prompt. The certificate already bound on the Exchange servers is left in place. |
 
 **Only dependency:** Posh-ACME. For the **Azure** provider, Azure Resource Manager and Microsoft
 Graph are called via plain REST during `-Setup` (`Az.Accounts` is only an optional sign-in
-fallback); the other providers need no Azure access at all, just their DNS API token.
+fallback, installed for your user when it is needed); the other providers need no Azure access at all, just their DNS API token.
 
 ### Quick start
 
 On an Exchange mailbox server, in an elevated PowerShell:
 
 ```powershell
-# optional dry run against the LE staging CA
-.\Invoke-AcmeExchangeCert.ps1 -Setup -Staging
-
-# production
-.\Invoke-AcmeExchangeCert.ps1 -Setup
+.\Invoke-AcmeExchangeCert.ps1 -Setup            # preparation, installs nothing
+.\Invoke-AcmeExchangeCert.ps1 -Renew -Staging   # optional dry run against the LE staging CA, installs nothing
+.\Invoke-AcmeExchangeCert.ps1 -Renew            # issue and install
+.\Invoke-AcmeExchangeCert.ps1 -InstallTask      # renew every day by itself
 .\Invoke-AcmeExchangeCert.ps1 -Status
 ```
 
@@ -100,6 +112,7 @@ about Azure, DNS or Posh-ACME is touched.
 
 ```powershell
 # 1. store the PFX password for this machine (once; the SYSTEM task reads it back)
+#    without a config.json it first asks for servers and mail recipients - no Azure sign-in
 .\Invoke-AcmeExchangeCert.ps1 -SetPfxPassword          # prompts
 #    or, non-interactive:
 .\Invoke-AcmeExchangeCert.ps1 -SetPfxPassword -PfxPassword (Read-Host 'pw' -AsSecureString)
@@ -145,9 +158,8 @@ Everything else is automatic - there is no prompt anywhere in the path.
   `-ImportPfx -PfxPath` manually with the file on removable media.
 - **No expiry automation.** The tool cannot renew a certificate it did not issue. It warns by mail
   before expiry (`Notify.WarnDaysBeforeExpiry`), but producing the new PFX stays your job.
-- **`-Setup` is not needed** for this mode, but it is the convenient way to create the working
-  directory, Exchange server list and mail settings. Alternatively write `config.json` by hand -
-  only `Exchange`, `Notify` and `Paths` are used.
+- **`-Setup` is not needed** for this mode. `-SetPfxPassword` and `-ImportPfx` ask for the few settings
+  if there is no `config.json` yet. Only `Exchange`, `Notify`, `Pfx`, `Paths` and `Task` are used.
 
 ### Tests
 
@@ -230,6 +242,8 @@ Submit-Renewal                      (Posh-ACME renews only inside the renewal wi
         -> -Force also makes the certificate the internal transport certificate (Exchange
            default behaviour, left as is). Expect event 12017 "internal transport certificate
            will expire soon" with 90-day certificates; the renewal job keeps it from expiring.
+           Using the self-signed certificate for that role instead (ExchangeCertFix,
+           -RestoreSelfSignedDefault) lasts only until the next renewal, then repeat it.
      3. manual 127.0.0.1:443 http.sys binding updated if one exists
      4. iisreset X /noforce                                   (remote via RPC)
      5. verify: SslStream against :443 and STARTTLS against :25 must present the new thumbprint
