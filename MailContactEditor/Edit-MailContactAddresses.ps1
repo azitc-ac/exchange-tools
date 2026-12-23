@@ -21,7 +21,7 @@ param(
 )
 
 # Einzige Stelle für die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.1.0'
+$script:Version = '1.2.0'
 
 # Voraussetzungen und Anmeldung. Der Block zwischen den Markern stammt aus
 # build/Prolog.Exo.ps1 und wird von build/Sync-Prolog.ps1 gepflegt - nicht von Hand ändern.

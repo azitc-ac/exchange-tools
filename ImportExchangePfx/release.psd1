@@ -12,4 +12,12 @@
     Artifacts    = @('ImportExchangePfx.exe')
     Bundle       = $true
     Notes        = 'Gehört auf einen Exchange-Server: braucht die Exchange-Verwaltungsshell und erhöhte Rechte.'
+    # Neu in dieser Version; erscheint in den Release-Notizen. Mit jeder Version neu schreiben.
+    ChangesVersion = '1.1.0'
+    Changes      = @(
+        'Das Kennwort wird vor dem Import geprüft, bei einem Tippfehler fragt das Werkzeug erneut.'
+        'Vor dem Import zeigt es Name, Ablauf und Fingerabdruck und fragt nach. Ohne privaten Schlüssel wird nicht importiert.'
+        'Danach liegt der Befehl für die Zuweisung an die Dienste in der Zwischenablage.'
+        'Neuer Parameter -PfxPath. Fehlen Administratorrechte, startet sich das Werkzeug damit neu.'
+    )
 }

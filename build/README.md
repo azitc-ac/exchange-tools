@@ -48,7 +48,8 @@ ganze Sammelrepo.
 **Neue Versionsnummer = neues Release.** Nach jeder grünen CI auf `main` sucht
 `.github/workflows/auto-release.yml` mit `build/Get-ReleaseDrift.ps1` nach Werkzeugen, deren
 `$script:Version` noch keinen Tag hat, legt den Tag an und startet den Release-Workflow für
-genau diesen Stand. Wer eine Version erst still testen will, zählt sie noch nicht hoch.
+genau diesen Stand. Was neu ist, steht als `Changes` mit `ChangesVersion` in der
+`release.psd1` und erscheint in den Release-Notizen; passt die Version nicht, bricht der Release ab. Wer eine Version erst still testen will, zählt sie noch nicht hoch.
 Den Stand zeigt jederzeit:
 
 ```

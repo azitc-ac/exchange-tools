@@ -69,13 +69,25 @@ try {
 finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 
 Write-Output "`n######## D. Release-Notizen ########"
-$n = & (Join-Path $Repo 'build\Get-ReleaseNotes.ps1') -Tool ExchangeTester -Version 9.9.9 -Repo $Repo
-Ok ($n -match [regex]::Escape('`ExchangeTester-9.9.9.zip`')) "ExchangeTester: nennt das eigene ZIP"
+. (Join-Path $Repo 'build\Get-ToolVersion.ps1')
+foreach ($d in Get-ChildItem $Repo -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'release.psd1') }) {
+    $meta = Import-PowerShellDataFile (Join-Path $d.FullName 'release.psd1')
+    $v = Get-ToolVersion -Path (Join-Path $d.FullName $meta.Main)
+    $fehler = ''
+    $n = try { & (Join-Path $Repo 'build\Get-ReleaseNotes.ps1') -Tool $d.Name -Version $v -Repo $Repo } catch { $fehler = $_.Exception.Message }
+    Ok (-not $fehler -and (-not $meta.Changes -or $n -match "(?m)^\*\*Neu in $([regex]::Escape($v)):\*\*\n- ")) "$($d.Name) ${v}: nennt, was neu ist $fehler"
+}
+$alt = try { & (Join-Path $Repo 'build\Get-ReleaseNotes.ps1') -Tool ExchangeTester -Version 9.9.9 -Repo $Repo; $true } catch { $false }
+Ok (-not $alt) 'Gegenprobe: Notizen einer anderen Version werden abgelehnt'
+$v = Get-ToolVersion -Path (Join-Path $Repo 'ExchangeTester\ExchangeTester.ps1')
+$n = & (Join-Path $Repo 'build\Get-ReleaseNotes.ps1') -Tool ExchangeTester -Version $v -Repo $Repo
+Ok ($n -match [regex]::Escape("``ExchangeTester-$v.zip``")) "ExchangeTester: nennt das eigene ZIP"
 Ok ($n -match 'Sammelrepo mit allen Werkzeugen') "ExchangeTester: erklaert die Source-code-Archive"
 Ok ($n -match 'ExchangeTester\.exe.*nicht signiert') "ExchangeTester: EXE-Hinweis mit Dateiname"
 Ok ($n -notmatch '\{ZIP\}|\{EXE\}|Quellordner') "ExchangeTester: keine Platzhalter, kein Verweis auf den Quellordner"
-$n = & (Join-Path $Repo 'build\Get-ReleaseNotes.ps1') -Tool DmarcReportAnalyzer -Version 9.9.9 -Repo $Repo
-Ok ($n -match 'DmarcReportAnalyzer-9\.9\.9\.zip') "DmarcReportAnalyzer: nennt das eigene ZIP"
+$v = Get-ToolVersion -Path (Join-Path $Repo 'DmarcReportAnalyzer\Invoke-DmarcReportAnalyzer.ps1')
+$n = & (Join-Path $Repo 'build\Get-ReleaseNotes.ps1') -Tool DmarcReportAnalyzer -Version $v -Repo $Repo
+Ok ($n -match [regex]::Escape("DmarcReportAnalyzer-$v.zip")) "DmarcReportAnalyzer: nennt das eigene ZIP"
 Ok ($n -notmatch 'nicht signiert') "DmarcReportAnalyzer: kein EXE-Hinweis ohne EXE"
 
 Write-Output "`n================ Bestanden: $pass   Fehlgeschlagen: $fail ================"

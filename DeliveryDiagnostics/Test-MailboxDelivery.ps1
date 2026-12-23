@@ -49,7 +49,7 @@ param(
 )
 
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.0.0'
+$script:Version = '1.1.0'
 
 $ErrorActionPreference = 'Continue'
 $script:Findings = New-Object Collections.ArrayList

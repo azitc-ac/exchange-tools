@@ -4,7 +4,6 @@ Füllt ein Postfach mit Testnachrichten, deren Zustell- und Sendezeitpunkt über
 zurückdatiert sind. Damit lassen sich Dinge prüfen, die am Datum oder an der Größe hängen:
 Retention Policies, OST-Zwischenspeicherung, Postfachgröße gegen ein Kontingent.
 
-![Version](https://img.shields.io/badge/Version-1.0.2-informational)
 
 Gegen **Exchange Server** über EWS, gegen **Exchange Online** über Microsoft Graph – EWS gegen
 Exchange Online wird von Microsoft nicht mehr unterstützt.

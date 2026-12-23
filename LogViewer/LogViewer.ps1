@@ -202,7 +202,7 @@ Add-Type -AssemblyName System.Drawing
 # ── Dateitypen ────────────────────────────────────────────────────────────────
 # Eintragen, Prüfen und Entfernen liegen hier zusammen; LogViewer-register.ps1 ruft nur noch
 # dieses Programm auf, damit es keine zweite Fassung derselben Logik gibt.
-$script:Version  = '3.1.2'
+$script:Version  = '3.2.0'
 $script:BlogUrl  = 'https://blog.zarenko.net'
 $script:ProgId   = 'LogViewer.LogFile'
 $script:StateKey = 'HKCU:\Software\LogViewer'

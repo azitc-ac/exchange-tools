@@ -101,7 +101,7 @@ param(
     [securestring]$ClientSecret
 )
 
-$script:Version = '1.0.2'
+$script:Version = '1.1.0'
 
 # Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
 $script:ToolLanguage = 'de'

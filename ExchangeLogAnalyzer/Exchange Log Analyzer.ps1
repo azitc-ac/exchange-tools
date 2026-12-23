@@ -15,7 +15,7 @@
 #>
 
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.1.3'
+$script:Version = '1.2.0'
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, System.Data
 [System.Windows.Forms.Application]::EnableVisualStyles()

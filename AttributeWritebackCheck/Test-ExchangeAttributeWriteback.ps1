@@ -72,7 +72,7 @@ param(
     [string]       $UserPrincipalName
 )
 
-$script:Version = '1.0.0'
+$script:Version = '1.1.0'
 $ErrorActionPreference = 'Stop'
 # Keep the window open after "Run with PowerShell", so that the reason can be read.
 trap { Write-Host "$_" -ForegroundColor Red; Wait-ToolWindow; break }

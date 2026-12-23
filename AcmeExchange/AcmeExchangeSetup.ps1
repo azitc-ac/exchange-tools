@@ -25,7 +25,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 # Single place for the version number; build and release tag read it from here.
-$script:Version = '1.0.1'
+$script:Version = '1.1.0'
 
 # --- locate bundle + engine (works as .ps1 and when wrapped into an .exe by PS2EXE) ---
 $BundleRoot =
@@ -994,7 +994,7 @@ if ($SelfTest) {
     Write-Host 'GUI self-test: form built OK'
     if ($env:ACMEGUI_HEIGHT) { $form.Height = Get-WindowHeight $fullHeight ([int]$env:ACMEGUI_HEIGHT) }   # dev-only: a low screen
     $form.PerformLayout()
-    Write-Host ("Layout: height={0} log={1} of {2} scroll={3}" -f $form.Height, $logPanel.Bottom, $form.ClientSize.Height, ($body.DisplayRectangle.Height -gt $body.ClientSize.Height))
+    Write-Host ("Layout: height={0} log={1} of {2} scroll={3} needed={4}" -f $form.Height, $logPanel.Bottom, $form.ClientSize.Height, ($body.DisplayRectangle.Height -gt $body.ClientSize.Height), $fullHeight)
     if ($env:ACMEGUI_SHOT) {
         try {
             if ($env:ACMEGUI_FILLLOG) {

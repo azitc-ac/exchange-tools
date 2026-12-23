@@ -88,7 +88,7 @@ if ($KeepDefaultSmtp -and $RestoreSelfSignedDefault) {
 }
 
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.2.0'
+$script:Version = '1.3.0'
 
 # Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
 $script:ToolLanguage = 'en'

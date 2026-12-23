@@ -45,7 +45,7 @@ param(
     [switch]$PassThru
 )
 
-$script:Version = '1.0.0'
+$script:Version = '1.1.0'
 $ErrorActionPreference = 'Stop'
 
 # Voraussetzungen. Der Block zwischen den Markern stammt aus build/Prolog.OnPrem.ps1

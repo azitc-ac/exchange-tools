@@ -15,7 +15,7 @@
 # mit "Get-Queue wird nicht erkannt" ab. Der Block zwischen den Markern stammt
 # aus build/Prolog.OnPrem.ps1 und wird von build/Sync-Prolog.ps1 gepflegt.
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.0.1'
+$script:Version = '1.1.0'
 
 $script:RequiredCmdlets = @('Get-Queue', 'Get-Message')
 $script:ToolIsGui       = $true
