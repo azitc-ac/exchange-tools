@@ -5,11 +5,78 @@ Let's Encrypt certificates for **Exchange Server on-premises** (2016/2019/SE), v
 first-class provider (fully automated, secret-less setup); **Cloudflare, Route 53, GoDaddy,
 DigitalOcean and IONOS** are also supported with an API token.
 
+## Getting started
+
 Two ways to use it: the **GUI (`Setup.exe`)** - what most admins want - or the engine
 (`Invoke-AcmeExchangeCert.ps1`) on the command line. The GUI only edits config and launches the
 engine; the engine does the work.
 
-## GUI (Setup.exe) - start here
+### In the GUI: first run
+
+1. Run **`Setup.exe`** elevated from the bundle folder on an Exchange mailbox server. It comes with the
+   [release](https://github.com/azitc-ac/exchange-tools/releases).
+2. Fill in domains, DNS provider, servers and mail recipient. Then **1. Set up Azure (once)**, for other
+   providers **1. Prepare (once)**. This installs no certificate.
+3. **2. Get + install certificate**. Tick **Staging** first for a rehearsal that installs nothing.
+4. **Create task**. From then on the certificate renews by itself.
+
+All fields are explained under [GUI (Setup.exe)](#gui-setupexe). For a certificate from another CA see
+[Importing a PFX instead of using ACME](#importing-a-pfx-instead-of-using-acme).
+
+### On the command line: first run
+
+On an Exchange mailbox server, in an elevated PowerShell:
+
+```powershell
+.\Invoke-AcmeExchangeCert.ps1 -Setup            # preparation, installs nothing
+.\Invoke-AcmeExchangeCert.ps1 -Renew -Staging   # optional dry run against the LE staging CA, installs nothing
+.\Invoke-AcmeExchangeCert.ps1 -Renew            # issue and install
+.\Invoke-AcmeExchangeCert.ps1 -InstallTask      # renew every day by itself
+.\Invoke-AcmeExchangeCert.ps1 -Status
+```
+
+For the **Azure** provider, the wizard signs you in with a **device code** (sign in from any
+device, no browser needed on the server). Use an account that is **Global Administrator** (to
+create the app registration) and **Owner** of the subscription that hosts the DNS zone (to create
+the custom role and assignment). After setup, none of those rights are needed anymore: the renewal
+job uses only the app's certificate credential with TXT-record rights on the zone.
+
+## What it changes
+
+| When | What |
+|---|---|
+| Setup | Creates working directory, `POSHACME_HOME` and `config.json`; for Azure also an app registration, a DNS role with its assignment and a sign-in certificate. The full list is under [What the wizard creates](#what-the-wizard-creates) |
+| Get or renew a certificate | Writes a temporary TXT record for validation into your DNS zone and the certificate into the working directory. With **Staging** it ends here |
+| Install (renewal or PFX import) | On **every configured server**: imports the certificate, assigns the services and runs a short `iisreset`; restarts the transport service if port 25 still presents the old certificate. Moves connectors to the new certificate and **removes superseded certificates** of the same name. Details: [How a renewal is installed](#how-a-renewal-is-installed) |
+| PFX mode | Stores the password encrypted and moves installed files from the drop folder to `archive` |
+| Create task | A scheduled task that runs daily as SYSTEM and installs without asking |
+| Every run | Log file, and the event source `AcmeExchangeCert` in the Application log when there is something to report |
+
+Two settings in `config.json` limit this: `Exchange.RemoveOldCertificate` and `Exchange.UpdateConnectors`.
+`-Status` only reads. `-Teardown` removes what setup created, see [Complete removal](#complete-removal-fresh-start).
+
+## Result
+
+All configured servers present the new certificate on port 443, and on port 25 if SMTP is selected
+(exception: [Default SMTP certificate](#default-smtp-certificate)). The run checks this with real TLS handshakes; if a check fails, it ends with exit code 1 and an error mail.
+
+| Where | What |
+|---|---|
+| `.\Invoke-AcmeExchangeCert.ps1 -Status` or **Help > Show status** | Certificates in use, days left, connectors, scheduled task |
+| `<working directory>\logs\` | Log of every run |
+| `<working directory>\backup\` | The last installed certificates as PFX |
+| Mail and event log | Success, errors and expiry warnings, see [Notifications](#notifications) |
+
+## Requirements
+
+* Windows PowerShell 5.1 on an Exchange 2016/2019/SE mailbox server, elevated
+* No module installation required (Posh-ACME is bundled under `lib/`)
+* Outbound HTTPS to Let's Encrypt and your DNS provider's API (for **Azure**:
+  `login.microsoftonline.com`, `management.azure.com`, `graph.microsoft.com`)
+* DNS zone(s) hosted at a supported provider (Azure DNS, Cloudflare, Route 53, GoDaddy,
+  DigitalOcean, IONOS)
+
+## GUI (Setup.exe)
 
 Run **`Setup.exe`** (elevated) from the bundle folder - a small
 WinForms front-end for the engine. The menu bar has **File** (load / save configuration, exit),
@@ -88,24 +155,6 @@ The engine is one script with these modes:
 **Only dependency:** Posh-ACME. For the **Azure** provider, Azure Resource Manager and Microsoft
 Graph are called via plain REST during `-Setup` (`Az.Accounts` is only an optional sign-in
 fallback, installed for your user when it is needed); the other providers need no Azure access at all, just their DNS API token.
-
-### Quick start
-
-On an Exchange mailbox server, in an elevated PowerShell:
-
-```powershell
-.\Invoke-AcmeExchangeCert.ps1 -Setup            # preparation, installs nothing
-.\Invoke-AcmeExchangeCert.ps1 -Renew -Staging   # optional dry run against the LE staging CA, installs nothing
-.\Invoke-AcmeExchangeCert.ps1 -Renew            # issue and install
-.\Invoke-AcmeExchangeCert.ps1 -InstallTask      # renew every day by itself
-.\Invoke-AcmeExchangeCert.ps1 -Status
-```
-
-For the **Azure** provider, the wizard signs you in with a **device code** (sign in from any
-device, no browser needed on the server). Use an account that is **Global Administrator** (to
-create the app registration) and **Owner** of the subscription that hosts the DNS zone (to create
-the custom role and assignment). After setup, none of those rights are needed anymore: the renewal
-job uses only the app's certificate credential with TXT-record rights on the zone.
 
 ## Importing a PFX instead of using ACME
 
@@ -272,7 +321,8 @@ Submit-Renewal                      (Posh-ACME renews only inside the renewal wi
        issuer+subject; the script clears those references for the removal, waits for AD
        replication, and restores them in a finally block
    backup PFX (last N kept), event log 9000, success mail
-any failure -> event log 9001, error mail, old certificate stays bound, exit 1
+any failure -> event log 9001, error mail, exit 1; no old certificate is removed if installing fails,
+               servers that were already done keep the new one
 ```
 
 ### Default SMTP certificate
@@ -365,15 +415,6 @@ per-user vs. AllUsers module problem - the SYSTEM scheduled task uses the same b
 copy. If the bundle is ever missing, the script falls back to an installed Posh-ACME.
 See `THIRD-PARTY-NOTICES.md`.
 
-## Requirements
-
-* Windows PowerShell 5.1 on an Exchange 2016/2019/SE mailbox server, elevated
-* No module installation required (Posh-ACME is bundled under `lib/`)
-* Outbound HTTPS to Let's Encrypt and your DNS provider's API (for **Azure**:
-  `login.microsoftonline.com`, `management.azure.com`, `graph.microsoft.com`)
-* DNS zone(s) hosted at a supported provider (Azure DNS, Cloudflare, Route 53, GoDaddy,
-  DigitalOcean, IONOS)
-
 ## Complete removal (fresh start)
 
 To undo everything and start as if the tool had never run:
@@ -385,8 +426,8 @@ To undo everything and start as if the tool had never run:
 
 It signs you in interactively (Global Administrator / Owner) and removes the Entra app registration
 and service principal, the role assignment(s) on the zone(s), the custom role, the local auth
-certificate, the scheduled task and `POSHACME_HOME`, and moves the state folder aside as a
-timestamped backup. The certificate already bound on the Exchange servers is left in place (so TLS
+certificate, the scheduled task and `POSHACME_HOME`, moves the state folder aside as a
+timestamped backup and deletes `config.json`. If the Azure part fails, folder and `config.json` stay for another try. The certificate already bound on the Exchange servers is left in place (so TLS
 keeps working); a fresh `-Setup` + `-Renew` installs a new one. Non-Azure providers only have the
 local parts to remove.
 

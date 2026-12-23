@@ -453,10 +453,10 @@ function Get-DeviceCodeToken {
     $copied = $false
     try { Set-Clipboard -Value $dc.user_code -ErrorAction Stop; $copied = $true }
     catch { try { $dc.user_code | clip.exe; $copied = $true } catch { } }
-    Write-Host ("  Code : {0}   {1}" -f $dc.user_code, $(if ($copied) { '(in die Zwischenablage kopiert / copied to clipboard)' } else { '' })) -ForegroundColor Cyan
+    Write-Host ("  Code : {0}   {1}" -f $dc.user_code, $(if ($copied) { '(copied to clipboard)' } else { '' })) -ForegroundColor Cyan
     Write-Host ("  URL  : {0}" -f $dc.verification_uri) -ForegroundColor Cyan
-    try { Start-Process $dc.verification_uri | Out-Null; Write-Host '  (Browser wird geoeffnet / opening browser ...)' -ForegroundColor DarkGray }
-    catch { Write-Host '  (Browser konnte nicht automatisch geoeffnet werden - URL bitte manuell aufrufen)' -ForegroundColor DarkGray }
+    try { Start-Process $dc.verification_uri | Out-Null; Write-Host '  (opening browser ...)' -ForegroundColor DarkGray }
+    catch { Write-Host '  (The browser could not be opened - please open the URL yourself)' -ForegroundColor DarkGray }
     Write-Host ''
     $deadline = (Get-Date).AddSeconds($dc.expires_in)
     while ((Get-Date) -lt $deadline) {
