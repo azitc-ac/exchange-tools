@@ -588,7 +588,35 @@ function New-TestRunspace {
     }
     [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace($iss)
 }
-$script:SharedFunctions = @('Test-ExoTokenUrl')
+
+# True if the URL points to the mail domain itself or to a host below it.
+function Test-HostInDomain {
+    param([string]$Url, [string]$Domain)
+    $u = $null
+    if (-not $Domain -or -not [Uri]::TryCreate($Url, [UriKind]::Absolute, [ref]$u)) { return $false }
+    $u.Host -eq $Domain -or $u.Host.EndsWith(".$Domain", [StringComparison]::OrdinalIgnoreCase)
+}
+
+# What an HTTP 200 answer of an AutoDiscover URL really is. A web page and an AutoDiscover
+# error also come with status 200. Kind: settings, redirectAddr, redirectUrl, error, invalid.
+function Get-AutodiscoverAnswer {
+    param([string]$Body)
+    $xd = New-Object System.Xml.XmlDocument
+    $xd.XmlResolver = $null
+    try { $xd.LoadXml($Body) } catch { return @{ Kind = 'invalid'; Text = 'the answer is not an AutoDiscover response' } }
+    if ($xd.DocumentElement.LocalName -ne 'Autodiscover') { return @{ Kind = 'invalid'; Text = 'the answer is not an AutoDiscover response' } }
+    $read = { param($name) $n = $xd.SelectSingleNode("//*[local-name()='$name']"); if ($n) { $n.InnerText.Trim() } }
+    if ($xd.SelectSingleNode("//*[local-name()='Error']")) {
+        return @{ Kind = 'error'; Text = "the server reports AutoDiscover error $(& $read 'ErrorCode') $(& $read 'Message')".Trim() }
+    }
+    foreach ($k in @{ Kind = 'redirectAddr'; Node = 'RedirectAddr' }, @{ Kind = 'redirectUrl'; Node = 'RedirectUrl' }) {
+        $target = & $read $k.Node
+        if ($target -and "$(& $read 'Action')" -eq $k.Kind) { return @{ Kind = $k.Kind; Text = $target } }
+    }
+    if ($xd.SelectSingleNode("//*[local-name()='Protocol']")) { return @{ Kind = 'settings'; Text = '' } }
+    @{ Kind = 'invalid'; Text = 'the response holds no settings' }
+}
+$script:SharedFunctions = @('Test-ExoTokenUrl', 'Test-HostInDomain', 'Get-AutodiscoverAnswer')
 
 function Show-EndpointTestDialog {
     param($Title, $Entries, $AuthHeader, $UseWinAuth, $NetCred, $IgnoreCert, $Owner, $CsvName = 'endpoint-tests.csv')
@@ -957,7 +985,7 @@ $script:TestScript = {
     # HTTP POST → @{Code; Body; Location; WwwAuth; Error}
     # Pass $authHeader to override credentials with an explicit Authorization value (e.g. Bearer token)
     $doPost = {
-        param([string]$url, [string]$authHeader = '')
+        param([string]$url, [string]$authHeader = '', [bool]$anonymous = $false)
         if ($authHeader -ne '' -and -not (Test-ExoTokenUrl $url)) {
             return @{ Code = -1; Body = $null; Location = $null; WwwAuth = $null
                       Error = 'The Exchange Online token is not sent to this host.' }
@@ -975,6 +1003,8 @@ $script:TestScript = {
             $req.Headers["X-ClientCanHandle"]    = "Negotiate"
             if ($authHeader -ne '') {
                 $req.Headers["Authorization"] = $authHeader
+            } elseif ($anonymous) {
+                # no sign-in for this host
             } elseif ($useWinAuth) {
                 $req.UseDefaultCredentials = $true
             } elseif ($netCred) {
@@ -986,6 +1016,7 @@ $script:TestScript = {
             try {
                 $resp = $req.GetResponse()
                 $code = [int]$resp.StatusCode
+                $loc  = $resp.Headers["Location"]   # 3xx arrives here, not as an exception
                 $body = $null
                 if ($code -eq 200) {
                     $rs   = $resp.GetResponseStream()
@@ -994,7 +1025,7 @@ $script:TestScript = {
                     $rdr.Close()
                 }
                 $resp.Close()
-                return @{ Code = $code; Body = $body; Location = $null; WwwAuth = $null; Error = $null }
+                return @{ Code = $code; Body = $body; Location = $loc; WwwAuth = $null; Error = $null }
             } catch [System.Net.WebException] {
                 $ex = $_.Exception
                 if ($ex.Response) {
@@ -1445,83 +1476,105 @@ $script:TestScript = {
         }
     }
 
-    # Try one AutoDiscover POST URL; returns XML string on 200, $null otherwise
+    # A redirect may name any host. Windows sign-in or a password only goes there after a
+    # question, like in Outlook, unless the host belongs to the mail domain.
+    $trustedHosts = @{}
+    $askRedirect = {
+        param([string]$hostName)
+        $owner = New-Object System.Windows.Forms.Form
+        $owner.TopMost = $true
+        $answer = [System.Windows.Forms.MessageBox]::Show($owner,
+            "AutoDiscover for $domain redirects to another host:`n`n$hostName`n`nSend your sign-in to this host?",
+            "AutoDiscover redirect", [System.Windows.Forms.MessageBoxButtons]::YesNo,
+            [System.Windows.Forms.MessageBoxIcon]::Warning, [System.Windows.Forms.MessageBoxDefaultButton]::Button2)
+        $owner.Dispose()
+        $answer -eq [System.Windows.Forms.DialogResult]::Yes
+    }
+    $mayAuthenticate = {
+        param([string]$target)
+        if (-not $useWinAuth -and -not $netCred) { return $true }   # nothing would be sent
+        if ((Test-HostInDomain $target $domain) -or (Test-ExoTokenUrl $target)) { return $true }
+        $h = ([Uri]$target).Host
+        if (-not $trustedHosts.ContainsKey($h)) { $trustedHosts[$h] = [bool](& $askRedirect $h) }
+        $trustedHosts[$h]
+    }
+
+    # Try one AutoDiscover URL and follow its redirects (at most 5, HTTPS only). Returns the XML
+    # only if it really holds an AutoDiscover answer for the mailbox, $null otherwise.
+    # $foreign: the URL itself comes from a redirect or from DNS, not from the mail domain.
     $tryUrl = {
-        param([string]$url)
-        & $logLine "AutoDiscover via $url starting."
-        $res = & $doPost $url
+        param([string]$url, [bool]$foreign = $false)
+        $current = $url
+        $seen    = @{}
+        for ($hop = 0; $hop -le 5; $hop++) {
+            if ($sync.Cancel) { return $null }
+            if ($seen.ContainsKey($current)) { & $logLine "Redirect loop at $current, stopped."; return $null }
+            $seen[$current] = $true
 
-        if ($res.Code -eq 200) {
-            & $logLine "GetLastError=0; httpStatus=200."
-            & $logLine "AutoDiscover via $url succeeded."
-            return $res.Body
-        }
-
-        if ($res.Code -ge 0) {
+            & $logLine "AutoDiscover via $current starting."
+            $anonymous = ($foreign -or $hop -gt 0) -and -not (& $mayAuthenticate $current)
+            if ($anonymous) { & $logLine "  Sent without sign-in: $(([Uri]$current).Host) does not belong to $domain." }
+            $res = & $doPost $current '' $anonymous
+            if ($res.Code -lt 0) { & $logLine "AutoDiscover via $current failed: $($res.Error)"; return $null }
             & $logLine "GetLastError=0; httpStatus=$($res.Code)."
-        } else {
-            & $logLine "AutoDiscover via $url failed: $($res.Error)"
-            return $null
-        }
 
-        if ($res.Code -eq 301 -or $res.Code -eq 302) {
-            $loc = $res.Location
-            if ($loc) { & $logLine "URL redirect to $loc at AutoDiscover." }
-            if ($loc -and $loc -match '^https://' -and $loc -match 'autodiscover') {
-                # Redirect points directly at an autodiscover endpoint — follow it
-                & $logLine "Redirect check for $loc starting."
-                $res2 = & $doPost $loc
-                if ($res2.Code -ge 0) { & $logLine "GetLastError=0; httpStatus=$($res2.Code)." }
-                if ($res2.Code -eq 200) {
-                    & $logLine "AutoDiscover via $loc succeeded."
-                    return $res2.Body
+            if ($res.Code -eq 401) {
+                if ($res.WwwAuth) {
+                    & $logLine "  WWW-Authenticate: $($res.WwwAuth)"
+                } else {
+                    & $logLine "  WWW-Authenticate: (not present)"
                 }
-                & $logLine "Redirect check for $loc failed (0x800C8209)."
-            } elseif ($loc) {
-                # Non-autodiscover redirect target — GET to verify it's a real endpoint
-                & $logLine "Redirect check for $loc starting."
-                $res2 = & $doGet $loc
-                if ($res2.Code -ge 0) { & $logLine "GetLastError=0; httpStatus=$($res2.Code)." }
-                & $logLine "Redirect check for $loc failed (0x800C8209)."
-            }
-            & $logLine "AutoDiscover via $url failed (0x800C8204)."
-            return $null
-        }
-
-        if ($res.Code -eq 401) {
-            if ($res.WwwAuth) {
-                & $logLine "  WWW-Authenticate: $($res.WwwAuth)"
-            } else {
-                & $logLine "  WWW-Authenticate: (not present)"
-            }
-            $hasBearerChallenge = $res.WwwAuth -and $res.WwwAuth -match 'Bearer'
-            if ($tryModernAuth -and (Test-ExoTokenUrl $url)) {
-                if (-not $hasBearerChallenge) {
-                    & $logLine "  O365 endpoint detected — attempting Modern Auth proactively (Bearer not advertised)."
-                }
-                & $logLine "Modern Auth: initiating OAuth2 Authorization Code Flow…"
-                $token = & $getToken $res.WwwAuth
-                if ($token) {
-                    & $logLine "Retrying AutoDiscover with Bearer token."
-                    $res2 = & $doPost $url $token
-                    if ($res2.Code -ge 0) { & $logLine "GetLastError=0; httpStatus=$($res2.Code)." }
-                    if ($res2.Code -eq 200) {
-                        & $logLine "AutoDiscover via $url succeeded (Modern Auth)."
-                        return $res2.Body
+                $hasBearerChallenge = $res.WwwAuth -and $res.WwwAuth -match 'Bearer'
+                $token = $null
+                if ($tryModernAuth -and (Test-ExoTokenUrl $current)) {
+                    if (-not $hasBearerChallenge) {
+                        & $logLine "  O365 endpoint detected — attempting Modern Auth proactively (Bearer not advertised)."
                     }
-                    & $logLine "AutoDiscover via $url failed after Modern Auth (httpStatus=$($res2.Code))."
+                    & $logLine "Modern Auth: initiating OAuth2 sign-in…"
+                    $token = & $getToken $res.WwwAuth
+                } elseif ($tryModernAuth -and $hasBearerChallenge) {
+                    & $logLine "  Bearer offered, but this is not an Exchange Online host: the Exchange Online token is not sent there."
+                } elseif ($tryModernAuth) {
+                    & $logLine "  No Bearer challenge — HMA/OAuth2 not offered by this endpoint."
+                }
+                if (-not $token) { & $logLine "AutoDiscover via $current failed (0x800C820E)."; return $null }
+                & $logLine "Retrying AutoDiscover with Bearer token."
+                $res = & $doPost $current $token
+                if ($res.Code -lt 0) { & $logLine "AutoDiscover via $current failed: $($res.Error)"; return $null }
+                & $logLine "GetLastError=0; httpStatus=$($res.Code)."
+            }
+
+            $next = $null
+            if ($res.Code -eq 200) {
+                $answer = Get-AutodiscoverAnswer $res.Body
+                if ($answer.Kind -eq 'settings') { & $logLine "AutoDiscover via $current succeeded."; return $res.Body }
+                if ($answer.Kind -eq 'redirectAddr') {
+                    & $logLine "AutoDiscover via $current redirects the mailbox to the address $($answer.Text)."
+                    $sync.RedirectAddr = $answer.Text
+                    return $res.Body
+                }
+                if ($answer.Kind -ne 'redirectUrl') {
+                    & $logLine "AutoDiscover via $current failed: HTTP 200, but $($answer.Text)."
                     return $null
                 }
-            } elseif ($tryModernAuth -and $hasBearerChallenge) {
-                & $logLine "  Bearer offered, but this is not an Exchange Online host: the Exchange Online token is not sent there."
-            } elseif ($tryModernAuth) {
-                & $logLine "  No Bearer challenge — HMA/OAuth2 not offered by this endpoint."
+                $next = $answer.Text
+            } elseif ($res.Code -in 301, 302, 303, 307, 308) {
+                $next = $res.Location
+                if (-not $next) { & $logLine "AutoDiscover via $current failed: redirect without a target."; return $null }
+            } else {
+                & $logLine "AutoDiscover via $current failed (httpStatus=$($res.Code))."
+                return $null
             }
-            & $logLine "AutoDiscover via $url failed (0x800C820E)."
-            return $null
-        }
 
-        & $logLine "AutoDiscover via $url failed (httpStatus=$($res.Code))."
+            $u = $null
+            if (-not [Uri]::TryCreate([Uri]$current, $next, [ref]$u) -or $u.Scheme -ne 'https') {
+                & $logLine "Redirect to $next is not followed: only HTTPS targets are allowed."
+                return $null
+            }
+            $current = $u.AbsoluteUri
+            & $logLine "Redirect to $current."
+        }
+        & $logLine "AutoDiscover via $url failed: too many redirects."
         return $null
     }
 
@@ -1556,10 +1609,9 @@ $script:TestScript = {
                 foreach ($hit in $scpHits) {
                     $scpUrl = $hit.Properties["serviceBindingInformation"][0]
                     & $logLine "SCP record: $scpUrl"
-                    $res = & $doPost $scpUrl
-                    if ($res.Code -ge 0) { & $logLine "GetLastError=0; httpStatus=$($res.Code)." }
-                    if ($res.Code -eq 200) {
-                        $foundXml = $res.Body
+                    if ($scpUrl -notmatch '^https?://') { & $logLine "  Not a web address, skipped."; continue }
+                    $foundXml = & $tryUrl $scpUrl
+                    if ($foundXml) {
                         & $logLine "Local AutoDiscover via SCP succeeded."
                         break
                     }
@@ -1598,14 +1650,14 @@ $script:TestScript = {
         if ($res.Code -ge 0) { & $logLine "GetLastError=0; httpStatus=$($res.Code)." }
         if ($res.Location -and $res.Location -match '^https://') {
             & $logLine "Redirect to $($res.Location) found."
-            $res2 = & $doPost $res.Location
-            if ($res2.Code -ge 0) { & $logLine "GetLastError=0; httpStatus=$($res2.Code)." }
-            if ($res2.Code -eq 200) {
-                $foundXml = $res2.Body
+            $foundXml = & $tryUrl $res.Location $true
+            if ($foundXml) {
                 & $logLine "AutoDiscover via HTTP redirect succeeded."
             } else {
                 & $logLine "Redirect check for $rdUrl failed (0x80004005)."
             }
+        } elseif ($res.Code -lt 0) {
+            & $logLine "Redirect check for $rdUrl failed: $($res.Error)"
         } else {
             & $logLine "Redirect check for $rdUrl failed (0x80004005)."
         }
@@ -1622,10 +1674,8 @@ $script:TestScript = {
                 if (-not $srv.NameTarget) { continue }
                 $srvUrl = "https://$($srv.NameTarget):$($srv.Port)/autodiscover/autodiscover.xml"
                 & $logLine "DNS SRV: $($srv.NameTarget):$($srv.Port)"
-                $res = & $doPost $srvUrl
-                if ($res.Code -ge 0) { & $logLine "GetLastError=0; httpStatus=$($res.Code)." }
-                if ($res.Code -eq 200) {
-                    $foundXml = $res.Body
+                $foundXml = & $tryUrl $srvUrl $true
+                if ($foundXml) {
                     $srvHit   = $true
                     & $logLine "AutoDiscover via DNS SRV succeeded."
                     break
@@ -1711,8 +1761,14 @@ function Complete-Test {
         }
         $lvwResults.EndUpdate()
 
-        $form.Text = "Test E-Mail AutoConfiguration  —  OK"
-        $rtbLog.AppendText("`r`nAutoDiscover completed successfully.`r`n")
+        $redirectAddr = $script:CurrentSync.RedirectAddr
+        if ($redirectAddr) {
+            $form.Text = "Test E-Mail AutoConfiguration  —  Redirected to $redirectAddr"
+            $rtbLog.AppendText("`r`nNo settings yet: the server redirects this mailbox to $redirectAddr. Enter that address and test again.`r`n")
+        } else {
+            $form.Text = "Test E-Mail AutoConfiguration  —  OK"
+            $rtbLog.AppendText("`r`nAutoDiscover completed successfully.`r`n")
+        }
         if ($rows.Count -gt 0) { $tabCtrl.SelectedTab = $tabResults }
         else                    { $tabCtrl.SelectedTab = $tabXml }
     } else {
@@ -2222,6 +2278,7 @@ $btnTest.Add_Click({
         Pct             = 0
         LastToken       = $null
         LastTokenExpiry = $null
+        RedirectAddr    = $null
         Queue           = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
     })
     $script:CurrentSync = $sync
@@ -2806,10 +2863,11 @@ $script:HybridTestScript = {
             try {
                 $rp   = $req.GetResponse()
                 $code = [int]$rp.StatusCode
+                $loc  = $rp.Headers["Location"]
                 $rdr  = New-Object System.IO.StreamReader($rp.GetResponseStream())
                 $body = $rdr.ReadToEnd(); $rdr.Close()
                 $rp.Close()
-                return @{ Code = $code; WwwAuth = $null; Location = $null; Body = $body; Error = $null }
+                return @{ Code = $code; WwwAuth = $null; Location = $loc; Body = $body; Error = $null }
             } catch [System.Net.WebException] {
                 $ex = $_.Exception
                 if ($ex.Response) {
@@ -2944,12 +3002,21 @@ $script:HybridTestScript = {
             $res = & $doAdPost $u
             if ($res.Code -ge 0) { & $logLine "GetLastError=0; httpStatus=$($res.Code)." }
             else                 { & $logLine "AutoDiscover via $u failed: $($res.Error)" }
-            if ($res.Code -eq 200 -and $res.Body) { $adBody = $res.Body; break }
-            if (($res.Code -eq 301 -or $res.Code -eq 302) -and $res.Location -match '^https://') {
+            if ($res.Code -in 301, 302, 303, 307, 308 -and $res.Location) {
                 & $logLine "Redirect to $($res.Location)."
-                $res2 = & $doAdPost $res.Location
-                if ($res2.Code -ge 0) { & $logLine "GetLastError=0; httpStatus=$($res2.Code)." }
-                if ($res2.Code -eq 200 -and $res2.Body) { $adBody = $res2.Body; break }
+                # The request carries the sign-in, so only a host of the mail domain is followed.
+                if ($res.Location -notmatch '^https://' -or -not (Test-HostInDomain $res.Location $domain)) {
+                    & $logLine "  Not followed: no HTTPS host of $domain. Enter the MRS endpoint FQDN by hand if this host is right."
+                    continue
+                }
+                $res = & $doAdPost $res.Location
+                if ($res.Code -ge 0) { & $logLine "GetLastError=0; httpStatus=$($res.Code)." }
+                else                 { & $logLine "  failed: $($res.Error)" }
+            }
+            if ($res.Code -eq 200) {
+                $answer = Get-AutodiscoverAnswer $res.Body
+                if ($answer.Kind -eq 'settings') { $adBody = $res.Body; break }
+                & $logLine "  HTTP 200, but no settings: $($answer.Kind) $($answer.Text)"
             }
         }
 
@@ -3933,6 +4000,30 @@ function Add-FbWhereToLook {
     }
 }
 
+# EWS <t:TimeZone> element for a Windows time zone. The answer uses this zone, so it has to be
+# the one of the calendar the times are compared with. Bias = minutes to add to get UTC.
+function Get-EwsTimeZoneXml {
+    param([TimeZoneInfo]$Zone = [TimeZoneInfo]::Local, [datetime]$Date = (Get-Date).Date)
+    $bias = -[int]$Zone.BaseUtcOffset.TotalMinutes
+    $rule = $Zone.GetAdjustmentRules() | Where-Object { $_.DateStart -le $Date.Date -and $_.DateEnd -ge $Date.Date } | Select-Object -First 1
+    $part = {
+        param([string]$Name, [int]$Minutes, $Transition)
+        $month = 1; $order = 1; $day = 'Sunday'; $time = '00:00:00'
+        if ($Transition) {
+            $month = $Transition.Month
+            $time  = $Transition.TimeOfDay.ToString('HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+            if ($Transition.IsFixedDateRule) {
+                $d = New-Object datetime $Date.Year, $Transition.Month, $Transition.Day
+                $order = [int][math]::Ceiling($d.Day / 7); $day = "$($d.DayOfWeek)"
+            } else { $order = $Transition.Week; $day = "$($Transition.DayOfWeek)" }
+        }
+        "<t:$Name><t:Bias>$Minutes</t:Bias><t:Time>$time</t:Time><t:DayOrder>$order</t:DayOrder><t:Month>$month</t:Month><t:DayOfWeek>$day</t:DayOfWeek></t:$Name>"
+    }
+    $standard = $null; $daylight = $null; $delta = 0
+    if ($rule) { $standard = $rule.DaylightTransitionEnd; $daylight = $rule.DaylightTransitionStart; $delta = -[int]$rule.DaylightDelta.TotalMinutes }
+    "<t:TimeZone><t:Bias>$bias</t:Bias>$(& $part 'StandardTime' 0 $standard)$(& $part 'DaylightTime' $delta $daylight)</t:TimeZone>"
+}
+
 # Build a standard EWS GetUserAvailability (SOAP 1.1) request for one target.
 function New-FreeBusySoap {
     param([string]$Target)
@@ -3944,10 +4035,7 @@ function New-FreeBusySoap {
         '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types" xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages">' +
         '<soap:Header><t:RequestServerVersion Version="Exchange2013"/></soap:Header>' +
         '<soap:Body><m:GetUserAvailabilityRequest>' +
-        '<t:TimeZone><t:Bias>0</t:Bias>' +
-        '<t:StandardTime><t:Bias>0</t:Bias><t:Time>03:00:00</t:Time><t:DayOrder>5</t:DayOrder><t:Month>10</t:Month><t:DayOfWeek>Sunday</t:DayOfWeek></t:StandardTime>' +
-        '<t:DaylightTime><t:Bias>-60</t:Bias><t:Time>02:00:00</t:Time><t:DayOrder>5</t:DayOrder><t:Month>3</t:Month><t:DayOfWeek>Sunday</t:DayOfWeek></t:DaylightTime>' +
-        '</t:TimeZone>' +
+        (Get-EwsTimeZoneXml) +
         '<m:MailboxDataArray><t:MailboxData><t:Email><t:Address>' + $Target + '</t:Address></t:Email>' +
         '<t:AttendeeType>Required</t:AttendeeType><t:ExcludeConflicts>false</t:ExcludeConflicts></t:MailboxData></m:MailboxDataArray>' +
         '<t:FreeBusyViewOptions><t:TimeWindow><t:StartTime>' + $s + '</t:StartTime><t:EndTime>' + $e + '</t:EndTime></t:TimeWindow>' +
@@ -3967,6 +4055,7 @@ function Invoke-FreeBusyProbe {
     $wh = $null
     Add-FbLog "POST $EwsUrl" 'step'
     Add-FbLog "  SOAP action : GetUserAvailability (Exchange2013), target = $Target, window = 7 days, view = DetailedMerged" 'dim'
+    Add-FbLog "  Time zone    : $([TimeZoneInfo]::Local.DisplayName) — all times below are local times of this computer" 'dim'
     switch ($Mode) {
         'bearer' { Add-FbLog "  Authorization: Bearer token (OAuth2, length $($Token.Length))" 'dim' }
         default  {
@@ -4074,7 +4163,11 @@ function Get-OnPremEwsUrl {
                     Add-FbLog "  EwsUrl = $($Matches[1])" 'ok'
                     return $Matches[1]
                 }
-                Add-FbLog "  200 but no EwsUrl element in the response." 'warn'
+                $answer = Get-AutodiscoverAnswer $resp
+                Add-FbLog "  200 but no EwsUrl element in the response: $($answer.Kind) $($answer.Text)" 'warn'
+            } elseif ($st -ge 300 -and $st -lt 400) {
+                $to = try { "$($wh.GetResponseHeader('Location'))" } catch { '' }
+                Add-FbLog "  Redirect to $to, not followed because the request carries your Windows sign-in." 'warn'
             }
         } catch {
             Add-FbLog "  POST $u" 'dim'
@@ -4313,7 +4406,7 @@ function Add-FbRow {
     $tip = "$Ctx"
     if ($R.ViewType)   { $tip += "`r`nView: $($R.ViewType)" }
     if ($R.SlotsTotal -gt 0) { $tip += "`r`nBusy hours (next 7 days): $($R.SlotsBusy) of $($R.SlotsTotal)" }
-    if ($R.EventCount -gt 0) { $tip += "`r`nAppointments ($($R.EventCount)):`r`n$($R.Events)" }
+    if ($R.EventCount -gt 0) { $tip += "`r`nAppointments ($($R.EventCount)), local time of this computer:`r`n$($R.Events)" }
     if ($R.Merged)     { $tip += "`r`nFree/Busy map: $($R.Merged)" }
     $tip += "`r`n`r`n--- raw response ---`r`n$($R.Raw)"
     $it.ToolTipText = $tip

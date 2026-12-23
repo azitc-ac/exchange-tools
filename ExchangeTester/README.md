@@ -52,9 +52,13 @@ When **Use SCP** is checked (default on domain-joined machines), the tool runs i
 | 2 | HTTPS POST | `https://outlook.office365.com/autodiscover/autodiscover.xml` |
 | 3 | HTTPS POST | `https://<domain>/autodiscover/autodiscover.xml` |
 | 4 | HTTPS POST | `https://autodiscover.<domain>/autodiscover/autodiscover.xml` |
-| 4a | Redirect follow | If step 3 or 4 returns 301/302 |
+| 4a | Redirect follow | If a step answers with an HTTP redirect or with `redirectUrl` |
 | 5 | HTTP redirect | `http://autodiscover.<domain>/autodiscover/autodiscover.xml` |
 | 6 | DNS SRV | `_autodiscover._tcp.<domain>` |
+
+A step only counts as a success if the answer really holds AutoDiscover settings. A web page or an AutoDiscover error with HTTP 200 is logged as a failure, and the next step runs. If the server redirects the mailbox to another **address** (`redirectAddr`, common for mailboxes moved to Exchange Online), the title shows that address; enter it and test again.
+
+Redirects are followed over HTTPS only, at most five in a row. If the target does not belong to the mail domain, the tool asks before it sends a password or your Windows sign-in there; with **No** the request goes out without sign-in.
 
 Each step is logged with HTTP status codes identical to Outlook's protocol log (`GetLastError=0; httpStatus=401.` etc.). The request sends `X-MapiHttpCapability: 1`, so Exchange returns the **MAPI/HTTP** (`mapiHttp`) protocol block with the MailStore and AddressBook URLs, just like Outlook.
 
@@ -206,6 +210,7 @@ The **Log** tab records every step with a timestamp, colour-coded by outcome:
 14:21:04  Direction A - On-Prem -> EXO: the on-prem server looks up the EXO mailbox
 14:21:04  POST https://mail.contoso.com/EWS/Exchange.asmx
 14:21:04    SOAP action : GetUserAvailability (Exchange2013), target = user@contoso.onmicrosoft.com, window = 7 days, view = DetailedMerged
+14:21:04    Time zone    : (UTC+01:00) Amsterdam, Berlin, Bern, Rome, Stockholm, Vienna - all times below are local times of this computer
 14:21:04    Authorization: logged-in Windows user, SetAutoLogonPolicy(0) - NTLM/Negotiate via WinHTTP (handles Extended Protection)
 14:21:05    GetLastError=0; httpStatus=200. OK  (412 ms, 8214 bytes)
 14:21:05    Server header: Microsoft-IIS/10.0
