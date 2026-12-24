@@ -42,10 +42,12 @@ $modul = New-Module -Name DkAttrappe -ArgumentList (, $namen) {
         Invoke-Expression "function script:$n { [CmdletBinding()] param([Parameter(ValueFromRemainingArguments)]`$Rest) Antwort '$n' `$Rest }"
     }
     function script:Antwort($Name, $Rest) {
+        # Wie die Exchange-Verwaltungsshell: ein ganzes Objekt gilt nicht als -Identity
+        foreach ($w in $Rest) { if ($null -ne $w -and $w.PSObject.BaseObject -is [Management.Automation.PSCustomObject]) { $global:Dk.Objekte += "$Name "; Write-Error 'Objekt als Identity'; return } }
         if ($global:Dk.Kaputt -contains $Name) { Write-Error 'RPC-Fehler'; return }
         if ($global:Dk.Listen -and $Name -ne 'Get-PSSnapin') {
             # Jede Abfrage liefert Text, Feld und Sammlung, wie es die echten Objekte tun.
-            [pscustomobject]@{ Name = 'Contoso'; DomainName = 'contoso.example'; Identity = 'Contoso\Posteingang'; Alias = 'eva'; UserPrincipalName = 'eva@contoso.example'
+            [pscustomobject]@{ Name = 'Contoso'; DistinguishedName = 'CN=eva,DC=contoso'; RecipientTypeDetails = 'RoomMailbox'; ArchiveName = 'Archiv'; TotalItemSize = '1.5 GB (1,610,612,736 bytes)'; DomainName = 'contoso.example'; Identity = 'Contoso\Posteingang'; Alias = 'eva'; UserPrincipalName = 'eva@contoso.example'
                 PrimarySmtpAddress = 'eva@contoso.example'; ParentPath = '\'; MailEnabled = $true; User = 'CONTOSO\anna'; Trustee = 'CONTOSO\anna'; Thumbprint = 'AB12'
                 AccessRights = @('FullAccess', 'ReadPermission'); ExtendedRights = @('Send-As', 'Receive-As'); GrantSendOnBehalfTo = @('anna', 'bert'); EmailAddresses = [Collections.Generic.List[string]]@('smtp:a@contoso.example', 'smtp:b@contoso.example')
                 ManagedBy = @('anna', 'bert'); Bindings = @('0.0.0.0:25', '[::]:25'); Leer = $null; Zahl = 7 }
@@ -54,7 +56,8 @@ $modul = New-Module -Name DkAttrappe -ArgumentList (, $namen) {
         switch ($Name) {
             'Get-PSSnapin'           { if (-not $global:Dk.OhneSnapin) { 'geladen' } }
             'Get-ADServerSettings'   { [pscustomobject]@{ ViewEntireForest = $false } }
-            'Get-RecipientPermission' { $global:Dk.SendAs = "$Rest" }
+            'Get-MailboxPermission'  { foreach ($u in 'NT AUTHORITY\SELF', 'CONTOSO\itself') { [pscustomobject]@{ Identity = 'eva'; User = $u; IsInherited = $false; AccessRights = @('FullAccess') } } }
+            'Get-ADPermission'       { $global:Dk.SendAs = "$Rest"; foreach ($u in 'NT AUTHORITY\SELF', 'NT-AUTORITÄT\SELBST', 'CONTOSO\itself') { [pscustomobject]@{ Identity = 'eva'; User = $u; IsInherited = $false; Deny = $false; ExtendedRights = @('Send-As') } }; [pscustomobject]@{ Identity = 'eva'; User = 'CONTOSO\nurlesen'; ExtendedRights = @('Receive-As') } }
             'Get-OrganizationConfig' { [pscustomobject]@{ Name = 'Contoso' } }
             'Get-AcceptedDomain'     { [pscustomobject]@{ Name = 'contoso'; DomainName = 'contoso.example'; DomainType = 'Authoritative'; Default = $true } }
             'Get-Mailbox'            { if (-not ($Rest -match 'GroupMailbox|PublicFolder|Archive')) { [pscustomobject]@{ UserPrincipalName = 'eva@contoso.example'; Alias = 'eva'; Name = 'eva'; DistinguishedName = 'CN=eva,DC=contoso'; RecipientTypeDetails = 'UserMailbox' } } }
@@ -71,13 +74,13 @@ $modul = New-Module -Name DkAttrappe -ArgumentList (, $namen) {
 Import-Module $modul -Global -Force
 # Wie in der Exchange-Verwaltungsshell: global gilt Continue, die Cmdlets im Modul sehen nur das.
 $global:ErrorActionPreference = 'Continue'
-function Lauf([hashtable]$Welt) {
+function Lauf([hashtable]$Welt, [hashtable]$Schalter = @{}) {
     $global:Dk = $Welt
     Set-Location $ort
     $ordner = Join-Path $ziel 'EXOnprem-Doku'
     if (Test-Path $ordner) { Remove-Item $ordner -Recurse -Force }
     $script:fehler = ''
-    $script:aus = try { & $skript 2>$null 3>$null 6>&1 | Out-String -Width 400 } catch { $script:fehler = $_.Exception.Message }
+    $script:aus = try { & $skript @Schalter 2>$null 3>$null 6>&1 | Out-String -Width 400 } catch { $script:fehler = $_.Exception.Message }
     $script:datei = @{}
     foreach ($f in Get-ChildItem $ordner -File -ErrorAction SilentlyContinue) { $script:datei[($f.Name -replace '^Contoso_|\.\w+$', '')] = [IO.File]::ReadAllText($f.FullName) }
 }
@@ -106,11 +109,13 @@ try {
     Lauf @{ Kaputt = @('Get-Mailbox'); Dns = 9003 }
     Check "Postfachabfrage scheitert: Hinweis statt Zeile in der Zusammenführung ($fehler)" ($datei['Mailboxes_Mailboxes'] -match 'NOT DETERMINED' -and "$($datei['Merged_MailboxesAndStatistics'])" -notmatch 'NOT DETERMINED')
 
-    Lauf @{ Dns = 9003; Listen = $true }
+    Lauf @{ Dns = 9003; Listen = $true } @{ includeMailboxFolderPermissions = $true; includeInboxRules = $true; includeMobileDevices = $true }
     Check "Abfragen mit Text, Feldern und Sammlungen: Lauf vollständig ($fehler)" ($fehler -eq '' -and $aus -match 'All done')
     $falsch = @($datei.Keys | Where-Object { $datei[$_] -match 'System\.(Object|String)\[\]|System\.Collections' } | Sort-Object)
     Check "keine der $($datei.Count) Ausgabedateien enthält einen Typnamen statt des Inhalts ($($falsch -join ', '))" ($datei.Count -gt 30 -and -not $falsch)
     $rc = $datei['Transport_ReceiveConnectors']
+    Check "kein Cmdlet bekommt ein ganzes Objekt als Kennung ($($global:Dk.Objekte))" (-not $global:Dk.Objekte -and $aus -match '\[Opt\] Mob' -and $datei['Recipients_ResourceMBX_CalendarProcessing'] -match 'eva@')
+    Check 'Größe in Byte auch aus dem Text der Verwaltungsshell' ($datei['Mailboxes_MailboxStatistics'] -match '"1610612736"' -and $datei['Merged_MailboxesAndStatistics'] -match '"3221225472"')
     Check 'Text und Listen stehen vollständig in der Datei' ($rc -match '"Contoso"' -and $rc -match '0\.0\.0\.0:25.+\[::\]:25' -and $rc -match 'smtp:a@contoso\.example.+smtp:b@contoso\.example')
 
     # Voraussetzungen, AD-Bereich, Rückfragen
@@ -121,11 +126,50 @@ try {
     Lauf @{ Dns = 9003 }
     Check 'ganze Gesamtstruktur, danach zurückgestellt' ($global:Dk.Bereich -eq 'True False ')
     Check 'SendAs über den eindeutigen Namen' ($global:Dk.SendAs -match 'CN=eva,DC=contoso')
+    Check 'Vollzugriff und SendAs: ohne SELF, andere Konten bleiben' (($datei['Mailboxes_FullAccess'] -match 'CONTOSO.itself') -and ($datei['Mailboxes_SendAs'] -match 'CONTOSO.itself') -and "$($datei['Mailboxes_FullAccess'])$($datei['Mailboxes_SendAs'])" -notmatch '\\(SELF|SELBST)"|nurlesen')
     Check 'ohne Bediener keine Frage' (-not $global:Dk.Fragen -and $aus -match 'All done')
     Lauf @{ Dns = 9003; Bediener = $true; Antworten = @('1') }
     Check 'Abfrage, Standard: ohne die langsamen Teile' ($aus -match 'Next time directly:\s+\.\\Get-ExchangeDocumentation\.ps1\s*\r?\n' -and $aus -notmatch '\[Opt\]')
     Lauf @{ Dns = 9003; Bediener = $true; Antworten = @('3', 'n', 'y', 'n') }
     Check 'Abfrage, Auswahl: nur der gewählte Teil' ($aus -match 'ps1 -includeInboxRules\s' -and $aus -match '\[Opt\] Inbox Rules' -and $aus -notmatch '\[Opt\] Mob')
+
+    # Nur Cmdlets, deren Verfügbarkeit in der jeweiligen Umgebung nachgeprüft ist (Exchange Server SE und
+    # Microsoft-Referenz). Ein neues Cmdlet erst dort nachschlagen, dann hier eintragen.
+    $geprueft = @{
+        'Get-ExchangeDocumentation' = @(
+            'Get-ADPermission', 'Get-ADServerSettings', 'Get-AcceptedDomain', 'Get-ActiveSyncVirtualDirectory', 'Get-AddressList',
+            'Get-AuthServer', 'Get-CalendarProcessing', 'Get-ClientAccessService', 'Get-DatabaseAvailabilityGroup',
+            'Get-DistributionGroup', 'Get-DistributionGroupMember', 'Get-DynamicDistributionGroup', 'Get-EcpVirtualDirectory',
+            'Get-EmailAddressPolicy', 'Get-ExchangeCertificate', 'Get-ExchangeServer', 'Get-FederationTrust', 'Get-GlobalAddressList',
+            'Get-HybridConfiguration', 'Get-IRMConfiguration', 'Get-InboxRule', 'Get-IntraOrganizationConnector', 'Get-JournalRule',
+            'Get-MailContact', 'Get-MailPublicFolder', 'Get-MailUser', 'Get-Mailbox', 'Get-MailboxDatabase',
+            'Get-MailboxFolderPermission', 'Get-MailboxFolderStatistics', 'Get-MailboxPermission', 'Get-MailboxStatistics',
+            'Get-MapiVirtualDirectory', 'Get-MobileDeviceMailboxPolicy', 'Get-MobileDeviceStatistics', 'Get-OabVirtualDirectory',
+            'Get-OfflineAddressBook', 'Get-OrganizationConfig', 'Get-OrganizationRelationship', 'Get-OwaMailboxPolicy',
+            'Get-OwaVirtualDirectory', 'Get-PowerShellVirtualDirectory', 'Get-PublicFolder', 'Get-PublicFolderClientPermission',
+            'Get-PublicFolderStatistics', 'Get-RMSTemplate', 'Get-ReceiveConnector', 'Get-RemoteDomain', 'Get-RetentionPolicy',
+            'Get-RetentionPolicyTag', 'Get-SendConnector', 'Get-TransportRule', 'Get-WebServicesVirtualDirectory',
+            'Set-ADServerSettings')
+        'Get-ExchangeOnlineDocumentation' = @(
+            'Get-AcceptedDomain', 'Get-AddressList', 'Get-CalendarProcessing', 'Get-ConnectionInformation', 'Get-DistributionGroup',
+            'Get-DistributionGroupMember', 'Get-DynamicDistributionGroup', 'Get-EXOMailbox', 'Get-EXOMailboxFolderPermission',
+            'Get-EXOMailboxFolderStatistics', 'Get-EXOMailboxPermission', 'Get-EXOMailboxStatistics', 'Get-EXORecipientPermission',
+            'Get-InboundConnector', 'Get-JournalRule', 'Get-MailContact', 'Get-MailPublicFolder', 'Get-MailUser', 'Get-Mailbox',
+            'Get-MailboxFolderPermission', 'Get-MailboxFolderStatistics', 'Get-MailboxPermission', 'Get-MailboxStatistics',
+            'Get-MobileDeviceMailboxPolicy', 'Get-OfflineAddressBook', 'Get-OrganizationConfig', 'Get-OrganizationRelationship',
+            'Get-OutboundConnector', 'Get-OwaMailboxPolicy', 'Get-PublicFolder', 'Get-PublicFolderClientPermission',
+            'Get-PublicFolderStatistics', 'Get-RecipientPermission', 'Get-RemoteDomain', 'Get-RetentionPolicy',
+            'Get-RetentionPolicyTag', 'Get-SharingPolicy', 'Get-TransportRule', 'Get-UnifiedGroup')
+    }
+    foreach ($n in 'Get-ExchangeDocumentation', 'Get-ExchangeOnlineDocumentation') {
+        $text = [IO.File]::ReadAllText((Join-Path $Quelle "$n.ps1"))
+        $b = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$null)
+        $selbst = @($b.FindAll({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object Name) + @('Get-Date', 'Get-Command', 'Get-Member', 'Get-ChildItem', 'Get-Content', 'Get-Item', 'Get-Process', 'Get-CimInstance', 'Get-Module', 'Get-PackageProvider', 'Get-PSSnapin', 'Get-Culture', 'Get-Location')
+        $benutzt = @($b.FindAll({ param($a) $a -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() }) +
+                   @($b.FindAll({ param($a) $a -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $a.Value -match '^Get-\w+$' }, $true) | ForEach-Object Value)
+        $offen = @($benutzt | Where-Object { $_ -match '^(Get|Set)-\w+$' -and $_ -notin $selbst -and $_ -notin $geprueft[$n] -and $_ -notmatch '^Set-(Location|Content|StrictMode)$' } | Sort-Object -Unique)
+        Check "${n}: jedes Cmdlet gibt es in dieser Umgebung ($($offen -join ', '))" (-not $offen)
+    }
 
     # Online-Skript: nur die MX-Schleife
     $on = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $Quelle 'Get-ExchangeOnlineDocumentation.ps1'), [ref]$null, [ref]$null)

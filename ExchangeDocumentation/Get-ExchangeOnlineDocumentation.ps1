@@ -749,7 +749,7 @@ function Get-EXOMailboxPermissions {
         # --- FullAccess ---
         try {
             $perms = & $cmdMbxPerm -Identity $mbxKey -ErrorAction Stop |
-                     Where-Object { ($_.User -notmatch "SELF") -and ($_.IsInherited -eq $false) }
+                     Where-Object { ($_.User -notmatch '(^|\\)SELF$') -and ($_.IsInherited -eq $false) }
             foreach ($p in $perms) {
                 $fullAccess.Add([pscustomobject]@{
                     UserPrincipalName  = [string]$user.UserPrincipalName
@@ -767,7 +767,7 @@ function Get-EXOMailboxPermissions {
         # --- SendAs ---
         try {
             $perms = & $cmdRcpPerm -Identity $rcpKey -AccessRights SendAs -ErrorAction Stop |
-                     Where-Object { $_.Trustee -notlike "SELF*" }
+                     Where-Object { $_.Trustee -notmatch '(^|\\)SELF$' }
             foreach ($p in $perms) {
                 $sendAs.Add([pscustomobject]@{
                     UserPrincipalName  = [string]$user.UserPrincipalName
@@ -1089,7 +1089,7 @@ function Get-EXOPublicFolderData {
             if ([string]::IsNullOrWhiteSpace($key)) { continue }
             try {
                 $perms = Get-RecipientPermission -Identity $key -AccessRights SendAs -ErrorAction Stop |
-                         Where-Object { $_.Trustee -notlike "SELF*" }
+                         Where-Object { $_.Trustee -notmatch '(^|\\)SELF$' }
                 foreach ($p in $perms) {
                     $pfSendAs.Add([pscustomobject]@{
                         PublicFolder = [string]$mpf.Name

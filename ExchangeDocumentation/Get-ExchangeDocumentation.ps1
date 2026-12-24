@@ -37,7 +37,7 @@ param(
 )
 
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.1.0'
+$script:Version = '1.1.1'
 
 # Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
 $script:ToolLanguage = 'en'
@@ -303,6 +303,26 @@ function Convert-BytesToSizeString {
     return "$s $($units[$i])"
 }
 
+function Get-EXKey {
+    # Unique text for -Identity. The Exchange Management Shell delivers copies of the objects, and no
+    # cmdlet accepts such a copy as identity. The name alone can be ambiguous.
+    param($InputObject)
+    foreach ($p in 'DistinguishedName', 'Guid', 'Identity') { if ("$($InputObject.$p)") { return "$($InputObject.$p)" } }
+}
+
+function ConvertTo-EXBytes {
+    # Size in bytes: from the object, or from its text "1.2 GB (1,234,567 bytes)" in the Exchange Management Shell.
+    param($Size)
+    if ("$Size" -match '\(([\d.,\s\u00A0\u202F'']+)\s*[Bb]ytes') { return [long]($Matches[1] -replace '\D') }
+    if ($Size -and $Size.Value -and $Size.Value.PSObject.Methods['ToBytes']) { return $Size.Value.ToBytes() }
+}
+
+function Test-EXSelf {
+    # Is this the account "SELF", which every mailbox has?
+    param($User)
+    return "$User" -match '(^|\\)(SELF|SELBST)$'
+}
+
 $script:QueryErrors = [ordered]@{}   # "query|message" -> query, message, count, first target
 
 function Add-EXQueryError {
@@ -374,7 +394,7 @@ function Get-MailboxFolderPermissionsForAllFolders {
     $special = "Top of Information Store","Oberste Ebene des Informationsspeichers",
                "Haut de la banque d'informations","Bovenste map van gegevensarchief"
 
-    $stats   = @(Invoke-EXQuery 'Get-MailboxFolderStatistics' { Get-MailboxFolderStatistics $Mailbox } $smtp)
+    $stats   = @(Invoke-EXQuery 'Get-MailboxFolderStatistics' { Get-MailboxFolderStatistics -Identity (Get-EXKey $Mailbox) } $smtp)
     $results = [System.Collections.Generic.List[PSObject]]::new()
     $total   = $stats.Count
     $i       = 0
@@ -573,8 +593,6 @@ Invoke-EXQuery 'Get-AuthServer' { Get-AuthServer } |
     ConvertTo-FlatObject | Export-EXData -FileName "Hybrid_AuthServers.csv" -Query 'Get-AuthServer'
 Invoke-EXQuery 'Get-FederationTrust' { Get-FederationTrust } |
     ConvertTo-FlatObject | Export-EXData -FileName "Hybrid_FederationTrusts.csv" -Query 'Get-FederationTrust'
-Invoke-EXQuery 'Get-OnPremisesOrganization' { Get-OnPremisesOrganization } |
-    ConvertTo-FlatObject | Export-EXData -FileName "Hybrid_OnPremisesOrganization.csv" -Query 'Get-OnPremisesOrganization'
 Invoke-EXQuery 'Get-OrganizationRelationship' { Get-OrganizationRelationship } |
     ConvertTo-FlatObject | Export-EXData -FileName "Hybrid_OrganizationRelationships.csv" -Query 'Get-OrganizationRelationship'
 
@@ -792,12 +810,12 @@ $sendAsList     = [System.Collections.Generic.List[PSObject]]::new()
 
 foreach ($user in $users) {
     $i++
-    Write-Progress -Activity "Get-MailboxPermission / Get-RecipientPermission" `
+    Write-Progress -Activity "Get-MailboxPermission / Get-ADPermission" `
         -PercentComplete ($i / $total * 100) -Status "$i/$total - $($user.Alias)"
 
     # FullAccess
-    $fa = Invoke-EXQuery 'Get-MailboxPermission' { Get-MailboxPermission $user } $user.UserPrincipalName |
-          Where-Object { $_.User -notmatch "SELF" -and $_.IsInherited -eq $false }
+    $fa = Invoke-EXQuery 'Get-MailboxPermission' { Get-MailboxPermission -Identity (Get-EXKey $user) } $user.UserPrincipalName |
+          Where-Object { -not (Test-EXSelf $_.User) -and $_.IsInherited -eq $false }
     foreach ($p in $fa) {
         $fullAccessList.Add([pscustomobject]@{
             UserPrincipalName = $user.UserPrincipalName
@@ -807,22 +825,24 @@ foreach ($user in $users) {
         })
     }
 
-    # SendAs. By distinguished name: two mailboxes can have the same name
-    $sa = Invoke-EXQuery 'Get-RecipientPermission' { Get-RecipientPermission "$($user.DistinguishedName)" -AccessRights SendAs } $user.UserPrincipalName |
-          Where-Object { $_.Trustee -notmatch "SELF" }
+    # SendAs. Get-RecipientPermission exists in Exchange Online only
+    $sa = Invoke-EXQuery 'Get-ADPermission' { Get-ADPermission -Identity (Get-EXKey $user) } $user.UserPrincipalName |
+          Where-Object { $_.ExtendedRights -like "*Send-As*" -and -not (Test-EXSelf $_.User) }
     foreach ($p in $sa) {
         $sendAsList.Add([pscustomobject]@{
             UserPrincipalName = $user.UserPrincipalName
             Identity          = [string]$p.Identity
-            Trustee           = [string]$p.Trustee
-            AccessRights      = ($p.AccessRights | ForEach-Object {"$_"}) -join $sep
+            Trustee           = [string]$p.User
+            AccessRights      = 'SendAs'
+            Inherited         = [string]$p.IsInherited
+            Deny              = [string]$p.Deny
         })
     }
 }
-Write-Progress -Activity "Get-MailboxPermission / Get-RecipientPermission" -Completed
+Write-Progress -Activity "Get-MailboxPermission / Get-ADPermission" -Completed
 
 $fullAccessList | Export-EXData -FileName "Mailboxes_FullAccess.csv" -Query 'Get-Mailbox', 'Get-MailboxPermission'
-$sendAsList     | Export-EXData -FileName "Mailboxes_SendAs.csv" -Query 'Get-Mailbox', 'Get-RecipientPermission'
+$sendAsList     | Export-EXData -FileName "Mailboxes_SendAs.csv" -Query 'Get-Mailbox', 'Get-ADPermission'
 
 $users |
     Select-Object UserPrincipalName, Alias,
@@ -846,10 +866,10 @@ foreach ($user in $users) {
     $i++
     Write-Progress -Activity "Get-MailboxStatistics" `
         -PercentComplete ($i / $total * 100) -Status "$i/$total - $($user.Alias)"
-    $stats = Invoke-EXQuery 'Get-MailboxStatistics' { Get-MailboxStatistics $user } $user.UserPrincipalName |
+    $stats = Invoke-EXQuery 'Get-MailboxStatistics' { Get-MailboxStatistics -Identity (Get-EXKey $user) } $user.UserPrincipalName |
         Select-Object DisplayName, MailboxType, MailboxTypeDetail, Database,
             ItemCount, TotalItemSize,
-            @{N="TotalItemSizeBytes";E={$_.TotalItemSize.Value.ToBytes()}},
+            @{N="TotalItemSizeBytes";E={ConvertTo-EXBytes $_.TotalItemSize}},
             LastLoggedOnUserAccount, LastLogonTime
     if ($stats) {
         $stats | Add-Member -MemberType NoteProperty -Name 'UserPrincipalName' -Value $user.UserPrincipalName
@@ -866,10 +886,10 @@ foreach ($user in $archiveUsers) {
     $i++
     Write-Progress -Activity "Get-MailboxStatistics (Archive)" `
         -PercentComplete ($i / [Math]::Max($archiveUsers.Count,1) * 100) -Status "$i/$($archiveUsers.Count) - $($user.Alias)"
-    $stats = Invoke-EXQuery 'Get-MailboxStatistics -Archive' { Get-MailboxStatistics $user -Archive } $user.UserPrincipalName |
+    $stats = Invoke-EXQuery 'Get-MailboxStatistics -Archive' { Get-MailboxStatistics -Identity (Get-EXKey $user) -Archive } $user.UserPrincipalName |
         Select-Object DisplayName, MailboxType, MailboxTypeDetail, Database,
             ItemCount, TotalItemSize,
-            @{N="TotalItemSizeBytes";E={$_.TotalItemSize.Value.ToBytes()}},
+            @{N="TotalItemSizeBytes";E={ConvertTo-EXBytes $_.TotalItemSize}},
             LastLoggedOnUserAccount, LastLogonTime
     if ($stats) {
         $stats | Add-Member -MemberType NoteProperty -Name 'UserPrincipalName' -Value $user.UserPrincipalName
@@ -917,7 +937,7 @@ foreach ($grp in $allGroups) {
     $gi++
     Write-Progress -Activity "Get-DistributionGroupMember" `
         -PercentComplete ($gi / $allGroups.Count * 100) -Status "$gi/$($allGroups.Count) - $($grp.Alias)"
-    $members = Invoke-EXQuery 'Get-DistributionGroupMember' { Get-DistributionGroupMember $grp -ResultSize Unlimited } $grp.Name
+    $members = Invoke-EXQuery 'Get-DistributionGroupMember' { Get-DistributionGroupMember -Identity (Get-EXKey $grp) -ResultSize Unlimited } $grp.Name
     foreach ($m in $members) {
         $memberList.Add([pscustomobject]@{
             GroupName                  = $grp.Name
@@ -980,7 +1000,7 @@ $resourceMBX = $users | Where-Object { $_.RecipientTypeDetails -in "RoomMailbox"
 Write-Host " $($resourceMBX.Count) found."
 $calProcList = [System.Collections.Generic.List[PSObject]]::new()
 foreach ($r in $resourceMBX) {
-    $cp = Invoke-EXQuery 'Get-CalendarProcessing' { Get-CalendarProcessing $r } $r.UserPrincipalName | ConvertTo-FlatObject
+    $cp = Invoke-EXQuery 'Get-CalendarProcessing' { Get-CalendarProcessing -Identity (Get-EXKey $r) } $r.UserPrincipalName | ConvertTo-FlatObject
     if ($cp) {
         $cp | Add-Member -MemberType NoteProperty -Name 'PrimarySmtpAddress'   -Value ([string]$r.PrimarySmtpAddress)   -Force
         $cp | Add-Member -MemberType NoteProperty -Name 'RecipientTypeDetails' -Value ([string]$r.RecipientTypeDetails) -Force
@@ -1010,7 +1030,7 @@ try {
             ItemCount, TotalItemSize, LastModificationTime |
         Export-EXData -FileName "PF_Statistics.csv" -Query 'Get-PublicFolderStatistics'
 
-    Invoke-EXQuery 'Get-PublicFolderClientPermission' { $PF | Get-PublicFolderClientPermission } |
+    Invoke-EXQuery 'Get-PublicFolderClientPermission' { foreach ($f in $PF) { Get-PublicFolderClientPermission -Identity "$($f.Identity)" } } |
         Select-Object Identity, User,
             @{N="AccessRights";E={ ($_.AccessRights | ForEach-Object {"$_"}) -join $sep }} |
         Export-EXData -FileName "PF_Permissions.csv" -Query 'Get-PublicFolderClientPermission'
@@ -1027,13 +1047,13 @@ try {
     # SendAs on mail-enabled PFs (via ADPermission)
     $mepfSendAs = [System.Collections.Generic.List[PSObject]]::new()
     foreach ($mpf in $mepf) {
-        $adPerms = Invoke-EXQuery 'Get-ADPermission' { Get-ADPermission $mpf } $mpf.Name |
+        $adPerms = Invoke-EXQuery 'Get-ADPermission' { Get-ADPermission -Identity (Get-EXKey $mpf) } $mpf.Name |
                    Where-Object { $_.ExtendedRights -like "*Send-As*" }
         foreach ($p in $adPerms) {
             $mepfSendAs.Add([pscustomobject]@{
                 Identity = [string]$p.Identity
                 User     = [string]$p.User
-                Deny     = $p.Deny
+                Deny     = [string]$p.Deny
             })
         }
     }
@@ -1074,7 +1094,7 @@ if ($includeInboxRules) {
         $i++
         Write-Progress -Activity "Get-InboxRule" `
             -PercentComplete ($i / $total * 100) -Status "$i/$total - $($user.Alias)"
-        $rules = Invoke-EXQuery 'Get-InboxRule' { Get-InboxRule -Mailbox $user } $user.UserPrincipalName
+        $rules = Invoke-EXQuery 'Get-InboxRule' { Get-InboxRule -Mailbox (Get-EXKey $user) } $user.UserPrincipalName
         if ($rules) {
             $rules | ConvertTo-FlatObject |
                 Export-Csv (Join-Path $inboxRulesDir "$($user.Alias).csv") `
@@ -1099,7 +1119,7 @@ if ($includeMobileDevices) {
         $i++
         Write-Progress -Activity "Get-MobileDeviceStatistics" `
             -PercentComplete ($i / $total * 100) -Status "$i/$total - $($user.Alias)"
-        $devices = Invoke-EXQuery 'Get-MobileDeviceStatistics' { Get-MobileDeviceStatistics -Mailbox $user } $user.UserPrincipalName
+        $devices = Invoke-EXQuery 'Get-MobileDeviceStatistics' { Get-MobileDeviceStatistics -Mailbox (Get-EXKey $user) } $user.UserPrincipalName
         foreach ($d in $devices) {
             $mobileList.Add([pscustomobject]@{
                 UserPrincipalName   = $user.UserPrincipalName
