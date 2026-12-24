@@ -184,6 +184,9 @@ if ($script:Package) {
     Remove-ProgramRest
     $engineText = [Text.Encoding]::UTF8.GetString((Read-PackageFile -Package $script:Package -Name $script:EngineName)).TrimStart([char]0xFEFF)
 } else {
+    # An EXE has no $PSScriptRoot. Without its package it stops here: an engine that merely lies next to it
+    # must not run with administrative rights.
+    if (-not $PSScriptRoot -and -not $EnginePath) { throw "$([Diagnostics.Process]::GetCurrentProcess().MainModule.FileName) is incomplete, the program files are missing. Please download it again." }
     if (-not $EnginePath) { $EnginePath = Join-Path $PSScriptRoot $script:EngineName }
     if (-not (Test-Path -LiteralPath $EnginePath)) { throw "Engine script not found: $EnginePath" }
     $engineText = [IO.File]::ReadAllText($EnginePath)
@@ -2014,7 +2017,7 @@ function Close-Program {
 # come in a session without a display.
 $script:Win.Add_Loaded({ $null = $script:Win.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Background, [action]{ Initialize-Window }) })
 if ($SelfTest) { return }
-$iconBytes = if ($script:Package) { Read-PackageFile -Package $script:Package -Name 'icon.ico' } elseif (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'icon.ico')) { , [IO.File]::ReadAllBytes((Join-Path $PSScriptRoot 'icon.ico')) }
+$iconBytes = if ($script:Package) { Read-PackageFile -Package $script:Package -Name 'icon.ico' } elseif ($PSScriptRoot -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'icon.ico'))) { , [IO.File]::ReadAllBytes((Join-Path $PSScriptRoot 'icon.ico')) }
 if ($iconBytes) { $script:Win.Icon = [Windows.Media.Imaging.BitmapFrame]::Create((New-Object IO.MemoryStream (, [byte[]]$iconBytes)), 'None', 'OnLoad') }
 $null = $script:Win.ShowDialog()
 Close-Program
