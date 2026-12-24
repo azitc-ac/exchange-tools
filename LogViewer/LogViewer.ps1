@@ -224,7 +224,7 @@ Add-Type -AssemblyName System.Drawing
 # ── Dateitypen ────────────────────────────────────────────────────────────────
 # Eintragen, Prüfen und Entfernen liegen hier zusammen; LogViewer-register.ps1 ruft nur noch
 # dieses Programm auf, damit es keine zweite Fassung derselben Logik gibt.
-$script:Version  = '3.2.0'
+$script:Version  = '3.3.0'
 $script:BlogUrl  = 'https://blog.zarenko.net'
 $script:ProgId   = 'LogViewer.LogFile'
 $script:StateKey = 'HKCU:\Software\LogViewer'
@@ -287,7 +287,8 @@ function Register-FileTypes {
         Set-ItemProperty -Path $k -Name 'Icon' -Value $l.Icon
         Set-Item -Path "$k\command" -Value $l.Command
         $owp = "HKCU:\Software\Classes\$e\OpenWithProgids"
-        New-Item -Path $owp -Force | Out-Null
+        # Hier stehen auch die Einträge anderer Programme; New-Item -Force würde sie löschen.
+        if (-not (Test-Path $owp)) { New-Item -Path $owp -Force | Out-Null }
         New-ItemProperty -Path $owp -Name $script:ProgId -Value ([byte[]]@()) -PropertyType None -Force | Out-Null
     }
 }

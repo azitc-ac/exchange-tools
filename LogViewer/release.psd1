@@ -11,11 +11,11 @@
     Bundle       = $true
     Notes        = 'Eigenständig - weder LogViewer.ps1 noch eine Ausführungsrichtlinie nötig.'
     # Neu in dieser Version; erscheint in den Release-Notizen. Mit jeder Version neu schreiben.
-    ChangesVersion = '3.2.0'
+    ChangesVersion = '3.3.0'
     Changes      = @(
-        'Neu: „Exchange-SMTP…“ öffnet die SMTP-Protokolle aller Exchange-Server, auf Wunsch gleich das neueste.'
-        'Das Format wird bei jeder Datei neu erkannt. Ein von Hand gewählter Modus und -Mode gelten nur für diese Datei.'
-        'Die Dateizuordnung öffnet LogViewer.exe, alte Einträge werden beim Start umgestellt. Der Eintrag im Kontextmenü heißt „Mit LogViewer öffnen“.'
-        'Kommas in Anführungszeichen verschieben in W3C-Dateien keine Spalten mehr.'
+        'Zeilen mit Warnungen sind jetzt von selbst gelb, Zeilen mit Fehlern rot. Der Schalter in der Werkzeugleiste stellt das ab und wird gemerkt.'
+        'Neu: „Eigene Farben…“ verknüpft einen Text deiner Wahl mit einer Farbe, zum Beispiel STARTTLS mit Blau. Das gilt in jedem Format und bleibt gespeichert.'
+        'Nach dem Öffnen richten sich die Spalten nach ihrem Inhalt, höchstens 40 % der Fensterbreite.'
+        'Behoben: Das Eintragen der Dateitypen löschte bei .log, .csv und .txt die Einträge anderer Programme unter „Öffnen mit“. Zu tun: Fehlt dort ein Programm, einmal über „Andere App auswählen“ neu wählen.'
     )
 }

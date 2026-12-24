@@ -49,14 +49,21 @@ try {
     New-Item -Path $k -Force | Out-Null
     Set-Item -Path $k -Value ('powershell.exe -WindowStyle {0} -File "x.ps1" -Path "%1"' -f 'Hidden')
 
+    # Eintrag eines anderen Programms unter "Öffnen mit"
+    $offen = 'HKCU:\Software\Classes\.lvtest\OpenWithProgids'
+    New-Item -Path $offen -Force | Out-Null
+    Set-ItemProperty -Path $offen -Name 'AnderesProgramm.log' -Value ''
+
     [IO.File]::WriteAllText($exe, '')
     T 'EXE neben dem Skript: EXE wird eingetragen' ((Get-LauncherCommand).Command -eq "`"$exe`" -Path `"%1`"")
     T 'alter Eintrag wird erkannt' ((Update-OutdatedRegistration -Ext '.lvtest') -eq 1)
     T 'alter Eintrag ist umgestellt' ((Get-Eintrag) -eq "`"$exe`" -Path `"%1`"")
+    T 'Einträge anderer Programme unter "Öffnen mit" bleiben stehen' ((Get-Item $offen).Property -contains 'AnderesProgramm.log' -and (Get-Item $offen).Property -contains $script:ProgId)
     T 'Kontextmenü heißt wie in Rückfrage und README' ((Get-ItemProperty (Get-AssocKeys '.lvtest')).MUIVerb -eq 'Mit LogViewer öffnen')
     T 'zweiter Lauf ändert nichts mehr' ((Update-OutdatedRegistration -Ext '.lvtest') -eq 0)
 
     Unregister-FileTypes -Ext '.lvtest'
+    T 'Entfernen nimmt nur den eigenen Eintrag weg' ((Get-Item $offen).Property -contains 'AnderesProgramm.log' -and (Get-Item $offen).Property -notcontains $script:ProgId)
     T 'ohne Eintrag wird nichts angelegt' ((Update-OutdatedRegistration -Ext '.lvtest') -eq 0 -and -not (Test-Path (Get-AssocKeys '.lvtest')))
 } finally {
     Unregister-FileTypes -Ext '.lvtest'
