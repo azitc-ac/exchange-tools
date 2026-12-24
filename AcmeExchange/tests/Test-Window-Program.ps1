@@ -23,34 +23,34 @@ try {
     if ($dir -notlike "$env:TEMP*" -and $dir -notlike "$([IO.Path]::GetTempPath())*") { throw 'The test must not write to Program Files.' }
     $S.Lang = 'de'
     # the temporary folder belongs to the user: nothing may be started from there with administrative rights
-    $err = Get-Error { Install-Program -Package (New-Package '2.0.0') }
+    $err = Get-Error { Install-Program -Package (New-Package $script:Version) }
     Check 'folder that others can write to: refused, nothing unpacked' ($err -match [regex]::Escape($programs) -and -not @(Get-ChildItem $programs).Count)
     $acl = New-Object Security.AccessControl.DirectorySecurity; $acl.SetAccessRuleProtection($true, $false)
     foreach ($id in 'S-1-5-18', 'S-1-5-32-544') { $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier $id), 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))) }
     Set-Acl -LiteralPath $programs -AclObject $acl
     Check 'only administrators: accepted' (-not @(Get-WeakWriter $programs).Count)
 
-    $path = Install-Program -Package (New-Package '2.0.0')
+    $path = Install-Program -Package (New-Package $script:Version)
     Check 'first start: engine and library are there, nothing else' ($path -eq $file -and (Test-Path "$dir\lib\Posh-ACME\a.txt") -and @(Get-ChildItem $programs).Count -eq 1 -and -not (Test-Path "$dir\icon.ico"))
     Check 'the installed files are writable for administrators only' (-not @(Get-WeakWriter $dir).Count -and -not @(Get-WeakWriter "$dir\lib").Count)
-    'mark' | Set-Content "$dir\mark.txt"; $null = Install-Program -Package (New-Package '2.0.0')
+    'mark' | Set-Content "$dir\mark.txt"; $null = Install-Program -Package (New-Package $script:Version)
     Check 'same version: nothing is written' (Test-Path "$dir\mark.txt")
-    [IO.File]::WriteAllText($file, "`$script:ScriptVersion   = '1.1.1'"); $null = Install-Program -Package (New-Package '2.0.0')
-    Check 'older version: replaced completely' ((Get-EngineVersion ([IO.File]::ReadAllText($file))) -eq [version]'2.0.0' -and -not (Test-Path "$dir\mark.txt"))
+    [IO.File]::WriteAllText($file, "`$script:ScriptVersion   = '1.1.1'"); $null = Install-Program -Package (New-Package $script:Version)
+    Check 'older version: replaced completely' ((Get-EngineVersion ([IO.File]::ReadAllText($file))) -eq [version]$script:Version -and -not (Test-Path "$dir\mark.txt"))
     [IO.File]::WriteAllText($file, "`$script:ScriptVersion   = '9.0.0'")
-    $err = Get-Error { Install-Program -Package (New-Package '2.0.0') }
+    $err = Get-Error { Install-Program -Package (New-Package $script:Version) }
     Check 'newer version: stays, with a message' ($err -match '9\.0\.0' -and [IO.File]::ReadAllText($file) -match '9\.0\.0')
     Remove-Item $dir -Recurse -Force; $null = New-Item -ItemType Directory $dir; 'x' | Set-Content "$dir\other.txt"
-    $err = Get-Error { Install-Program -Package (New-Package '2.0.0') }
+    $err = Get-Error { Install-Program -Package (New-Package $script:Version) }
     Check 'folder of another program: stays' ($err -and (Test-Path "$dir\other.txt") -and @(Get-ChildItem $dir).Count -eq 1)
     Remove-Item $dir -Recurse -Force
-    $err = Get-Error { Install-Program -Package (New-Package '2.0.0' '../../evil.txt') }
+    $err = Get-Error { Install-Program -Package (New-Package $script:Version '../../evil.txt') }
     Check 'a package that points outside is refused' ($err -match 'outside' -and -not @(Get-ChildItem $script:Work -Recurse -Filter 'evil.txt').Count -and -not @(Get-ChildItem $programs).Count)
-    Check 'a file is read from the package without unpacking' ([Text.Encoding]::UTF8.GetString((Read-PackageFile -Package (New-Package '2.0.0') -Name 'LICENSE')) -eq 'l')
+    Check 'a file is read from the package without unpacking' ([Text.Encoding]::UTF8.GetString((Read-PackageFile -Package (New-Package $script:Version) -Name 'LICENSE')) -eq 'l')
 
     $null = New-Item -ItemType Directory $dir; 'x' | Set-Content "$dir\AcmeExchange.pkg"; Remove-ProgramRest
     Check 'the package left by the start is removed, also the empty folder' (-not (Test-Path $dir))
-    $null = Install-Program -Package (New-Package '2.0.0'); 'x' | Set-Content "$dir\AcmeExchange.pkg"; Remove-ProgramRest
+    $null = Install-Program -Package (New-Package $script:Version); 'x' | Set-Content "$dir\AcmeExchange.pkg"; Remove-ProgramRest
     Check 'with an engine only the package is removed' ((Test-Path $file) -and -not (Test-Path "$dir\AcmeExchange.pkg"))
 
     $script:taskArg = "-File `"$file`" -Renew"; Remove-UnusedProgram

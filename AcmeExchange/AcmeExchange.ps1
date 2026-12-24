@@ -39,7 +39,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 # Single place for the version number; build and release tag read it from here.
-$script:Version = '2.0.0'
+$script:Version = '2.1.0'
 $script:EngineName = 'Invoke-AcmeExchangeCert.ps1'
 $script:PackageName = 'AcmeExchange.pkg'
 $script:TaskName = 'ACME Exchange Certificate Renewal'
@@ -232,12 +232,13 @@ unpackHint|Mit „Weiter“ legt AcmeExchange seine Programmdateien unter {0} ab
 discoverT|Exchange wird gelesen|Reading Exchange
 discoverU|Server, Adressen und heutige Zertifikate. Das dauert etwa eine halbe Minute.|Servers, addresses and today's certificates. This takes about half a minute.
 namesT|Für welche Namen soll es gelten?|Which names should it cover?
-namesU|Diese Namen stehen in den Adressen deiner Exchange-Server und im heutigen Zertifikat.|These names are in the addresses of your Exchange servers and in today's certificate.
-namesNone|In den Exchange-Adressen steht kein öffentlicher Name. Trage die Namen unten ein.|The Exchange addresses contain no public name. Enter the names below.
+namesU|Diese Namen stehen in der Exchange-Konfiguration und im heutigen Zertifikat. Lässt du einen von Exchange benutzten Namen ohne Haken, wirst du deswegen später nicht gewarnt.|These names are in the Exchange configuration and in today's certificate. If you leave a name Exchange uses without a tick, you will not be warned about it later.
+namesNone|In der Exchange-Konfiguration steht kein öffentlicher Name. Trage die Namen unten ein.|The Exchange configuration contains no public name. Enter the names below.
 use_mail|Outlook, OWA, Smartphones|Outlook, OWA, smartphones
 use_autodiscover|automatische Einrichtung von Outlook|automatic setup of Outlook
-use_both|Outlook, OWA, Smartphones und automatische Einrichtung|Outlook, OWA, smartphones and automatic setup
-use_cert|nur im heutigen Zertifikat, in keiner Adresse mehr verwendet|only in today's certificate, no longer used in any address
+use_smtp|Mailverkehr (Connectors)|mail traffic (connectors)
+use_popimap|POP und IMAP|POP and IMAP
+use_cert|nur im heutigen Zertifikat, in der Exchange-Konfiguration nicht gefunden|only in today's certificate, not found in the Exchange configuration
 use_config|aus deinen Einstellungen|from your settings
 use_added|von dir eingetragen|entered by you
 coveredBy|schon durch {0} abgedeckt|already covered by {0}
@@ -395,6 +396,20 @@ o_doPw|Kennwort eingeben|Enter password
 o_staging|Testserver eingestellt|Test server in use
 o_stagingU|Es kommen nur Testzertifikate, sie werden nicht installiert.|Only test certificates are issued, they are not installed.
 o_doWizard|Assistent öffnen|Open assistant
+o_names|Im Zertifikat fehlen Namen|Names are missing in the certificate
+o_name|Im Zertifikat fehlt {0}|{0} is missing in the certificate
+o_namesUse|Benutzt für: {0}.|Used for: {0}.
+o_namesMore|und {0} weitere|and {0} more
+o_namesDo|Das kann zu Zertifikatsfehlern führen. Setze im Assistenten den Haken. Soll der Name nicht hinein, lass den Haken weg und schließe den Assistenten ab.|This can cause certificate errors. Tick it in the assistant. If the name should stay out, leave the tick off and finish the assistant.
+o_namesDoN|Das kann zu Zertifikatsfehlern führen. Setze im Assistenten die Haken. Soll ein Name nicht hinein, lass den Haken weg und schließe den Assistenten ab.|This can cause certificate errors. Tick them in the assistant. If a name should stay out, leave the tick off and finish the assistant.
+o_namesDoPfx|Das kann zu Zertifikatsfehlern führen. Lass fehlende Namen in die nächste PFX-Datei aufnehmen oder trage sie in den Einstellungen unter „Namen ohne Warnung“ ein.|This can cause certificate errors. Have missing names included in the next PFX file, or enter them in the settings under “Names without a warning”.
+o_other|win-acme ist auf {0} noch aktiv|win-acme is still active on {0}
+o_otherU|Die Aufgabe {0} kann ein eigenes Zertifikat holen und deines ersetzen. Deaktiviere sie dort in der Aufgabenplanung. Brauchst du sie für etwas anderes, schalte diese Warnung in den Einstellungen aus.|The task {0} can get its own certificate and replace yours. Disable it there in the Task Scheduler. If you need it for something else, switch this warning off in the settings.
+g_hints|Warnungen|Warnings
+ignore|Namen ohne Warnung|Names without a warning
+ignoreHint|Diese Namen benutzt Exchange, sie fehlen aber mit Absicht im Zertifikat. Mehrere mit Komma trennen.|Exchange uses these names, but they are left out of the certificate on purpose. Separate several with commas.
+c_Others|Warnen, wenn auf den Servern noch win-acme-Aufgaben aktiv sind|Warn if win-acme tasks are still active on the servers
+v_many|Let's Encrypt erlaubt höchstens 100 Namen je Zertifikat, ausgewählt sind {0}.|Let's Encrypt allows 100 names per certificate at most, {0} are selected.
 newFile|Neue Datei einspielen|Install a new file
 refresh|Neu prüfen|Check again
 today|heute {0} Uhr|today {0}
@@ -603,7 +618,7 @@ function New-State {
         Servers = @(); Certs = @(); To = ''; MailTested = ''; MailTestedFor = ''
         PfxFile = ''; PfxPw = ''; PfxPlan = $null; Drop = ''
         IIS = $true; SMTP = $true; Keep = $false; Connectors = $true; RemoveOld = $true
-        SmtpServer = 'localhost'; Port = '25'; Ssl = $false; From = ''; WarnDays = '14'; Success = $true
+        SmtpServer = 'localhost'; Port = '25'; Ssl = $false; From = ''; WarnDays = '14'; Success = $true; Ignore = ''; Others = $true
         TaskTime = '03:00'; Subscription = ''; AppName = ''; Home = 'C:\Tools\AcmeExchange'
         Discovered = $false; Plan = $null; PlanState = 'none'
         Login = @{ State = 'none' }; Mail = @{ State = 'none' }
@@ -685,6 +700,7 @@ function Import-Config {
     $S.From = [string](Get-Field $n 'From' ''); $S.SmtpServer = [string](Get-Field $n 'SmtpServer' 'localhost')
     $S.Port = [string](Get-Field $n 'Port' 25); $S.Ssl = [bool](Get-Field $n 'UseSsl' $false)
     $S.WarnDays = [string](Get-Field $n 'WarnDaysBeforeExpiry' 14); $S.Success = [bool](Get-Field $n 'SendSuccessMail' $true)
+    $S.Ignore = @(Split-List (@(Get-Field $n 'IgnoreNames' @()) -join ',')) -join ', '; $S.Others = [bool](Get-Field $n 'WarnOtherRenewals' $true)
     $S.TaskTime = Format-Clock ([string](Get-Field (Get-Field $Cfg 'Task') 'Time' '03:00'))
     $S.Subscription = [string](Get-Field $az 'SubscriptionId' ''); $S.AppName = [string](Get-Field $az 'AppDisplayName' '')
     $S.Home = [string](Get-Field (Get-Field $Cfg 'Paths') 'Home' 'C:\Tools\AcmeExchange')
@@ -723,6 +739,7 @@ function ConvertTo-Config {
     $cfg.Notify.From = Get-Sender
     $cfg.Notify.SmtpServer = $S.SmtpServer.Trim(); $cfg.Notify.UseSsl = [bool]$S.Ssl
     $cfg.Notify.Port = [int]$S.Port; $cfg.Notify.WarnDaysBeforeExpiry = [int]$S.WarnDays; $cfg.Notify.SendSuccessMail = [bool]$S.Success
+    $cfg.Notify.IgnoreNames = @(Split-List $S.Ignore.ToLower()); $cfg.Notify.WarnOtherRenewals = [bool]$S.Others
     $cfg.Pfx.Enabled = $S.Mode -eq 'pfx'; $cfg.Pfx.DropFolder = $S.Drop.Trim()
     $cfg.Paths.Home = $S.Home.Trim(); $cfg.Task.Time = Format-Clock $S.TaskTime
     $cfg.Ui = [ordered]@{ Language = $S.Lang; MailTested = $S.MailTested; MailTestedFor = $S.MailTestedFor }
@@ -832,15 +849,15 @@ function Merge-Discovery {
     param($Ev)
     $S = $script:S; $have = @($S.Names); $first = -not $have.Count
     foreach ($n in @($Ev.names | Where-Object { $_ })) {
-        $use = if (@($n.uses).Count -gt 1) { 'both' } else { @($n.uses)[0] }
+        $use = @($n.uses) -join '+'
         $old = $have | Where-Object { $_.Name -eq $n.name } | Select-Object -First 1
         if ($old) { $old.Use = $use } else { $have += @{ Name = $n.name; Use = $use; On = $first } }
     }
     foreach ($n in @(@($Ev.certs | Where-Object { $_ }) | ForEach-Object { $_.names } | Where-Object { $_ } | Select-Object -Unique)) {
         if (-not @($have | Where-Object { $_.Name -eq $n }).Count) { $have += @{ Name = $n; Use = 'cert'; On = $false } }
     }
-    # The first name becomes the main name: one for the clients before autodiscover.
-    if ($first) { $have = @($have | Sort-Object { $_.Use -eq 'cert' }, { $_.Use -eq 'autodiscover' }) }
+    # The first name becomes the main name: one for the clients before the others.
+    if ($first) { $rank = 0; foreach ($h in $have) { $h.Rank = $rank++ }; $have = @($have | Sort-Object { $_.Use -eq 'cert' }, { $_.Use -notmatch 'mail' }, { $_.Rank }) }
     $S.Names = @($have)
     $null = Update-Cover
     $known = @($S.Servers); $list = @()
@@ -854,6 +871,15 @@ function Merge-Discovery {
     if ($Ev.zone) { $S.Guess = @{ Zone = $Ev.zone; Provider = $Ev.provider } }
     if ($Ev.provider -and -not $S.Configured) { $S.Provider = $Ev.provider }
     $S.Discovered = $true
+}
+
+function Get-UseText { param([string]$Use) @($Use -split '\+' | ForEach-Object { T "use_$_" }) -join '; ' }
+function Update-Ignore {
+    <# Names of Exchange without a tick are left out on purpose: no warning about them. A tick ends that. #>
+    $S = $script:S
+    $on = @($S.Names | Where-Object { $_.On } | ForEach-Object { $_.Name })
+    $off = @($S.Names | Where-Object { -not $_.On -and -not $_['Cover'] -and $_.Use -notin 'cert', 'config', 'added' } | ForEach-Object { $_.Name })
+    $S.Ignore = @(Split-List ((@(Split-List $S.Ignore | Where-Object { $on -notcontains $_ }) + $off) -join ',')) -join ', '
 }
 
 function Add-ExtraName {
@@ -900,6 +926,7 @@ function Get-StepProblem {
             foreach ($b in @(Add-ExtraName)) { (T 'v_name') -f $b }
             if (-not @($S.Names | Where-Object { $_.On }).Count -and -not $S.Extra) { T 'v_names' }
             foreach ($n in @($S.Names | Where-Object { $_.On -and -not (Test-PublicName $_.Name) })) { (T 'v_name') -f $n.Name }
+            $on = @($S.Names | Where-Object { $_.On }).Count; if ($on -gt 100) { (T 'v_many') -f $on }
             if (-not (Test-Mail $S.Contact.Trim() -Public)) { T 'v_contact' }
         }
         'dns' {
@@ -935,6 +962,7 @@ function Get-StepProblem {
             }
             if ($S.TaskTime.Trim() -notmatch '^([01]?\d|2[0-3]):[0-5]\d$') { T 'v_time' }
             if (-not $S.IIS -and -not $S.SMTP) { T 'v_services' }
+            foreach ($i in @(Split-List $S.Ignore.ToLower() | Where-Object { -not (Test-PublicName $_) })) { (T 'v_name') -f $i }
             foreach ($p in $S.Home, $S.Drop) { if ($p.Trim() -and $p.Trim() -notmatch '^([A-Za-z]:\\|\\\\[^\\]+\\[^\\]+)') { (T 'v_path') -f $p.Trim() } }
             if (-not $S.Home.Trim()) { (T 'v_path') -f (T 'home') }
         }
@@ -1073,6 +1101,18 @@ function Get-Overview {
     if ($late) { $rows += @{ Level = 'warn'; Title = T 'o_renewT'; Text = (T 'o_renewLate') -f (Format-Date $after); Value = ''; Action = 'force'; Label = T 'goForce' } }
     elseif ($St.mode -eq 'acme' -and -not $St.staging -and $St.subject -and -not $after -and $null -ne $min -and $min -le 30) {
         $rows += @{ Level = 'warn'; Title = T 'o_orderT'; Text = (T 'o_orderU') -f $min; Value = ''; Action = 'wizard'; Label = T 'o_doWizard' }
+    }
+    $gap = @(Get-Field $St 'missing' @() | Where-Object { $_ })
+    if ($gap.Count) {
+        $list = @($gap | Select-Object -First 5 | ForEach-Object { $_.name }) -join ', '
+        if ($gap.Count -gt 5) { $list += ' ' + ((T 'o_namesMore') -f ($gap.Count - 5)) }
+        $use = (T 'o_namesUse') -f (Get-UseText (@($gap | ForEach-Object { $_.uses } | Select-Object -Unique) -join '+')); $pfx = $St.mode -eq 'pfx'
+        $do = T $(if ($pfx) { 'o_namesDoPfx' } elseif ($gap.Count -eq 1) { 'o_namesDo' } else { 'o_namesDoN' })
+        $rows += @{ Level = 'warn'; Title = $(if ($gap.Count -eq 1) { (T 'o_name') -f $list } else { T 'o_names' }); Text = "$(if ($gap.Count -gt 1) { "$list. " })$use $do"; Value = ''
+            Action = $(if ($pfx) { 'settings' } else { 'wizard' }); Label = T $(if ($pfx) { 'settings' } else { 'o_doWizard' }) }
+    }
+    foreach ($g in @(Get-Field $St 'others' @() | Where-Object { $_ } | Group-Object server)) {
+        $rows += @{ Level = 'warn'; Title = (T 'o_other') -f $g.Name; Text = (T 'o_otherU') -f (@($g.Group | ForEach-Object { "$([char]0x201E)$($_.task)$([char]0x201C)" }) -join ', '); Value = ''; Action = 'refresh'; Label = T 'refresh' }
     }
     $t = $St.task; $title = T $(if ($St.mode -eq 'pfx') { 'o_taskPfx' } else { 'o_task' })
     $row = @{ Level = 'ok'; Title = $title; Text = ''; Value = ''; Action = ''; Label = '' }
@@ -1379,7 +1419,7 @@ function Get-LoadView { @{ Body = Get-Busy (T 'loadT') (T 'loadU') } }
 function Get-NamesView {
     $S = $script:S; $body = (Get-Heading (T 'namesT') (T $(if ($S.Names.Count) { 'namesU' } else { 'namesNone' }))) + (Get-ProblemCard) + (Get-NoteCard)
     for ($n = 0; $n -lt $S.Names.Count; $n++) { $x = $S.Names[$n]
-        $sub = if ($x['Cover'] -and -not $x.On) { (T 'coveredBy') -f $x.Cover } else { T "use_$($x.Use)" }
+        $sub = if ($x['Cover'] -and -not $x.On) { (T 'coveredBy') -f $x.Cover } else { Get-UseText $x.Use }
         $line = Get-Check $x.Name "Name:$n" $x.On $sub
         if ($x.Use -eq 'added') { $line = "<DockPanel><Border DockPanel.Dock='Right' VerticalAlignment='Top'>$(Get-Link -Text (T 'extraDel') -Action "delname:$n" -Margin '12,0,0,0')</Border>$line</DockPanel>" }
         $body += $line }
@@ -1575,6 +1615,7 @@ function Get-SettingsView {
     if ($live) { $body += (Get-Input (T 'to') 'To' $S.To (T 'toHint')) + (Get-MailNotePara) }
     $body += (Get-Input (T 'from') 'From' $(if ($S.From) { $S.From } else { Get-Sender })) + (Get-Input (T 'smtpServer') 'SmtpServer' $S.SmtpServer) + (Get-Input (T 'port') 'Port' $S.Port -Width 90)
     $body += (Get-Check (T 'c_Ssl') 'Ssl' $S.Ssl -Margin '0,14,0,0') + (Get-Input (T 'warnDays') 'WarnDays' $S.WarnDays $(if ($S.Mode -eq 'acme') { T 'warnDaysHint' }) -Width 90) + $(if ($S.Mode -eq 'acme' -and $S.WarnDays -match '^\s*\d{1,3}\s*$' -and [int]$S.WarnDays -gt 25) { Get-Para ((T 'warnDaysHigh') -f $S.WarnDays.Trim()) '#BC4B09' }) + (Get-Check (T 'c_Success') 'Success' $S.Success -Margin '0,14,0,0')
+    if ($live) { $body += (& $sec 'g_hints') + (Get-Input (T 'ignore') 'Ignore' $S.Ignore (T 'ignoreHint')) + $(if ($S.Mode -eq 'acme') { Get-Check (T 'c_Others') 'Others' $S.Others -Margin '0,14,0,0' }) }
     $body += (& $sec 'g_task') + (Get-Input (T 'taskTime') 'TaskTime' $S.TaskTime -Width 90)
     if ($live -and $S.Status -and $S.Status.task.state -ne 'none') { $body += Get-Link (T 'taskOff') 'taskoff' }
     if ($S.Mode -eq 'acme' -and $S.Provider -eq 'Azure' -and -not $live) { $body += (& $sec 'g_azure') + (Get-Input (T 'subscription') 'Subscription' $S.Subscription (T 'subscriptionU')) + (Get-Input (T 'appName') 'AppName' $S.AppName) }
@@ -1820,7 +1861,7 @@ function Save-WindowValue {
     Write-ConfigFile $live $ConfigPath
 }
 
-$script:SettingKeys = 'IIS', 'SMTP', 'Keep', 'Connectors', 'RemoveOld', 'To', 'From', 'SmtpServer', 'Port', 'Ssl', 'WarnDays', 'Success', 'TaskTime', 'Subscription', 'AppName', 'Home', 'Drop'
+$script:SettingKeys = 'IIS', 'SMTP', 'Keep', 'Connectors', 'RemoveOld', 'To', 'From', 'SmtpServer', 'Port', 'Ssl', 'WarnDays', 'Success', 'Ignore', 'Others', 'TaskTime', 'Subscription', 'AppName', 'Home', 'Drop'
 function Open-Settings {
     param([switch]$Advanced)
     $S = $script:S; $S.Return = $S.View; $S.Advanced = [bool]$Advanced; $S.Undo = @{}
@@ -1884,7 +1925,7 @@ function Move-Next {
     if ($S.View -eq 'names' -and (Set-CoverNote)) { return }      # the page says what was cleared, the next click goes on
     switch ($S.View) {
         'source'  { if ($S.Discovered) { Set-Page $steps[1] } else { Start-Discover } }
-        'names'   { Set-Page 'dns' }
+        'names'   { Update-Ignore; Set-Page 'dns' }
         'dns'     { Set-Page 'servers' }
         'file'    { Start-FileCheck }
         'servers' { if (@(Split-List $S.To).Count -or (Confirm-Question (T 'nothingMailT') (T 'nothingMailU'))) { Start-Plan } }

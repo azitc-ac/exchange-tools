@@ -175,6 +175,71 @@ try {
     $st = (Find-Event 'status')[0]
     Check 'status with PFX: folder and missing password' ($st.mode -eq 'pfx' -and $st.pfx.password -eq 'none' -and $st.pfx.drop -eq "$work\home\pfx" -and -not $st.PSObject.Properties['azure'])
 
+    # --- names Exchange uses: the assistant suggests them, status compares them with the certificate
+    $lab = @{ order = (& $order $names); issued = $true; shown = @{ EX01 = 'NEW'; EX02 = 'NEW' }; imap = 'imap.contoso.com'
+        domains = @(@{ name = 'contoso.com'; type = 'Authoritative' }, @{ name = 'fabrikam.com'; type = 'Authoritative' }, @{ name = 'cloud.example'; type = 'InternalRelay' }, @{ name = 'web.example'; type = 'Authoritative' }, @{ name = 'slow.example'; type = 'Authoritative' },
+            @{ name = 'relay.example'; type = 'ExternalRelay' }, @{ name = '*.fabrikam.com'; type = 'Authoritative' }, @{ name = 'contoso.local'; type = 'Authoritative' }, @{ name = 'contoso.onmicrosoft.com'; type = 'Authoritative' })
+        ip = @{ 'mail.contoso.com' = '192.0.2.10'; 'autodiscover.contoso.com' = '192.0.2.10'; 'autodiscover.fabrikam.com' = '192.0.2.10'; 'autodiscover.cloud.example' = '198.51.100.7'; 'autodiscover.slow.example' = 'timeout'; 'autodiscover.relay.example' = '192.0.2.10'; 'autodiscover.contoso.onmicrosoft.com' = '192.0.2.10' }
+        connectors = @(@{ kind = 'send'; fqdn = 'smtp.contoso.com'; enabled = $true; tls = '' }, @{ kind = 'receive'; fqdn = 'EX01.contoso.example'; enabled = $true; tls = '' }, @{ kind = 'send'; fqdn = 'off.contoso.com'; enabled = $false; tls = '' },
+            @{ kind = 'receive'; fqdn = 'own.contoso.com'; enabled = $true; tls = '<I>CN=CA<S>CN=own.contoso.com' }, @{ kind = 'receive'; fqdn = 'in.contoso.com'; enabled = $true; tls = '<I>CN=CA<S>CN=mail.contoso.com, O=x' }) }
+    $expected = 'mail.contoso.com=mail autodiscover.contoso.com=autodiscover autodiscover.fabrikam.com=autodiscover smtp.contoso.com=smtp in.contoso.com=smtp imap.contoso.com=popimap'
+    $list = { param($e, $p) @(@($e.$p) | ForEach-Object { "$($_.name)=$($_.uses -join '+')" }) -join ' ' }
+    Set-Cfg; Reset-Lab $lab
+    Run '-Discover', '-Events'
+    Check "discover: mail domains that lead here, connectors, IMAP; not Exchange Online, web server, server names or other certificates ($(& $list (Find-Event 'discover')[0] 'names'))" ((& $list (Find-Event 'discover')[0] 'names') -eq $expected)
+    Check 'discover: a name without an answer from DNS is named in the log' ("$out" -match 'not checked: autodiscover\.slow\.example')
+    Run '-Status', '-Events'
+    $st = (Find-Event 'status')[0]
+    Check "status: names missing in the certificate ($(& $list $st 'missing'))" ($code -eq 0 -and (& $list $st 'missing') -eq 'autodiscover.fabrikam.com=autodiscover smtp.contoso.com=smtp in.contoso.com=smtp imap.contoso.com=popimap' -and (@($st.missing[0].servers) -join ',') -eq 'EX01,EX02' -and "$out" -match 'Name missing in the certificate: smtp\.contoso\.com')
+    Set-Lab @{ extra = @(@{ name = '*.contoso.com'; services = 'IMAP, SMTP'; days = 30 }) }
+    Run '-Status', '-Events'; $a = & $list (Find-Event 'status')[0] 'missing'
+    Set-Lab @{ extra = @(@{ name = '*.contoso.com'; services = 'IMAP, SMTP'; days = -1 }) }
+    Run '-Status', '-Events'; $b = @((Find-Event 'status')[0].missing).Count
+    Set-Lab @{ extra = @(@{ name = '*.contoso.com'; services = 'IIS'; days = 30 }, @{ name = '*.fabrikam.com'; services = 'SMTP'; days = 30 }) }
+    Run '-Status', '-Events'; $c = @((Find-Event 'status')[0].missing).Count
+    Check "status: another certificate counts for SMTP and IMAP only if valid and with that service ($a / $b / $c)" ($a -eq 'autodiscover.fabrikam.com=autodiscover' -and $b -eq 4 -and $c -eq 4)
+    Set-Cfg @{ Domains = @('mail.contoso.com', '*.contoso.com') }; Reset-Lab $lab
+    Run '-Status', '-Events'
+    Check 'status: names of the configuration come with the next renewal, not reported' ((& $list (Find-Event 'status')[0] 'missing') -eq 'autodiscover.fabrikam.com=autodiscover')
+    Set-Cfg; $j = Get-Content $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json; $j.Notify | Add-Member IgnoreNames 'AUTODISCOVER.fabrikam.com'; $j | ConvertTo-Json -Depth 6 | Set-Content $cfgPath -Encoding UTF8
+    Run '-Status', '-Events'
+    Check 'status: a name left out on purpose is not reported' ((& $list (Find-Event 'status')[0] 'missing') -eq 'smtp.contoso.com=smtp in.contoso.com=smtp imap.contoso.com=popimap')
+    Set-Lab @{ noDomains = $true }
+    Run '-Status', '-Events'
+    Check 'status: a failed query costs only its own part' ($code -eq 0 -and "$out" -match 'Accepted domains could not be checked: no domains' -and @((Find-Event 'status')[0].missing).Count -eq 3)
+
+    # --- win-acme still active
+    $wa = 'win-acme renew (acme-v02.api.letsencrypt.org)'
+    $tasks = @(@{ server = 'EX01'; name = $wa; state = 'Ready'; exe = 'C:\wa\wacs.exe' }, @{ server = 'EX01'; name = 'Backup'; state = 'Ready'; exe = 'C:\x\notwacs.exe' }, @{ server = 'EX02'; name = $wa; state = 'Disabled'; exe = 'C:\wa\wacs.exe' }, @{ server = 'EX02'; name = 'Own name'; state = 'Ready'; exe = '"C:\Program Files\wa\wacs.exe"' })
+    $lab = @{ order = (& $order $names); issued = $true; shown = @{ EX01 = 'NEW'; EX02 = 'NEW' }; tasks = $tasks }
+    $who = { @(@((Find-Event 'status')[0].others) | ForEach-Object { "$($_.server)=$($_.task)" }) -join '; ' }
+    Set-Cfg; Reset-Lab $lab
+    Run '-Status', '-Events'
+    Check "win-acme: active tasks by name or program, not the disabled one ($(& $who))" ((& $who) -eq "EX01=$wa; EX02=Own name" -and "$out" -match 'Active win-acme task on EX01')
+    Set-Lab @{ noWinRm = @('EX02') }
+    Run '-Status', '-Events'
+    Check 'win-acme: a server that cannot be asked is named, the other one is checked' ($code -eq 0 -and (& $who) -eq "EX01=$wa" -and "$out" -match '\[EX02\] Scheduled tasks could not be read')
+    Set-Cfg -Pfx $true; $j = Get-Content $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json; $j.Pfx | Add-Member Subject 'CN=mail.contoso.com'; $j | ConvertTo-Json -Depth 6 | Set-Content $cfgPath -Encoding UTF8
+    Run '-Status', '-Events'; $a = & $who
+    Set-Cfg; $j = Get-Content $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json; $j.Notify | Add-Member WarnOtherRenewals $false; $j | ConvertTo-Json -Depth 6 | Set-Content $cfgPath -Encoding UTF8
+    Run '-Status', '-Events'
+    Check 'win-acme: not reported with PFX files or when switched off' (-not $a -and -not (& $who))
+
+    # --- the mail of the daily run: once, again only for something new
+    $mails = { @([IO.File]::ReadAllLines("$work\notify.txt") | Where-Object { $_ -like 'WARNING*' }) }
+    $con = { param($f) @{ kind = 'send'; fqdn = $f; enabled = $true; tls = '' } }
+    Set-Cfg; Reset-Lab ($lab + @{ connectors = @(& $con 'smtp.contoso.com') })
+    Run '-Renew', '-Events'; $a = @(& $mails)
+    Check "daily run: one mail names both ($a)" ($code -eq 0 -and $a.Count -eq 1 -and $a[0] -match 'names are missing, win-acme is still active' -and [IO.File]::ReadAllText("$work\notify.txt") -match 'smtp\.contoso\.com')
+    Run '-Renew', '-Events'; $b = @(& $mails).Count
+    Set-Lab @{ connectors = @((& $con 'smtp.contoso.com'), (& $con 'new.contoso.com')) }
+    Run '-Renew', '-Events'; $c = @(& $mails).Count
+    Set-Lab @{ connectors = @(); tasks = @() }
+    Run '-Renew', '-Events'; $d = @(& $mails).Count
+    Set-Lab @{ connectors = @(& $con 'smtp.contoso.com') }
+    Run '-Renew', '-Events'; $e = @(& $mails).Count
+    Check "daily run: silent while nothing is new, again for a new name and after it was solved ($b $c $d $e)" ("$b $c $d $e" -eq '1 2 2 3')
+
     # --- sign-in
     Set-Cfg; Reset-Lab; Set-Content "$work\signedin" ''
     Run '-Setup', '-DnsOnly', '-Events'
@@ -184,6 +249,12 @@ try {
     Set-Lab @{ loginError = '{"error":"authorization_declined"}' }
     Run '-Setup', '-DnsOnly', '-Events'
     Check 'sign-in fails: reported, no fallback to another module' ($code -eq 1 -and @(Find-Event 'fail').Count -eq 1 -and "$out" -notmatch 'Az\.Accounts')
+
+    # --- the real look-up: this computer has no address outside, a name that cannot exist is known to have none
+    $ast = [Management.Automation.Language.Parser]::ParseFile($Engine, [ref]$null, [ref]$null)
+    . ([scriptblock]::Create($ast.Find({ param($a) $a -is [Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq 'Resolve-HostAddress' }, $true).Extent.Text))
+    $r = Resolve-HostAddress 'localhost', '192.0.2.10', '192.0.2.10'
+    Check 'look-up: loopback does not count, an address stays, nothing twice' ($r.Count -eq 2 -and -not @($r['localhost']).Count -and "$($r['192.0.2.10'])" -eq '192.0.2.10' -and (Resolve-HostAddress @()).Count -eq 0)
 
     # --- causes of failures, with messages as they really come
     $ast = [Management.Automation.Language.Parser]::ParseFile($Engine, [ref]$null, [ref]$null)

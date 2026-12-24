@@ -240,7 +240,7 @@ Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$script:ScriptVersion   = '2.0.0'
+$script:ScriptVersion   = '2.1.0'
 $script:EventSource     = 'AcmeExchangeCert'
 $script:LogFile         = $null
 $script:Config          = $null
@@ -381,6 +381,8 @@ function Get-DefaultConfig {
             To                   = @()
             WarnDaysBeforeExpiry = 14
             SendSuccessMail      = $true
+            IgnoreNames          = @()     # names Exchange uses that are left out of the certificate on purpose
+            WarnOtherRenewals    = $true   # report active win-acme tasks on the Exchange servers
         }
         Pfx      = [ordered]@{
             # Alternative to ACME: a PFX produced elsewhere is dropped into DropFolder and installed
@@ -1743,6 +1745,7 @@ function Get-BoundCertificateStatus {
             Consistent = ($httpsTp -and $flag -and $httpsTp -ieq $flag.Thumbprint -and $smtpOk)
             Problem   = $problem
             Cert      = $shown
+            Store     = $store
         }
     }
     return $rows
@@ -1962,6 +1965,7 @@ function Invoke-ExpiryCheck {
         Write-EventLogEntry -Message $body -Type Warning -Id 9002
         Send-Notification -Subject "WARNING: $subject" -Body $body -Level Warning
     }
+    Invoke-HintCheck $rows
 }
 
 function Invoke-AuthCertCheck {
@@ -2020,6 +2024,177 @@ function Invoke-AuthCertCheck {
 }
 #endregion
 
+#region ---------------------------------------------------------------- Names in use, other renewals
+function Test-NameCovered {
+    param([string]$Name, [string[]]$In)
+    $all = @($In | Where-Object { $_ } | ForEach-Object { $_.ToLower() }); $n = $Name.ToLower()
+    return ($all -contains $n -or (-not $n.StartsWith('*.') -and $all -contains ($n -replace '^[^.]+\.', '*.')))
+}
+
+function Resolve-HostAddress {
+    <# Addresses of several names at once, name -> addresses. A name that does not exist has none. A name
+       without an answer in time is missing in the result: nothing is known about it. #>
+    param([string[]]$Name, [int]$Seconds = 15)
+    $jobs = @{}; $found = @{}
+    foreach ($n in @($Name | Where-Object { $_ } | Select-Object -Unique)) { $jobs[$n] = [Net.Dns]::GetHostAddressesAsync($n) }
+    if (-not $jobs.Count) { return $found }
+    try { $null = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($jobs.Values), $Seconds * 1000) } catch { }   # each task is read below
+    foreach ($n in @($jobs.Keys)) {
+        $j = $jobs[$n]
+        if ("$($j.Status)" -eq 'RanToCompletion') { $found[$n] = @($j.Result | Where-Object { -not [Net.IPAddress]::IsLoopback($_) } | ForEach-Object { "$_" }) }
+        elseif ("$($j.Status)" -eq 'Faulted') {
+            $e = $j.Exception.GetBaseException()
+            if ($e -is [Net.Sockets.SocketException] -and "$($e.SocketErrorCode)" -in 'HostNotFound', 'NoData') { $found[$n] = @() }
+        }
+    }
+    return $found
+}
+
+function Get-UsedName {
+    <#
+      The public names Exchange works with, name -> uses: mail (addresses of the clients), autodiscover, smtp
+      (connectors), popimap. Only reads. A query that fails is logged and leaves its part empty.
+      The names of the servers themselves do not count for connectors and POP/IMAP: that is their default there,
+      and the self-signed certificate covers it. Main is the main name of the certificate, if there is one.
+    #>
+    param([string[]]$Server, [string]$Main)
+    $names = [ordered]@{}
+    $own = @(Get-ExchangeServer -ErrorAction Stop | ForEach-Object { "$($_.Fqdn)".ToLower() })
+    $add = { param($Uri, $Use)
+        $h = "$Uri" -replace '^\w+://', '' -replace '[:/].*$', ''
+        $h = $h.ToLower()
+        if (-not $h -or -not (Test-PublicName $h)) { return }
+        if ($h -match '(^|\.)(outlook|office365|onmicrosoft)\.com$') { return }     # Microsoft's own, never in this certificate
+        if ($Use -in 'smtp', 'popimap' -and $own -contains $h) { return }
+        if (-not $names.Contains($h)) { $names[$h] = @() }
+        if ($names[$h] -notcontains $Use) { $names[$h] += $Use } }
+    foreach ($c in 'OwaVirtualDirectory', 'WebServicesVirtualDirectory', 'ActiveSyncVirtualDirectory', 'MapiVirtualDirectory', 'OabVirtualDirectory') {
+        try { foreach ($d in @(& "Get-$c" -ADPropertiesOnly -ErrorAction Stop)) { & $add $d.ExternalUrl 'mail'; & $add $d.InternalUrl 'mail' } }
+        catch { Write-Log "Get-$c failed: $($_.Exception.Message)" WARN }
+    }
+    try { foreach ($d in @(Get-OutlookAnywhere -ADPropertiesOnly -ErrorAction Stop)) { & $add $d.ExternalHostname 'mail'; & $add $d.InternalHostname 'mail' } }
+    catch { Write-Log "Get-OutlookAnywhere failed: $($_.Exception.Message)" WARN }
+    $client = @($names.Keys)
+    try { foreach ($d in @(Get-ClientAccessService -ErrorAction Stop)) { & $add $d.AutoDiscoverServiceInternalUri 'autodiscover' } }
+    catch { Write-Log "Get-ClientAccessService failed: $($_.Exception.Message)" WARN }
+
+    # Outlook outside looks for autodiscover.<mail domain>. The name only belongs into the certificate if it
+    # leads here and not to Exchange Online or a web server.
+    try {
+        $auto = @(Get-AcceptedDomain -ErrorAction Stop | Where-Object { "$($_.DomainType)" -ne 'ExternalRelay' } | ForEach-Object { "autodiscover.$($_.DomainName)".ToLower() } |
+            Where-Object { $_ -notmatch '\*' -and (Test-PublicName $_) } | Select-Object -Unique)
+        if ($auto.Count) {
+            $hosts = @($client + $own | Where-Object { $_ -and $_ -notmatch '\*' })
+            $ip = Resolve-HostAddress ($auto + $hosts)
+            $ours = @($hosts | ForEach-Object { $ip[$_] } | Where-Object { $_ })
+            foreach ($n in $auto) { if (@($ip[$n] | Where-Object { $_ -and $ours -contains $_ }).Count) { & $add $n 'autodiscover' } }
+            $open = @($auto | Where-Object { -not $ip.ContainsKey($_) })
+            if ($open.Count) { Write-Log "No answer from DNS, not checked: $($open -join ', ')" WARN }
+        }
+    } catch { Write-Log "Accepted domains could not be checked: $($_.Exception.Message)" WARN }
+
+    # A connector that names another certificate does not need this one.
+    $known = @($client + $Main | Where-Object { $_ } | ForEach-Object { $_.ToLower() })
+    $smtp = { param($Connector)
+        $tls = "$($Connector.TlsCertificateName)"; $cn = if ($tls -match '<S>.*?CN=([^,]+)') { $Matches[1].Trim().ToLower() } else { '' }
+        if ($Connector.Enabled -and (-not $tls -or $known -contains $cn)) { & $add $Connector.Fqdn 'smtp' } }
+    try { foreach ($c in @(Get-SendConnector -ErrorAction Stop)) { & $smtp $c } } catch { Write-Log "Get-SendConnector failed: $($_.Exception.Message)" WARN }
+    try { foreach ($c in @(Get-ReceiveConnector -ErrorAction Stop)) { & $smtp $c } } catch { Write-Log "Get-ReceiveConnector failed: $($_.Exception.Message)" WARN }
+    foreach ($s in $Server) { foreach ($c in 'Get-PopSettings', 'Get-ImapSettings') {
+        try { foreach ($d in @(& $c -Server $s -ErrorAction Stop)) { & $add $d.X509CertificateName 'popimap' } }
+        catch { Write-Log "[$s] $c failed: $($_.Exception.Message)" WARN } } }
+    return $names
+}
+
+function Get-NotifySetting {
+    # A value of the section Notify that an older configuration may lack.
+    param([string]$Name, $Default)
+    if ($script:Config.PSObject.Properties['Notify'] -and $script:Config.Notify.PSObject.Properties[$Name]) { return $script:Config.Notify.$Name }
+    return $Default
+}
+
+function Get-MissingName {
+    <# Names Exchange uses that the certificate presented on :443 does not contain: name, uses, servers.
+       Not reported: names left out on purpose, and names the next renewal brings anyway. For SMTP and POP/IMAP
+       another valid certificate with that service is enough, Exchange chooses it by the name. #>
+    param($Rows)
+    $main = Get-MainDomainOrNull; $seen = @($Rows | Where-Object { $_.Cert })
+    if (-not $main -or -not $seen.Count) { return }
+    $settled = @(Get-NotifySetting 'IgnoreNames' @()) + @(if (-not (Test-PfxMode)) { $script:Config.Acme.Domains })
+    $used = Get-UsedName -Server @($seen | ForEach-Object { $_.Server }) -Main $main
+    foreach ($n in @($used.Keys)) {
+        if (Test-NameCovered $n $settled) { continue }
+        $open = @(); $at = @()
+        foreach ($r in $seen) {
+            if (Test-NameCovered $n @($r.Cert.CertificateDomains | ForEach-Object { "$_" })) { continue }
+            $valid = @($r.Store | Where-Object { $_ -and $_.NotAfter -gt (Get-Date) })
+            $left = @(foreach ($u in $used[$n]) {
+                    $service = switch ($u) { 'smtp' { 'SMTP' } 'popimap' { 'POP|IMAP' } default { '' } }
+                    if (-not $service -or -not @($valid | Where-Object { "$($_.Services)" -match $service -and (Test-NameCovered $n @($_.CertificateDomains | ForEach-Object { "$_" })) }).Count) { $u } })
+            if ($left.Count) { $open += $left; $at += $r.Server }
+        }
+        if ($at.Count) { [pscustomobject][ordered]@{ name = $n; uses = @($open | Select-Object -Unique); servers = $at } }
+    }
+}
+
+function Get-OtherRenewal {
+    <# Active win-acme tasks on the servers: server, task. They would put their own certificate in place of this
+       one. With PFX files nothing is reported, win-acme may be what makes them. #>
+    param($Rows)
+    if ((Test-PfxMode) -or -not (Get-NotifySetting 'WarnOtherRenewals' $true)) { return }
+    foreach ($r in @($Rows | Where-Object { -not $_.Problem })) {
+        try {
+            $tasks = @(Invoke-OnServer -Server (Resolve-ExchangeServer $r.Server) -ScriptBlock {
+                    Get-ScheduledTask -ErrorAction Stop | Where-Object { "$($_.State)" -ne 'Disabled' -and ($_.TaskName -match '^(win-acme|letsencrypt-win-simple)\b' -or
+                            @($_.Actions | Where-Object { $_.PSObject.Properties['Execute'] -and "$($_.Execute)" -match '(^|[\\/"])(wacs|letsencrypt)\.exe"?\s*$' }).Count) } | ForEach-Object { $_.TaskName } })
+            foreach ($t in @($tasks | Where-Object { $_ })) { [pscustomobject][ordered]@{ server = $r.Server; task = "$t" } }
+        } catch { Write-Log "[$($r.Server)] Scheduled tasks could not be read: $($_.Exception.Message)" WARN }
+    }
+}
+
+function Get-SetupHint {
+    <# What could lead to certificate errors although the certificate is valid. Never stops the caller. #>
+    param($Rows)
+    $names = @(); $others = @()
+    try { $names = @(Get-MissingName $Rows) } catch { Write-Log "Names in use could not be compared: $($_.Exception.Message)" WARN }
+    try { $others = @(Get-OtherRenewal $Rows) } catch { Write-Log "Other renewals could not be looked up: $($_.Exception.Message)" WARN }
+    $label = @{ mail = 'Outlook, OWA, phones'; autodiscover = 'Autodiscover'; smtp = 'mail connectors'; popimap = 'POP/IMAP' }
+    [pscustomobject]@{
+        Names  = $names; Others = $others
+        Text   = @(foreach ($n in $names) { "Name missing in the certificate: $($n.name) ($(@($n.uses | ForEach-Object { $label[$_] }) -join ', ')) on $($n.servers -join ', ')" }
+            foreach ($o in $others) { "Active win-acme task on $($o.server): $($o.task)" })
+    }
+}
+
+function Invoke-HintCheck {
+    <# Part of the daily run: one mail when a hint is new, none while it stays the same. #>
+    param($Rows)
+    try {
+        $hint = Get-SetupHint $Rows
+        foreach ($l in $hint.Text) { Write-Log $l WARN }
+        $file = Join-Path $script:Config.Paths.Home 'logs\.hints.json'
+        $known = @(if (Test-Path -LiteralPath $file) { try { (Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json).Hints } catch { } })
+        $keys = @(@($hint.Names | ForEach-Object { "name $($_.name)" }) + @($hint.Others | ForEach-Object { "task $($_.server) $($_.task)" }))
+        if (-not $keys.Count) { if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }; return }
+        $new = @($keys | Where-Object { $known -notcontains $_ })
+        if (-not $new.Count) { return }
+        $body = "The certificate is valid, but this can lead to certificate errors:`r`n`r`n  " + ($hint.Text -join "`r`n  ") + "`r`n"
+        if ($hint.Names.Count) {
+            $body += "`r`nMissing names: " + $(if (Test-PfxMode) { 'have them included in the next PFX file.' } else { 'open the assistant in AcmeExchange.exe and tick them.' }) +
+                ' If a name is left out on purpose, enter it in the settings under "Names without a warning" (Notify.IgnoreNames).'
+        }
+        if ($hint.Others.Count) {
+            $body += "`r`nwin-acme: the task can get a certificate of its own and put it in place of this one. Disable it in the Task Scheduler. If it is needed for something else, switch this warning off in the settings (Notify.WarnOtherRenewals)."
+        }
+        $body += "`r`n`r`nThis mail is sent once, and again only when something is added."
+        Write-EventLogEntry -Message $body -Type Warning -Id 9004
+        Send-Notification -Subject "WARNING: certificate for $(Get-MainDomainOrNull): $(@($(if ($hint.Names.Count) { 'names are missing' }), $(if ($hint.Others.Count) { 'win-acme is still active' }) | Where-Object { $_ }) -join ', ')" -Body $body -Level Warning
+        $null = New-Item -ItemType Directory -Force (Split-Path $file -Parent)
+        [pscustomobject]@{ Hints = @($known + $new | Where-Object { $_ }) } | ConvertTo-Json | Set-Content -LiteralPath $file -Encoding UTF8
+    } catch { Write-Log "Hints could not be checked: $($_.Exception.Message)" WARN }
+}
+#endregion
+
 #region ---------------------------------------------------------------- Status
 function Get-TaskStatus {
     <# State of the scheduled task: none, missing (its script is gone), other (it runs from another folder), off or ok. #>
@@ -2046,7 +2221,7 @@ function ConvertTo-StatusRow {
 }
 
 function Send-StatusEvent {
-    param($Rows, $Order)
+    param($Rows, $Order, $Hint)
     if (-not $Events) { return }
     $data = [ordered]@{
         mode    = $(if (Test-PfxMode) { 'pfx' } else { 'acme' })
@@ -2055,6 +2230,8 @@ function Send-StatusEvent {
         warn    = [int]$script:Config.Notify.WarnDaysBeforeExpiry
         servers = @($Rows | ForEach-Object { ConvertTo-StatusRow $_ })
         task    = Get-TaskStatus
+        missing = @($Hint.Names)
+        others  = @($Hint.Others)
     }
     if ($Order -and $Order.RenewAfter) { $data.renewAfter = ([DateTimeOffset]::Parse("$($Order.RenewAfter)")).LocalDateTime.ToString('yyyy-MM-dd') }
     if ($Order) { $issued = Get-PACertificate -MainDomain $Order.MainDomain -ErrorAction SilentlyContinue; if ($issued) { $data.issued = "$($issued.Thumbprint)" } }
@@ -2091,9 +2268,11 @@ function Show-Status {
     Write-Host 'Presented certificates (probe) vs. Exchange IIS flag (metadata):'
     if (Test-KeepDefaultSmtp) { Write-Host 'Default SMTP certificate: left unchanged at each renewal (Exchange.KeepDefaultSmtpCertificate); :25 may present it.' }
     $rows = @(Get-BoundCertificateStatus)
-    Send-StatusEvent -Rows $rows -Order $order
+    $hint = Get-SetupHint $rows
+    Send-StatusEvent -Rows $rows -Order $order -Hint $hint
     $rows | Format-Table Server, Https, Smtp, DaysLeft, IISFlag, FlagExp, Consistent -AutoSize -Wrap | Out-String | Write-Host
     foreach ($r in @($rows | Where-Object { $_.Problem })) { Write-Host "$($r.Server): not reachable - $($r.Problem)" -ForegroundColor Red }
+    foreach ($l in $hint.Text) { Write-Host $l -ForegroundColor Yellow }
     Connect-ExchangeManagement
     if ($md) {
         $subject = Get-CertSubject $md
@@ -2846,21 +3025,7 @@ function Invoke-Discover {
     <# What the assistant of the window suggests. Only reads; a query that fails leaves its part empty. #>
     Connect-ExchangeManagement
     $servers = @(Get-ExchangeServer -ErrorAction Stop | Where-Object { "$($_.ServerRole)" -match 'Mailbox' -and $_.AdminDisplayVersion.Major -ge 15 })
-    $names = [ordered]@{}
-    $add = { param($Uri, $Use)
-        $h = "$Uri" -replace '^\w+://', '' -replace '[:/].*$', ''
-        $h = $h.ToLower()
-        if (-not $h -or -not (Test-PublicName $h)) { return }
-        if (-not $names.Contains($h)) { $names[$h] = @() }
-        if ($names[$h] -notcontains $Use) { $names[$h] += $Use } }
-    foreach ($c in 'OwaVirtualDirectory', 'WebServicesVirtualDirectory', 'ActiveSyncVirtualDirectory', 'MapiVirtualDirectory', 'OabVirtualDirectory') {
-        try { foreach ($d in @(& "Get-$c" -ADPropertiesOnly -ErrorAction Stop)) { & $add $d.ExternalUrl 'mail'; & $add $d.InternalUrl 'mail' } }
-        catch { Write-Log "Get-$c failed: $($_.Exception.Message)" WARN }
-    }
-    try { foreach ($d in @(Get-OutlookAnywhere -ADPropertiesOnly -ErrorAction Stop)) { & $add $d.ExternalHostname 'mail'; & $add $d.InternalHostname 'mail' } }
-    catch { Write-Log "Get-OutlookAnywhere failed: $($_.Exception.Message)" WARN }
-    try { foreach ($d in @(Get-ClientAccessService -ErrorAction Stop)) { & $add $d.AutoDiscoverServiceInternalUri 'autodiscover' } }
-    catch { Write-Log "Get-ClientAccessService failed: $($_.Exception.Message)" WARN }
+    $names = Get-UsedName -Server @($servers | ForEach-Object { $_.Name })
     $rows = @(); $certs = @()
     foreach ($s in $servers) {
         Send-ToolEvent 'server' @{ server = $s.Name.ToUpper(); state = 'query' }

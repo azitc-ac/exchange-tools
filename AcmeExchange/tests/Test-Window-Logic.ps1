@@ -79,6 +79,11 @@ try {
         @('no recipient', { $S.To = '' }, 'warn', 'Warnmails', 'settings'),
         @('Azure access gone', { $o.azure = '' }, 'fail', 'Zugang zu Azure DNS', 'login'),
         @('Azure access ends soon', { $o.azure = (Get-Date).AddDays(30).ToString('yyyy-MM-dd') }, 'warn', 'Zugang zu Azure DNS', 'login'),
+        @('one name missing', { $o | Add-Member missing @([pscustomobject]@{ name = 'smtp.contoso.com'; uses = @('smtp'); servers = @('EX01') }) }, 'warn', 'Im Zertifikat fehlt smtp.contoso.com', 'wizard'),
+        @('six names missing', { $o | Add-Member missing @(1..6 | ForEach-Object { [pscustomobject]@{ name = "n$_.contoso.com"; uses = @('mail', 'smtp'); servers = @('EX01') } }) }, 'warn', 'Im Zertifikat fehlen Namen', 'wizard'),
+        @('PFX with a name missing', { $o.PSObject.Properties.Remove('renewAfter'); $o.PSObject.Properties.Remove('azure'); $o.mode = 'pfx'; $o.task.mode = 'pfx'; $o | Add-Member missing @([pscustomobject]@{ name = 'smtp.contoso.com'; uses = @('smtp'); servers = @('EX01') }) }, 'warn', 'Im Zertifikat fehlt smtp', 'settings'),
+        @('two win-acme tasks on one server', { $o | Add-Member others @([pscustomobject]@{ server = 'EX02'; task = 'a' }, [pscustomobject]@{ server = 'EX02'; task = 'b' }) }, 'warn', 'win-acme ist auf EX02', 'refresh'),
+        @('nothing missing, no other task', { $o | Add-Member missing @(); $o | Add-Member others @() }, 'ok', '', ''),
         @('test server configured', { $o.staging = $true }, 'warn', '', 'wizard'))
     foreach ($case in $cases) {
         Restart-Window; $S.To = 'a@contoso.com'; $o = Json $good
@@ -86,6 +91,28 @@ try {
         $v = Get-Overview $o; $bad = @(@($v.Servers) + @($v.Rows) | Where-Object { $_.Level -ne 'ok' })
         Check "overview, $($case[0]): $($case[2])" ($v.Level -eq $case[2] -and $bad.Count -eq [int]($case[2] -ne 'ok') -and ($case[2] -eq 'ok' -or ($bad[0].Title -like "$($case[3])*" -and "$($bad[0].Action)" -eq $case[4] -and $bad[0].Text)))
     }
+
+    # --- names left out on purpose
+    Restart-Window; $S.Ignore = 'old.contoso.com, mail.contoso.com'
+    $S.Names = @(@{ Name = 'mail.contoso.com'; Use = 'mail+smtp'; On = $true }, @{ Name = 'smtp.contoso.com'; Use = 'smtp'; On = $false }, @{ Name = 'legacy.contoso.com'; Use = 'cert'; On = $false }, @{ Name = 'x.contoso.com'; Use = 'autodiscover'; On = $false; Cover = '*.contoso.com' }, @{ Name = 'y.contoso.com'; Use = 'config'; On = $false })
+    Update-Ignore; $c = Json (ConvertTo-Config $null)
+    Check "only names of Exchange without a tick get no warning ($($S.Ignore))" ($S.Ignore -eq 'old.contoso.com, smtp.contoso.com' -and (@($c.Notify.IgnoreNames) -join ',') -eq 'old.contoso.com,smtp.contoso.com')
+    $S.Others = $false; $c = Json (ConvertTo-Config $null); Restart-Window; $before = $S.Others; Import-Config $c
+    Check 'both survive in the configuration, an old one warns' ($before -and -not $S.Others -and $S.Ignore -eq 'old.contoso.com, smtp.contoso.com')
+    $S.Ignore = 'server.local'
+    Check 'settings: a name that can be in no certificate is refused' (@(Get-StepProblem 'settings') -join '' -match 'server\.local')
+    $S.View = 'names'; $S.Contact = 'a@contoso.com'; $S.Names = @(1..101 | ForEach-Object { @{ Name = "n$_.contoso.com"; Use = 'mail'; On = $true } }); $a = @(Get-StepProblem 'names'); $S.Names[0].On = $false; $b = @(Get-StepProblem 'names')
+    Check 'at most 100 names' ($a.Count -eq 1 -and $a[0] -match '101' -and -not $b.Count)
+    Restart-Window; Merge-Discovery (Json @{ servers = @(); certs = @(); zone = ''; provider = ''; names = @(@{ name = 'smtp.contoso.com'; uses = @('smtp') }, @{ name = 'autodiscover.contoso.com'; uses = @('autodiscover') }, @{ name = 'mail.contoso.com'; uses = @('mail', 'smtp') }) })
+    $S.View = 'names'; Show-View
+    Check 'the main name is one for the clients, every use is shown' ($S.Names[0].Name -eq 'mail.contoso.com' -and (Get-PageText) -match 'Smartphones; Mailverkehr')
+
+    # --- every value of the settings page comes back with Cancel
+    $lost = foreach ($m in 'acme', 'pfx') { foreach ($adv in $true, $false) {
+            Restart-Window; $S.Mode = $m; $S.Configured = $true; $S.Status = Json $good; $S.View = 'overview'; Open-Settings -Advanced:$adv; Show-View
+            $tags = @(Get-ElementList $Win.Content | Where-Object { $_ -is [Windows.Controls.TextBox] -or $_ -is [Windows.Controls.CheckBox] } | ForEach-Object { "$($_.Tag)" } | Where-Object { $_ })
+            if ($tags.Count -lt 10) { "only $($tags.Count) inputs" }; $tags | Where-Object { $script:SettingKeys -notcontains $_ } } }
+    Check "settings: Cancel and the question about unsaved values know every input ($lost)" (-not @($lost).Count)
 
     # --- test mail: only for these recipients and this mail server
     Restart-Window; $S.To = 'b@contoso.com, a@contoso.com, B@contoso.com'; $S.SmtpServer = 'relay'

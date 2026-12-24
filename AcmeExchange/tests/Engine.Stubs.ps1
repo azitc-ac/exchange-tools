@@ -29,6 +29,15 @@ function Get-MapiVirtualDirectory { [CmdletBinding()] param([switch]$ADPropertie
 function Get-OabVirtualDirectory { [CmdletBinding()] param([switch]$ADPropertiesOnly) }
 function Get-OutlookAnywhere { [CmdletBinding()] param([switch]$ADPropertiesOnly) [pscustomobject]@{ ExternalHostname = 'mail.contoso.com'; InternalHostname = 'mail.contoso.com' } }
 function Get-ClientAccessService { [CmdletBinding()] param() [pscustomobject]@{ AutoDiscoverServiceInternalUri = 'https://autodiscover.contoso.com/Autodiscover/Autodiscover.xml' } }
+# Mail domains, their addresses, connectors, POP/IMAP and tasks of the pretended environment; empty unless a test sets them.
+function Get-AcceptedDomain { [CmdletBinding()] param() if ($script:Lab.noDomains) { throw 'no domains' }; foreach ($d in $script:Lab.domains) { [pscustomobject]@{ DomainName = $d.name; DomainType = $d.type } } }
+function Resolve-HostAddress { param([string[]]$Name, [int]$Seconds) $r = @{}; foreach ($n in $Name) { if ($script:Lab.ip.PSObject.Properties[$n]) { $a = $script:Lab.ip.$n; if ($a -ne 'timeout') { $r[$n] = @($a) } } else { $r[$n] = @() } }; $r }
+function Get-Connector($Kind) { foreach ($c in @($script:Lab.connectors | Where-Object { $_.kind -eq $Kind })) { [pscustomobject]@{ Name = $c.fqdn; Identity = $c.fqdn; Fqdn = $c.fqdn; Enabled = $c.enabled; TlsCertificateName = $c.tls } } }
+function Get-SendConnector { [CmdletBinding()] param() Get-Connector 'send' }
+function Get-ReceiveConnector { [CmdletBinding()] param($Server) Get-Connector 'receive' }
+function Get-PopSettings { [CmdletBinding()] param($Server) [pscustomobject]@{ X509CertificateName = "$Server.contoso.example" } }
+function Get-ImapSettings { [CmdletBinding()] param($Server) [pscustomobject]@{ X509CertificateName = $script:Lab.imap } }
+function Invoke-OnServer { param($Server, $ScriptBlock, $ArgumentList) $script:At = $Server.Name; if ($script:Lab.noWinRm -contains $script:At) { throw 'WinRM Zugriff verweigert' }; & $ScriptBlock }
 function Get-Short($HostName) { ($HostName -split '\.')[0].ToUpper() }
 function Test-TlsEndpoint { param($HostName, $Port) $n = Get-Short $HostName; if ($script:Lab.down -notcontains $n) { $script:Lab.shown.$n } }
 function Test-StartTls { param($HostName, $Port) $n = Get-Short $HostName; if ($script:Lab.down -notcontains $n) { $script:Lab.shown.$n } }
@@ -38,8 +47,9 @@ function Get-ExchangeCertificate { [CmdletBinding()] param($Server, $Thumbprint)
     foreach ($tp in 'OLD', 'NEW') {
         if ($Thumbprint -and $tp -ne $Thumbprint) { continue }
         if ($tp -eq 'NEW' -and $script:Lab.shown.$Server -ne 'NEW') { continue }
-        [pscustomobject]@{ Thumbprint = $tp; Subject = 'CN=mail.contoso.com'; Issuer = 'CN=CA'; Services = 'IIS, SMTP'; CertificateDomains = @('mail.contoso.com', 'legacy.contoso.com')
-            NotAfter = (Get-Date).AddDays($(if ($tp -eq 'NEW') { $script:Lab.newDays } else { 20.5 })) } } }
+        [pscustomobject]@{ Thumbprint = $tp; Subject = 'CN=mail.contoso.com'; Issuer = 'CN=CA'; Services = 'IIS, SMTP'; CertificateDomains = @('mail.contoso.com', 'autodiscover.contoso.com', 'legacy.contoso.com')
+            NotAfter = (Get-Date).AddDays($(if ($tp -eq 'NEW') { $script:Lab.newDays } else { 20.5 })) } }
+    foreach ($x in $script:Lab.extra) { if (-not $Thumbprint) { [pscustomobject]@{ Thumbprint = 'X'; Subject = 'CN=x'; Issuer = 'CN=CA'; Services = $x.services; CertificateDomains = @($x.name); NotAfter = (Get-Date).AddDays($x.days) } } } }
 function Install-CertificateOnServer { param($Server, $PfxBytes, $PfxPassword, $Thumbprint)
     Note "INSTALL $($Server.Name)"
     Send-ToolEvent 'server' @{ server = $Server.Name; state = 'import' }
@@ -102,7 +112,9 @@ function New-ScheduledTaskTrigger { param([switch]$Daily, $At, $RandomDelay) }
 function New-ScheduledTaskPrincipal { param($UserId, $LogonType, $RunLevel) }
 function New-ScheduledTaskSettingsSet { param([switch]$StartWhenAvailable, $ExecutionTimeLimit, $MultipleInstances) }
 function Register-ScheduledTask { [CmdletBinding()] param($TaskName, $Action, $Trigger, $Principal, $Settings, [switch]$Force) Note "TASK $Action"; $script:Lab.task = "$Action"; Save-Lab }
-function Get-ScheduledTask { [CmdletBinding()] param($TaskName) if ($script:Lab.task) { [pscustomobject]@{ TaskName = $TaskName; State = $script:Lab.taskState; Actions = @([pscustomobject]@{ Arguments = $script:Lab.task }) } } }
+function Get-ScheduledTask { [CmdletBinding()] param($TaskName)
+    if (-not $TaskName) { foreach ($t in @($script:Lab.tasks | Where-Object { $_.server -eq $script:At })) { [pscustomobject]@{ TaskName = $t.name; State = $t.state; Actions = @([pscustomobject]@{ ClassId = 'x' }, [pscustomobject]@{ Execute = $t.exe }) } }; return }
+    if ($script:Lab.task) { [pscustomobject]@{ TaskName = $TaskName; State = $script:Lab.taskState; Actions = @([pscustomobject]@{ Arguments = $script:Lab.task }) } } }
 function Get-ScheduledTaskInfo { param([Parameter(ValueFromPipeline)]$InputObject) process { [pscustomobject]@{ LastRunTime = [datetime]'1999-11-30'; LastTaskResult = 267011; NextRunTime = (Get-Date).Date.AddDays(1).AddHours(3) } } }
 function Unregister-ScheduledTask { [CmdletBinding(SupportsShouldProcess)] param($TaskName) Note 'UNTASK'; $script:Lab.task = ''; Save-Lab }
 
@@ -121,7 +133,8 @@ function New-TestEngine {
 }
 function Reset-Lab {
     param([hashtable]$Change = @{})
-    $lab = @{ noExchange = $false; ns = 'ns1-01.azure-dns.com'; shown = @{ EX01 = 'OLD'; EX02 = 'OLD' }; down = @(); noRpc = @(); gone = @(); order = $null; issued = $false; acmeError = ''; loginError = ''; zoneError = $false; authCert = 'AUTH1'; mail = $true; newDays = 89.5; task = ''; taskState = 'Ready' }
+    $lab = @{ noExchange = $false; ns = 'ns1-01.azure-dns.com'; shown = @{ EX01 = 'OLD'; EX02 = 'OLD' }; down = @(); noRpc = @(); gone = @(); order = $null; issued = $false; acmeError = ''; loginError = ''; zoneError = $false; authCert = 'AUTH1'; mail = $true; newDays = 89.5; task = ''; taskState = 'Ready'
+        domains = @(); noDomains = $false; ip = @{}; connectors = @(); imap = ''; tasks = @(); noWinRm = @(); extra = @() }
     foreach ($k in $Change.Keys) { $lab[$k] = $Change[$k] }
     [IO.File]::WriteAllText("$env:ACMETEST_DIR\state.json", ($lab | ConvertTo-Json -Depth 6))
     foreach ($f in 'calls', 'notify') { [IO.File]::WriteAllText("$env:ACMETEST_DIR\$f.txt", '') }

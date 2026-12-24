@@ -116,6 +116,19 @@ try {
     Click 'cancel'
     Check 'cancel at the summary: overview with the values in use, draft gone' ($S.View -eq 'overview' -and @($S.Names).Count -eq 2 -and -not (Test-Path (Get-DraftPath)))
 
+    # --- a name of Exchange that the certificate lacks: leave it out on purpose, or take it in
+    Set-Lab @{ connectors = @(@{ kind = 'send'; fqdn = 'smtp.contoso.com'; enabled = $true; tls = '' }) }; Click 'refresh'
+    Check 'overview: the missing name, what it is used for, and the way on' ((Get-PageText) -match 'Im Zertifikat fehlt smtp\.contoso\.com \| Benutzt für: Mailverkehr')
+    Click 'wizard'; Click 'next'; $n = @($S.Names | ForEach-Object { $_.Name }).IndexOf('smtp.contoso.com')
+    Check 'assistant: the name is offered without a tick' ($n -ge 0 -and -not $S.Names[$n].On)
+    Click 'next'; Click 'next'; Click 'next'; $null = Get-Calls -Clear; Click 'go'
+    Check 'left without a tick: no warning any more, no new certificate' ($S.View -eq 'overview' -and (@((Get-Live).Notify.IgnoreNames) -join ',') -eq 'smtp.contoso.com' -and (Get-PageText) -notmatch 'Im Zertifikat fehlt' -and ((Get-Calls) -join '|') -notmatch 'ISSUE')
+    Click 'settings'; (Find-Input 'Ignore').Text = ''; Click 'setsave'
+    Check 'taken from the list in the settings: the warning is back' ((Get-PageText) -match 'Im Zertifikat fehlt smtp')
+    Click 'wizard'; Click 'next'; (Find-Input "Name:$(@($S.Names | ForEach-Object { $_.Name }).IndexOf('smtp.contoso.com'))").IsChecked = $true; Click 'next'; Click 'next'; Click 'next'; $null = Get-Calls -Clear; Click 'go'
+    Check 'ticked: ordered with this name, no warning, no exception' ($S.View -eq 'overview' -and ((Get-Calls) -join '|') -match 'ISSUE \S*smtp\.contoso\.com' -and (Get-PageText) -notmatch 'Im Zertifikat fehlt' -and -not @((Get-Live).Notify.IgnoreNames | Where-Object { $_ }).Count)
+    Set-Lab @{ connectors = @() }
+
     # --- unsaved settings and the assistant
     $script:asked = @(); Click 'settings'; (Find-Input 'Keep').IsChecked = $true; $script:choice = 'stay'; Click 'wizard'
     Check 'unsaved settings, stay: the page and the value are kept' ($S.View -eq 'settings' -and $S.Keep -and $script:asked -contains 'save' -and -not (Get-Live).Exchange.KeepDefaultSmtpCertificate)

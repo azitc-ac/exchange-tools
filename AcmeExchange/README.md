@@ -55,12 +55,27 @@ For a certificate from another CA choose **Your own PFX file** on the first page
 Servers, names, connectors and the Azure app stay as they are, and no new certificate is requested. New in 2.0: names
 or a DNS provider changed in the configuration take effect at the next run.
 
+### Which names it suggests
+
+| Source in Exchange | Names |
+|---|---|
+| OWA, EWS, ActiveSync, MAPI, OAB, Outlook Anywhere | internal and external address |
+| Autodiscover | the internal address (SCP), and `autodiscover.<domain>` for every accepted domain if DNS leads to the same address as your Exchange servers or client names |
+| Enabled send and receive connectors | the FQDN, unless the connector names a certificate of its own |
+| POP and IMAP | the certificate name in their settings |
+| Certificate in use | its other names, without a tick |
+
+Left out are internal names such as `.local`, the server names in connectors and POP/IMAP, and mail domains whose
+autodiscover leads to Exchange Online or a web server. Names known only to a load balancer, a reverse proxy or a
+client cannot be found this way, and neither can an autodiscover name with an address of its own: add them by hand.
+
 ### Coming from win-acme or from certificates installed by hand
 
 1. Run the assistant as above, up to a green overview. Certificates with another main name are not touched.
 2. **Switch off the old automation.** For win-acme this is the task `win-acme renew (acme-v02.api.letsencrypt.org)` in
    the Task Scheduler. Left on, it gets its own certificate at some point and binds it in place of this one. The same
-   goes for scripts of your own.
+   goes for scripts of your own. The overview and a mail remind you as long as a win-acme task is active on one of the
+   servers.
 3. Certificates with the same main name (`CN=`) are removed after the installation; the summary lists them. If you want
    to keep them, clear the tick under **Advanced**.
 4. Connectors that name a certificate with the same main name are moved to the new one. If a connector names a
@@ -131,7 +146,7 @@ presents. Points that need you are at the top, with a button that solves them.
 | Button | What it does |
 |---|---|
 | **Renew now** / **Install a new file** | Shows the summary first, then gets a new certificate or installs a PFX file |
-| **Settings** | Services, connectors and old certificates (applies from the next renewal on), mail, warning days, time of the daily check. **Open assistant** changes certificate source, names, DNS or servers. **Switch off automatic renewal** removes the task |
+| **Settings** | Services, connectors and old certificates (applies from the next renewal on), mail, warning days, warnings about names and win-acme, time of the daily check. **Open assistant** changes certificate source, names, DNS or servers. **Switch off automatic renewal** removes the task |
 | **Retry EX02 only** | A server that does not present the new certificate yet gets it. The others are left alone and no further certificate is requested |
 | **Certificate details** | All names, issuer and thumbprint per server |
 | **Send test mail** | "Handed over" means the mail server took it. Look into the mailbox |
@@ -142,6 +157,13 @@ presents. Points that need you are at the top, with a button that solves them.
 If something fails, the page says what was changed on the servers and what you can do. **Retry** only touches the
 servers that are not finished and does not request a second certificate. The original message is one click away.
 
+- **Names are missing in the certificate:** the overview compares the names Exchange uses
+  ([list](#which-names-it-suggests)) with the certificate in use. Tick them in the assistant. A name you leave without a
+  tick there is not reported again; the list is in the settings under **Names without a warning**. For connectors,
+  POP and IMAP another valid certificate with that service is enough.
+- **win-acme is still active:** the task can replace this certificate with its own. Disable it in the Task Scheduler, or
+  switch the warning off in the settings if you need the task for something else. It is not shown with PFX files,
+  because win-acme may be what creates them. Other servers are asked through WinRM; if that fails, the log says so.
 - The assistant works on a draft. Until you press **Set up now** the configuration in use, and with it the nightly
   renewal, stays as it is. One exception: signing in to Azure again replaces the key of the app, so the new one is
   put into use immediately.
@@ -187,7 +209,7 @@ The engine is one script with these modes:
 | `-ImportPfx`   | **Install a PFX issued elsewhere - no ACME, no DNS, no Azure.** Takes `-PfxPath`, or the newest `*.pfx` in the drop folder, and runs the exact same deployment pipeline as `-Renew`. With `-PlanOnly` it only checks the file and prints what would change (one line of JSON after `PLAN:`). Unattended: the password comes from `-SetPfxPassword`. See [Importing a PFX instead of using ACME](#importing-a-pfx-instead-of-using-acme). |
 | `-SetPfxPassword` | Store the PFX password once, DPAPI-encrypted for this machine, so the SYSTEM task can read it without a prompt. |
 | `-Discover`    | Lists servers, names and certificates in use and the DNS provider. Reads only, needs no configuration. |
-| `-Status`      | Presented certificates per server (probe) vs. Exchange metadata, connectors, order state, task state. |
+| `-Status`      | Presented certificates per server (probe) vs. Exchange metadata, names missing in the certificate, active win-acme tasks, connectors, order state, task state. |
 | `-TestMail`    | Send a test notification. |
 | `-InstallTask` | (Re-)register the scheduled task. |
 | `-Staging`     | Use the Let's Encrypt staging environment (`-Renew -Staging` for a dry run). A staging certificate is **never installed** on a server, not even by the scheduled task. |
@@ -434,7 +456,8 @@ The window explains the cause and has the original message one click away. Log: 
 List all mailbox servers in `Exchange.Servers`. The script runs on one of them (the one with the
 scheduled task) and manages the others through `-Server` parameters of the Exchange cmdlets and
 remote `iisreset`, which need **no WinRM**. WinRM is only needed for the optional loopback
-binding and the KSP fallback; if it is not reachable the script logs a warning and continues.
+binding, the KSP fallback and the look for win-acme tasks; if it is not reachable the script logs a warning and
+continues.
 
 Running as SYSTEM works remotely because the computer account of an Exchange server is a member
 of *Exchange Trusted Subsystem*, which is a local administrator on every Exchange server and has
@@ -451,6 +474,7 @@ recipients in accepted domains. External recipients need a relay connector or au
 | Error during renewal | yes | 9001 Error |
 | Presented certificate expires within `WarnDaysBeforeExpiry` or differs from the Exchange configuration, or a server cannot be reached, and no renewal happened. The subject says which; the other servers are checked all the same | yes | 9002 Warning |
 | Azure app **auth** certificate expires within `Azure.AuthCertWarnDays` (default 60) or is missing - re-run `-Setup` to rotate it (mail throttled to one per week) | yes | 9003 Warning |
+| Exchange uses names that are missing in the certificate (`Notify.IgnoreNames` lists exceptions), or a win-acme task is active on a server (`Notify.WarnOtherRenewals`: `false` switches it off). Checked daily when nothing is renewed; one mail, and another one only when something is added | yes | 9004 Warning |
 
 ## Security notes
 
