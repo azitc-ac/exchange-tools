@@ -75,6 +75,17 @@ $script:TextTable = @{
         AutoScroll     = 'Auto-Scroll'
         MarkLevels     = 'Warnungen/Fehler markieren'
         MarkLevelsTip  = 'Färbt Zeilen, die WARN/WARNUNG (gelb) oder ERROR/FEHLER/FATAL (rot) enthalten. Im CMTrace-Format wird ohnehin nach der Typspalte gefärbt.'
+        Rules          = 'Eigene Farben…'
+        RulesTip       = 'Zeilen mit einem Text deiner Wahl in einer eigenen Farbe zeigen, zum Beispiel STARTTLS in Blau.'
+        RulesTitle     = 'Eigene Farben'
+        RulesIntro     = 'Zeilen, die den Text enthalten, bekommen die Farbe. Groß- und Kleinschreibung ist egal. Passen mehrere, gilt die oberste. Eigene Farben gehen vor Gelb und Rot.'
+        RulesText      = 'Text:'
+        RulesColor     = 'Farbe…'
+        RulesAdd       = 'Hinzufügen'
+        RulesRemove    = 'Entfernen'
+        RulesUp        = 'Nach oben'
+        RulesDown      = 'Nach unten'
+        RulesSaveError = "Die Farben gelten nur bis zum Schließen, sie konnten nicht gespeichert werden:`n{0}"
         SearchLabel    = 'Suchen:'
         SearchNext     = 'Weiter ▶'
         FilterLabel    = 'Filter:'
@@ -146,6 +157,17 @@ Hinweis: Welches Programm beim Doppelklick startet, entscheidet Windows selbst -
         AutoScroll     = 'Auto-scroll'
         MarkLevels     = 'Mark warnings/errors'
         MarkLevelsTip  = 'Colours lines containing WARN/WARNING (yellow) or ERROR/FATAL (red). CMTrace files are coloured by their type column anyway.'
+        Rules          = 'Custom colours…'
+        RulesTip       = 'Shows lines containing a text of your choice in a colour of their own, for example STARTTLS in blue.'
+        RulesTitle     = 'Custom colours'
+        RulesIntro     = 'Lines containing the text get the colour. Upper and lower case do not matter. If several match, the topmost wins. Custom colours take precedence over yellow and red.'
+        RulesText      = 'Text:'
+        RulesColor     = 'Colour…'
+        RulesAdd       = 'Add'
+        RulesRemove    = 'Remove'
+        RulesUp        = 'Move up'
+        RulesDown      = 'Move down'
+        RulesSaveError = "The colours apply until you close the window, they could not be saved:`n{0}"
         SearchLabel    = 'Find:'
         SearchNext     = 'Next ▶'
         FilterLabel    = 'Filter:'
@@ -777,6 +799,59 @@ function Set-W3cColumns([string[]]$h) {
     $grid.Columns.Clear(); foreach ($n in $h) { [void]$grid.Columns.Add((New-Column $n 120)) }
 }
 
+function Get-FittedWidths {
+    <#
+      Verteilt den Platz: Jede Spalte bekommt die Breite ihres Inhalts, höchstens $Cap. Bleibt
+      danach Platz im Fenster, geht er an die gekürzten Spalten, die schmalste Lücke zuerst.
+    #>
+    param([int[]]$Wanted, [int]$Available, [int]$Cap)
+    $breite = @($Wanted | ForEach-Object { [Math]::Min($_, $Cap) })
+    $frei = $Available - ($breite | Measure-Object -Sum).Sum
+    foreach ($i in @(0..($Wanted.Count - 1) | Where-Object { $Wanted[$_] -gt $Cap } | Sort-Object { $Wanted[$_] })) {
+        if ($frei -le 0) { break }
+        $mehr = [Math]::Min($frei, $Wanted[$i] - $breite[$i])
+        $breite[$i] += $mehr; $frei -= $mehr
+    }
+    return $breite
+}
+
+function Set-FittedColumns {
+    <#
+      Passt die Spalten an den Inhalt an, wie ein Doppelklick auf den rechten Rand, aber mit
+      Höchstbreite. Gemessen werden Anfang, Ende und eine Auswahl dazwischen: alle Zeilen einer
+      großen Datei zu messen, würde Minuten dauern. Spalten, die den Rest füllen, bleiben so.
+    #>
+    $rows = $s.VirtualRows
+    $anzahl = $rows.Count; $spalten = $grid.Columns.Count
+    if (-not $anzahl -or -not $spalten) { return }
+    $zeilen = New-Object 'System.Collections.Generic.SortedSet[int]'
+    for ($i = 0; $i -lt [Math]::Min(200, $anzahl); $i++) { [void]$zeilen.Add($i); [void]$zeilen.Add($anzahl - 1 - $i) }
+    $schritt = [Math]::Max(1, [int]($anzahl / 200))
+    for ($i = 0; $i -lt $anzahl; $i += $schritt) { [void]$zeilen.Add($i) }
+
+    $flags = [System.Windows.Forms.TextFormatFlags]'NoPrefix, SingleLine'
+    $gross = New-Object System.Drawing.Size([int]::MaxValue, [int]::MaxValue)
+    $platz = $grid.ClientSize.Width - [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth - 2
+    $index = @(); $wunsch = @()
+    for ($c = 0; $c -lt $spalten; $c++) {
+        if ($grid.Columns[$c].AutoSizeMode -eq 'Fill') { $platz -= $grid.Columns[$c].MinimumWidth; continue }
+        # Nur die längsten Texte messen; bei Proportionalschrift ist der längste nicht immer der breiteste.
+        $texte = @{}
+        foreach ($z in $zeilen) {
+            $row = $rows[$z]
+            if ($c -lt $row.Length -and $row[$c]) { $w = $row[$c]; if ($w.Length -gt 400) { $w = $w.Substring(0, 400) }; $texte[$w] = $w.Length }
+        }
+        $breit = [System.Windows.Forms.TextRenderer]::MeasureText($grid.Columns[$c].HeaderText, $grid.Font, $gross, $flags).Width + 14
+        foreach ($w in @($texte.Keys | Sort-Object { $texte[$_] } -Descending | Select-Object -First 8)) {
+            $breit = [Math]::Max($breit, [System.Windows.Forms.TextRenderer]::MeasureText($w, $grid.Font, $gross, $flags).Width + 8)
+        }
+        $index += $c; $wunsch += [Math]::Max(40, $breit)
+    }
+    if (-not $index.Count) { return }
+    $breiten = @(Get-FittedWidths -Wanted $wunsch -Available $platz -Cap ([Math]::Max(300, [int]($grid.ClientSize.Width * 0.4))))
+    for ($i = 0; $i -lt $index.Count; $i++) { $grid.Columns[$index[$i]].Width = $breiten[$i] }
+}
+
 # ── Laden ─────────────────────────────────────────────────────────────────────
 function Invoke-FullLoad {
     if ($s.Loading) { return }
@@ -851,6 +926,7 @@ function Invoke-FullLoad {
 
     Set-CurrentRows
     Set-GridRowCount $s.VirtualRows.Count
+    Set-FittedColumns
     $pbChunk.Width = $progressBar.Width
     $progressBar.Height = 0
     $form.Cursor = [System.Windows.Forms.Cursors]::Default
@@ -881,6 +957,7 @@ function Invoke-Append {
         if ($chunk.Rows.Count -eq 0) { return }
         $s.ByteOffset = $chunk.EndOffset
         if ($chunk.Encoding) { $s.Encoding = $chunk.Encoding }
+        $warLeer = $s.VirtualRows.Count -eq 0
         $s.VirtualRows.AddRange($chunk.Rows)
         if ($s.FilterActive) {
             $needle = $filterBox.Text
@@ -890,6 +967,8 @@ function Invoke-Append {
             }
         }
         Set-GridRowCount $script:CurrentRows.Count
+        # Nur bei den ersten Zeilen: später würden von Hand gezogene Breiten verloren gehen.
+        if ($warLeer) { Set-FittedColumns }
         Update-Status
         Invoke-AutoScroll
     } catch {}
@@ -1225,6 +1304,128 @@ function Open-SmtpLog {
     }
 }
 
+# ── Einstellungen und eigene Farben ──────────────────────────────────────────
+function Get-ViewerSetting([string]$Name) {
+    (Get-ItemProperty -Path $script:StateKey -Name $Name -ErrorAction SilentlyContinue).$Name
+}
+function Set-ViewerSetting([string]$Name, $Value, [string]$Type) {
+    # Ohne -Force: New-Item -Force würde einen vorhandenen Schlüssel samt Werten neu anlegen.
+    if (-not (Test-Path $script:StateKey)) { [void](New-Item -Path $script:StateKey -ErrorAction Stop) }
+    Set-ItemProperty -Path $script:StateKey -Name $Name -Value $Value -Type $Type -ErrorAction Stop
+}
+
+function New-ColorRule([string]$Text, [System.Drawing.Color]$Color) {
+    # Auf dunklen Farben ist schwarze Schrift nicht lesbar.
+    $hell = (0.299 * $Color.R + 0.587 * $Color.G + 0.114 * $Color.B) -ge 128
+    [pscustomobject]@{ Text = $Text; Color = $Color; Fore = $(if ($hell) { [System.Drawing.Color]::Black } else { [System.Drawing.Color]::White }) }
+}
+function ConvertTo-RuleLine($Rule) { '{0:X2}{1:X2}{2:X2} {3}' -f $Rule.Color.R, $Rule.Color.G, $Rule.Color.B, $Rule.Text }
+function ConvertFrom-RuleLine([string]$Line) {
+    if ($Line -notmatch '^([0-9A-Fa-f]{6}) (.*\S.*)$') { return }
+    $n = [Convert]::ToInt32($Matches[1], 16)
+    New-ColorRule $Matches[2] ([System.Drawing.Color]::FromArgb(($n -shr 16) -band 255, ($n -shr 8) -band 255, $n -band 255))
+}
+$script:ColorRules = @(Get-ViewerSetting 'ColorRules' | Where-Object { $_ } | ForEach-Object { ConvertFrom-RuleLine $_ })
+$script:RulePalette = @(@(170,210,255), @(190,235,190), @(225,200,250), @(255,214,165), @(175,235,235)) |
+    ForEach-Object { [System.Drawing.Color]::FromArgb($_[0], $_[1], $_[2]) }
+
+function New-RulesDialog {
+    <# Fenster für die eigenen Farben. Die Regeln stehen je Zeile in Tag; übernommen wird erst mit OK. #>
+    param($Rules)
+    $d = New-Object System.Windows.Forms.Form
+    $d.Text = $script:T.RulesTitle; $d.StartPosition = 'CenterParent'
+    $d.ClientSize = New-Object System.Drawing.Size(560, 372); $d.MinimumSize = New-Object System.Drawing.Size(500, 340)
+    $d.MinimizeBox = $false; $d.MaximizeBox = $false; $d.ShowInTaskbar = $false; $d.ShowIcon = $false
+    $d.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+    $neu = {
+        param($Typ, $Name, $Text, $X, $Y, $W, $H, $Anker)
+        $c = New-Object "System.Windows.Forms.$Typ"; $c.Name = $Name; $c.Text = $Text
+        $c.Location = New-Object System.Drawing.Point($X, $Y); $c.Size = New-Object System.Drawing.Size($W, $H); $c.Anchor = $Anker
+        $d.Controls.Add($c); $c
+    }
+    $null = & $neu Label 'intro' $script:T.RulesIntro 12 10 536 50 'Top, Left, Right'
+    $null = & $neu Label 'lbl' $script:T.RulesText 12 71 40 20 'Top, Left'
+    $feld = & $neu TextBox 'text' '' 56 68 268 24 'Top, Left, Right'
+    $farbe = & $neu Button 'color' $script:T.RulesColor 332 66 90 27 'Top, Right'
+    $dazu = & $neu Button 'add' $script:T.RulesAdd 430 66 118 27 'Top, Right'
+    $liste = & $neu ListView 'list' '' 12 104 410 216 'Top, Bottom, Left, Right'
+    $weg = & $neu Button 'remove' $script:T.RulesRemove 430 104 118 27 'Top, Right'
+    $hoch = & $neu Button 'up' $script:T.RulesUp 430 137 118 27 'Top, Right'
+    $runter = & $neu Button 'down' $script:T.RulesDown 430 170 118 27 'Top, Right'
+    $ok = & $neu Button 'ok' 'OK' 340 332 100 28 'Bottom, Right'
+    $ab = & $neu Button 'cancel' $script:T.Cancel 448 332 100 28 'Bottom, Right'
+    $ab.DialogResult = 'Cancel'; $d.CancelButton = $ab; $d.AcceptButton = $dazu
+    $liste.View = 'Details'; $liste.HeaderStyle = 'None'; $liste.FullRowSelect = $true; $liste.MultiSelect = $false; $liste.HideSelection = $false
+    [void]$liste.Columns.Add('', 385)
+    $farbe.FlatStyle = 'Flat'
+
+    # Die Ereignisse laufen, während das Fenster offen ist; alles Nötige hängt am Fenster selbst.
+    $script:RulesUi = @{ Form = $d; Text = $feld; Color = $farbe; Add = $dazu; List = $liste; Remove = $weg; Up = $hoch; Down = $runter }
+    foreach ($r in $Rules) { Add-RuleItem $r }
+    Set-NextRuleColor
+    $liste.Add_SelectedIndexChanged({ Update-RuleButtons })
+    $feld.Add_TextChanged({ Update-RuleButtons })
+    $farbe.Add_Click({
+        $u = $script:RulesUi
+        $cd = New-Object System.Windows.Forms.ColorDialog; $cd.FullOpen = $true; $cd.Color = $u.Color.BackColor
+        if ($cd.ShowDialog($u.Form) -eq 'OK') { Set-RuleColor $cd.Color }
+        $cd.Dispose()
+    })
+    $dazu.Add_Click({ Add-RuleFromInput })
+    $weg.Add_Click({ $l = $script:RulesUi.List; if ($l.SelectedItems.Count) { $l.Items.Remove($l.SelectedItems[0]) }; Update-RuleButtons })
+    $hoch.Add_Click({ Move-RuleItem -1 })
+    $runter.Add_Click({ Move-RuleItem 1 })
+    # Ein eingetippter, aber noch nicht hinzugefügter Text soll nicht verloren gehen.
+    $ok.Add_Click({ Add-RuleFromInput; $script:RulesUi.Form.DialogResult = 'OK' })
+    Update-RuleButtons
+    return $d
+}
+function Add-RuleItem($Rule) {
+    $i = New-Object System.Windows.Forms.ListViewItem $Rule.Text
+    $i.BackColor = $Rule.Color; $i.ForeColor = $Rule.Fore; $i.Tag = $Rule
+    [void]$script:RulesUi.List.Items.Add($i)
+}
+function Set-RuleColor([System.Drawing.Color]$Color) {
+    $b = $script:RulesUi.Color; $b.BackColor = $Color; $b.ForeColor = (New-ColorRule '' $Color).Fore
+}
+function Set-NextRuleColor {
+    # Die erste Farbe der Palette, die noch keine Regel hat.
+    $benutzt = @($script:RulesUi.List.Items | ForEach-Object { $_.BackColor.ToArgb() })
+    $frei = @($script:RulePalette | Where-Object { $benutzt -notcontains $_.ToArgb() })
+    Set-RuleColor $(if ($frei.Count) { $frei[0] } else { $script:RulePalette[0] })
+}
+function Add-RuleFromInput {
+    $u = $script:RulesUi; $text = $u.Text.Text.Trim()
+    if (-not $text) { return }
+    $regel = New-ColorRule $text $u.Color.BackColor
+    $da = @($u.List.Items | Where-Object { $_.Text -eq $text })
+    if ($da.Count) { $da[0].BackColor = $regel.Color; $da[0].ForeColor = $regel.Fore; $da[0].Tag = $regel } else { Add-RuleItem $regel }
+    $u.Text.Clear(); Set-NextRuleColor; [void]$u.Text.Focus(); Update-RuleButtons
+}
+function Move-RuleItem([int]$Um) {
+    $l = $script:RulesUi.List
+    if (-not $l.SelectedItems.Count) { return }
+    $i = $l.SelectedItems[0]; $nach = $i.Index + $Um
+    if ($nach -lt 0 -or $nach -ge $l.Items.Count) { return }
+    $l.Items.Remove($i); [void]$l.Items.Insert($nach, $i); $i.Selected = $true; Update-RuleButtons
+}
+function Update-RuleButtons {
+    $u = $script:RulesUi; $n = if ($u.List.SelectedItems.Count) { $u.List.SelectedItems[0].Index } else { -1 }
+    $u.Add.Enabled = [bool]$u.Text.Text.Trim(); $u.Remove.Enabled = $n -ge 0
+    $u.Up.Enabled = $n -gt 0; $u.Down.Enabled = $n -ge 0 -and $n -lt $u.List.Items.Count - 1
+}
+function Set-ColorRules($Rules) {
+    $script:ColorRules = @($Rules)
+    $script:LevelCache.Clear(); $grid.Invalidate()
+    try { Set-ViewerSetting 'ColorRules' ([string[]]@($script:ColorRules | ForEach-Object { ConvertTo-RuleLine $_ })) 'MultiString' }
+    catch { [void][System.Windows.Forms.MessageBox]::Show(($script:T.RulesSaveError -f $_.Exception.Message), $script:T.WindowTitle, 'OK', 'Warning') }
+}
+function Show-RulesDialog {
+    $d = New-RulesDialog $script:ColorRules
+    if ($d.ShowDialog($form) -eq 'OK') { Set-ColorRules @($script:RulesUi.List.Items | ForEach-Object { $_.Tag }) }
+    $d.Dispose()
+}
+
 # ── UI ───────────────────────────────────────────────────────────────────────
 $form = New-Object System.Windows.Forms.Form
 $form.Text="$($script:T.WindowTitle)  -  $script:BlogUrl"; $form.Size=New-Object System.Drawing.Size(1200,740)
@@ -1275,10 +1476,12 @@ $autoScrollCheck=New-Object System.Windows.Forms.CheckBox; $autoScrollCheck.Text
 $autoScrollCheck.Checked=$true; $autoScrollCheck.AutoSize=$true
 [void]$tools.Items.Add((New-Object System.Windows.Forms.ToolStripControlHost $autoScrollCheck))
 $markCheck=New-Object System.Windows.Forms.CheckBox; $markCheck.Text=$script:T.MarkLevels
-$markCheck.Checked=$false; $markCheck.AutoSize=$true
+$markCheck.Checked=(Get-ViewerSetting 'MarkLevels') -ne 0; $markCheck.AutoSize=$true
 $markToolTip=New-Object System.Windows.Forms.ToolTip
 $markToolTip.SetToolTip($markCheck, $script:T.MarkLevelsTip)
 [void]$tools.Items.Add((New-Object System.Windows.Forms.ToolStripControlHost $markCheck))
+$btnRules=New-Object System.Windows.Forms.ToolStripButton; $btnRules.Text=$script:T.Rules; $btnRules.DisplayStyle='Text'; $btnRules.ToolTipText=$script:T.RulesTip
+[void]$tools.Items.Add($btnRules)
 [void]$tools.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 $btnAbout=New-Object System.Windows.Forms.ToolStripButton
 $btnAbout.Text=$script:T.About; $btnAbout.DisplayStyle='Text'
@@ -1393,46 +1596,42 @@ $script:RxWarn  = [regex]::new('\b(WARN|WARNING|WARNUNG)\b',
 # zusammengesetzt und durchsucht - bei breiten CSV-Dateien merkt man das beim Scrollen.
 $script:LevelCache = @{}
 
+function Get-RowStyle([string[]]$Row) {
+    <# Farbe einer Zeile oder $null. Eigene Farben gehen vor Gelb und Rot, die oberste passende gilt. #>
+    # Im CMTrace-Format steht hinter den sichtbaren Spalten noch die Typnummer; sie zählt nicht als Text.
+    $cm = $s.Mode -eq 'CMTrace' -and $Row.Length -ge 7
+    if (-not $cm -or $script:ColorRules.Count) {
+        $text = if ($cm) { [string]::Join(' ', $Row, 0, 6) } else { [string]::Join(' ', $Row) }
+    }
+    foreach ($regel in $script:ColorRules) {
+        if ($text.IndexOf($regel.Text, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $regel }
+    }
+    $stufe = if ($cm) { $Row[6] }
+             elseif ($s.Mode -eq 'CMTrace' -or -not $markCheck.Checked) { 0 }
+             elseif ($script:RxError.IsMatch($text)) { 3 }
+             elseif ($script:RxWarn.IsMatch($text)) { 2 }
+    if ("$stufe" -eq '3') { return $script:StyleError }
+    if ("$stufe" -eq '2') { return $script:StyleWarn }
+}
+$script:StyleWarn  = New-ColorRule '' $script:ColWarn
+$script:StyleError = New-ColorRule '' $script:ColError
+
 $grid.Add_CellFormatting({
-    # ACHTUNG: switch setzt $_ auf den geprüften Wert. Das Ereignisargument muss deshalb vorher
-    # festgehalten werden - sonst zeigt $_ im switch-Zweig auf die Typnummer und der Zugriff auf
-    # CellStyle schlägt fehl, ohne dass eine Fehlermeldung erscheint.
-    $e = $_
-    $r = $e.RowIndex
-    if ($r -lt 0) { return }
+    $r = $_.RowIndex
     $rows = $script:CurrentRows
-    if ($r -ge $rows.Count) { return }
-    $row = $rows[$r]
-
-    if ($s.Mode -eq 'CMTrace') {
-        if ($row.Length -lt 7) { return }
-        switch ($row[6]) {
-            '2' { $e.CellStyle.BackColor = $script:ColWarn }
-            '3' { $e.CellStyle.BackColor = $script:ColError }
-        }
-        return
-    }
-
-    if (-not $markCheck.Checked) { return }
-    if ($script:LevelCache.ContainsKey($r)) { $lvl = $script:LevelCache[$r] }
-    else {
-        $text = [string]::Join(' ', $row)
-        $lvl = if ($script:RxError.IsMatch($text)) { 3 }
-               elseif ($script:RxWarn.IsMatch($text)) { 2 }
-               else { 0 }
-        $script:LevelCache[$r] = $lvl
-    }
-    switch ($lvl) {
-        3 { $e.CellStyle.BackColor = $script:ColError }
-        2 { $e.CellStyle.BackColor = $script:ColWarn }
-    }
+    if ($r -lt 0 -or $r -ge $rows.Count) { return }
+    if ($script:LevelCache.ContainsKey($r)) { $stil = $script:LevelCache[$r] }
+    else { $stil = Get-RowStyle $rows[$r]; $script:LevelCache[$r] = $stil }
+    if ($stil) { $_.CellStyle.BackColor = $stil.Color; $_.CellStyle.ForeColor = $stil.Fore }
 })
 
 $markCheck.Add_CheckedChanged({
     # Der Puffer gilt nur für den gerade angezeigten Satz Zeilen.
     $script:LevelCache.Clear()
     $grid.Invalidate()
+    try { Set-ViewerSetting 'MarkLevels' ([int]$markCheck.Checked) 'DWord' } catch { }   # gilt dann nur für dieses Fenster
 })
+$btnRules.Add_Click({ Show-RulesDialog })
 
 $grid.Add_SelectionChanged({ Update-Detail })
 
@@ -1572,8 +1771,7 @@ function Invoke-FirstRunAssocPrompt {
             if ($asked) { return }
         }
         if (Test-FileTypesRegistered -Ext $Extensions) {
-            New-Item -Path $script:StateKey -Force | Out-Null
-            Set-ItemProperty -Path $script:StateKey -Name 'AssocPrompt' -Value 'already'
+            Set-ViewerSetting 'AssocPrompt' 'already' 'String'
             return
         }
         $answer = [System.Windows.Forms.MessageBox]::Show(
@@ -1582,11 +1780,10 @@ function Invoke-FirstRunAssocPrompt {
             [System.Windows.Forms.MessageBoxButtons]::YesNo,
             [System.Windows.Forms.MessageBoxIcon]::Question)
 
-        New-Item -Path $script:StateKey -Force | Out-Null
         if ($answer -eq [System.Windows.Forms.DialogResult]::Yes) {
             try {
                 Register-FileTypes -Ext $Extensions
-                Set-ItemProperty -Path $script:StateKey -Name 'AssocPrompt' -Value 'yes'
+                Set-ViewerSetting 'AssocPrompt' 'yes' 'String'
                 [System.Windows.Forms.MessageBox]::Show(
                     ($script:T.AssocDone -f ($Extensions -join ', ')),
                     $script:T.WindowTitle, 'OK', 'Information') | Out-Null
@@ -1596,7 +1793,7 @@ function Invoke-FirstRunAssocPrompt {
                     $script:T.WindowTitle, 'OK', 'Warning') | Out-Null
             }
         } else {
-            Set-ItemProperty -Path $script:StateKey -Name 'AssocPrompt' -Value 'no'
+            Set-ViewerSetting 'AssocPrompt' 'no' 'String'
         }
     } catch { }   # Die Rückfrage darf den Start des Betrachters niemals verhindern.
 }
