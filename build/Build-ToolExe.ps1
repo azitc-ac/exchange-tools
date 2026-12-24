@@ -12,6 +12,9 @@
         Description  Beschreibung in den Dateieigenschaften
         RequireAdmin $true, wenn die EXE erhöhte Rechte anfordern soll
         Icon         optionale .ico neben dem Hauptskript
+        Package      optional: Dateien, die in der EXE stecken. Name = Dateiname des Pakets,
+                     Folder = Ordner, in den ps2exe es beim Start schreibt, Files = Inhalt.
+                     Das Hauptskript liest das Paket aus der EXE selbst, nicht aus dem Ordner.
 
     Die Version kommt immer aus $script:Version im Hauptskript - eine Quelle, kein
     zweiter Ort, an dem sie driften könnte.
@@ -52,6 +55,26 @@ function Stop-RunningInstance {
         Write-Output "Beende laufende Instanz (PID $($p.Id)) ..."
         $p.Kill(); [void]$p.WaitForExit(5000)
     }
+}
+
+function New-ExePackage {
+    # Packt die Dateien für die EXE in ein ZIP. Feste Reihenfolge und '/' als Trenner. Eine fehlende
+    # Datei bricht den Bau ab, sonst fällt sie erst beim Anwender auf.
+    param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string[]]$Files, [Parameter(Mandatory)][string]$Path)
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $root = (Resolve-Path -LiteralPath $Source).ProviderPath.TrimEnd('\') + '\'
+    $liste = foreach ($f in $Files) {
+        $voll = Join-Path $root $f
+        if (-not (Test-Path -LiteralPath $voll)) { throw "Für das Paket fehlt: $voll" }
+        Get-ChildItem -LiteralPath $voll -Recurse -File -Force
+    }
+    if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Force }
+    $zip = [IO.Compression.ZipFile]::Open($Path, 'Create')
+    try {
+        foreach ($d in @($liste | Sort-Object FullName)) {
+            $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $d.FullName, $d.FullName.Substring($root.Length).Replace('\', '/'), 'Optimal')
+        }
+    } finally { $zip.Dispose() }
 }
 
 # $PSScriptRoot kommt beim Start ueber -File in manchen Shells leer an; dann den
@@ -161,7 +184,16 @@ if ($meta.RequireAdmin) { $p2e.requireAdmin = $true }
 $ico = Join-Path $ordner $(if ($meta.Icon) { $meta.Icon } else { "$Werkzeug.ico" })
 if (Test-Path $ico) { $p2e.iconFile = $ico }
 
-Invoke-ps2exe @p2e
+$paketOrdner = $null
+if ($meta.Package) {
+    $paketOrdner = Join-Path ([IO.Path]::GetTempPath()) "exe-paket-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+    $null = New-Item -ItemType Directory -Path $paketOrdner
+    $paket = Join-Path $paketOrdner $meta.Package.Name
+    New-ExePackage -Source $ordner -Files $meta.Package.Files -Path $paket
+    $p2e.embedFiles = @{ (Join-Path $meta.Package.Folder $meta.Package.Name) = $paket }
+}
+try { Invoke-ps2exe @p2e }
+finally { if ($paketOrdner) { Remove-Item -LiteralPath $paketOrdner -Recurse -Force -ErrorAction SilentlyContinue } }
 
 if (-not (Test-Path $out)) { throw "Build fehlgeschlagen: $($meta.Exe) wurde nicht erzeugt." }
 Write-Output ("Gebaut: {0} ({1} KB)" -f $out, [math]::Round((Get-Item $out).Length / 1KB, 1))

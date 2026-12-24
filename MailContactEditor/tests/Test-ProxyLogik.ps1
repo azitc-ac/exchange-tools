@@ -1,6 +1,6 @@
 ﻿# Prüft die Adress-Zerlegung von Edit-MailContactAddresses.ps1, ohne das Werkzeug
 # zu starten: die Funktionen werden per AST herausgelöst (dasselbe Muster, das
-# AcmeExchangeSetup.ps1 für die Engine nutzt), damit der Prolog nicht anläuft und
+# AcmeExchange.ps1 für die Engine nutzt), damit der Prolog nicht anläuft und
 # keine Anmeldung an Exchange Online verlangt.
 $ErrorActionPreference = 'Stop'
 $hier = if ($PSScriptRoot) { $PSScriptRoot }

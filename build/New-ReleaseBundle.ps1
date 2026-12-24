@@ -10,7 +10,7 @@
     - release.psd1 and .gitignore (build metadata)
     - every file listed in Artifacts: it is attached to the release on its own,
       e.g. the EXE. A file that is only named in Exe but not in Artifacts stays in
-      the ZIP (AcmeExchange ships Setup.exe inside the bundle).
+      the ZIP.
 
 .OUTPUTS
     Full path of the ZIP.

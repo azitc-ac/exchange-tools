@@ -77,7 +77,6 @@
     # steht - und ebenso, wenn ein Eintrag überflüssig geworden ist, aber stehenblieb.
     # Jede Zeile nennt den Grund, nicht nur die Datei.
     KnownGaps = @(
-        @{ Datei = 'AcmeExchangeSetup.ps1';       Grund = 'GUI des Bundles: laedt das Snap-in erst beim Ausfuehren einer Aktion, nicht beim Start - ein Prolog wuerde die Oberflaeche auf Rechnern ohne Exchange gar nicht erst oeffnen' }
         @{ Datei = 'Invoke-AcmeExchangeCert.ps1'; Grund = 'Engine des Bundles mit eigener Protokollierung; laeuft auch in Teilen ohne Exchange (reine PFX-Ausstellung)' }
         @{ Datei = 'ExchangeTester.ps1';          Grund = 'laeuft bewusst auf einem Arbeitsplatz ohne Exchange - er nimmt die Sicht des Clients ein; die Verbindung ist dort optional' }
     )

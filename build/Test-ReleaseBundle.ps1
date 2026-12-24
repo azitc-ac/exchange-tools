@@ -57,14 +57,14 @@ try {
     foreach ($must in 'ExchangeTester.ps1', 'ExchangeTester.bat', 'README.md') { Ok ($names -contains $must) "ZIP enthaelt $must" }
     foreach ($not in 'ExchangeTester.exe', 'release.psd1', '.gitignore') { Ok ($names -notcontains $not) "$not nicht im ZIP" }
 
-    Write-Output "`n######## C. AcmeExchange: Setup.exe gehoert INS ZIP (nicht in Artifacts) ########"
+    Write-Output "`n######## C. AcmeExchange: Skripte und lib im ZIP, EXE nur als eigenes Asset ########"
     Copy-Item (Join-Path $Repo 'AcmeExchange') $tmpRepo -Recurse -Force
-    Set-Content (Join-Path $tmpRepo 'AcmeExchange\Setup.exe') 'dummy'
+    Set-Content (Join-Path $tmpRepo 'AcmeExchange\AcmeExchange.exe') 'dummy'
     $zip = & (Join-Path $Repo 'build\New-ReleaseBundle.ps1') -Tool AcmeExchange -Version 9.9.9 -OutDir $out -Repo $tmpRepo -StageRoot $tmp
     $names = Get-ZipNames $zip
-    foreach ($must in 'Setup.exe', 'Invoke-AcmeExchangeCert.ps1', 'AcmeExchangeSetup.ps1') { Ok ($names -contains $must) "ZIP enthaelt $must" }
+    foreach ($must in 'Invoke-AcmeExchangeCert.ps1', 'AcmeExchange.ps1') { Ok ($names -contains $must) "ZIP enthaelt $must" }
     Ok (@($names | Where-Object { $_ -like 'lib/*' }).Count -gt 0) "lib/ ist im ZIP"
-    Ok ($names -notcontains 'release.psd1') "release.psd1 nicht im ZIP"
+    foreach ($not in 'AcmeExchange.exe', 'release.psd1') { Ok ($names -notcontains $not) "$not nicht im ZIP" }
 }
 finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 

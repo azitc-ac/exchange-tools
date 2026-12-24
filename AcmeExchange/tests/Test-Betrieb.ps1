@@ -1,14 +1,14 @@
 ﻿<#
 .SYNOPSIS
-    Tests what happens after the setup: the engine is installed for the task, servers that are done are
-    left alone, and the window asks about forgotten servers and missing recipients.
+    Tests what happens after the setup: the engine is installed for the task, and servers that are
+    done are left alone.
 
 .DESCRIPTION
-    The functions are taken from both scripts and work in a temporary folder with stand-ins. No Exchange,
+    The functions are taken from the engine and work in a temporary folder with stand-ins. No Exchange,
     no certificate store, no task scheduler, nothing below Program Files.
 
 .PARAMETER Root
-    Other folder with both scripts, for the rollback test with a guard removed.
+    Other folder with the engine, for the rollback test with a guard removed.
 #>
 [CmdletBinding()]
 param([string]$Root)
@@ -29,6 +29,7 @@ function Get-Source([string]$File, [string[]]$Names) {
 }
 $work = Join-Path ([IO.Path]::GetTempPath()) ("acme-betrieb-{0}" -f [guid]::NewGuid())
 $null = New-Item -ItemType Directory $work
+function Send-ToolEvent { param($Type, $Data) }
 function Write-Log { param($Message, $Level) $script:log += "$Level $Message" }
 try {
     # --- engine for the task
@@ -95,46 +96,6 @@ try {
     Check 'the next run leaves the finished server alone' ("$installed" -eq 'EX02' -and $err -match 'failed on: EX02')
     $err = Install-It @{ EX01 = 'NEW'; EX02 = 'OLD' } 'IIS' ''
     Check "a service is still missing: the server is not done ($err)" ("$installed" -eq 'EX01 EX02' -and -not $err)
-
-    # --- questions of the window
-    Add-Type -AssemblyName System.Windows.Forms
-    foreach ($s in Get-Source 'AcmeExchangeSetup.ps1' 'Split-Csv', 'Confirm-ServerList', 'Confirm-NoMail', 'Get-MissingInput', 'Write-TaskHint') { . ([scriptblock]::Create($s)) }
-    function T([string]$Key) { "$Key {0}" }
-    function Write-GuiLog($Text) { $script:gui += $Text }
-    function Box($Text) { [pscustomobject]@{ Text = $Text } }
-    function Get-MailboxServer { if ($script:adDown) { throw 'AD down' }; 'EX01', 'EX02' }
-    function Show-Question($Text, $Title, $Buttons, $Default) { $script:asked += "$Text|$Default"; $script:answer }
-    $txtTo = Box ''; $txtFrom = Box ''
-    foreach ($case in @('Yes', $true, 'ex01.contoso.example, EX02'), @('No', $true, 'ex01.contoso.example'), @('Cancel', $false, 'ex01.contoso.example')) {
-        $txtServers = Box 'ex01.contoso.example'; $script:answer = $case[0]; $script:asked = @(); $script:gui = @(); $script:adDown = $false
-        $ok = Confirm-ServerList
-        Check "forgotten server, answer $($case[0]): continue=$($case[1]), list '$($case[2])'" ($ok -eq $case[1] -and $txtServers.Text -eq $case[2] -and $asked.Count -eq 1 -and $asked[0] -match 'EX02')
-    }
-    $txtServers = Box 'EX02, EX01'; $script:asked = @()
-    Check 'all servers listed: no question' ((Confirm-ServerList) -and -not $asked.Count)
-    $txtServers = Box 'EX01'; $script:adDown = $true; $script:gui = @()
-    Check 'servers not readable: the list applies, the log says so' ((Confirm-ServerList) -and "$gui" -match 'AD down')
-    $script:answer = 'No'; $script:asked = @()
-    Check 'no recipient: question with No as default, No stops' (-not (Confirm-NoMail) -and $asked[0] -match 'Button2')
-    $txtTo = Box 'admin@contoso.example'; $script:asked = @()
-    Check 'with a recipient: no question' ((Confirm-NoMail) -and -not $asked.Count)
-
-    $txtDomains = Box 'mail.contoso.example'; $txtContact = Box 'a@contoso.example'; $txtTaskTime = Box '03:00'; $txtDrop = Box ''; $txtPfxPw = Box ''; $txtPfxFile = Box ''
-    $txtCred1 = Box 'x'; $txtCred2 = Box ''; $chkIIS = [pscustomobject]@{ Checked = $true }; $chkSMTP = $chkIIS
-    $cboProvider = [pscustomobject]@{ SelectedItem = 'Cloudflare' }; $script:CurFields = @([pscustomobject]@{ Key = 'CFToken'; Label = 'Token' })
-    Check 'a recipient needs a sender' ((@(Get-MissingInput 'Task' $false $true) -join ',') -match '^vFrom')
-    $txtFrom = Box 'acme@contoso.example'
-    Check 'Cloudflare: no task before the credentials are stored' (((@(Get-MissingInput 'Task' $false $false) -join ',') -match '^vTaskCred Cloudflare') -and -not @(Get-MissingInput 'Task' $false $true).Count)
-    $script:CurFields = @()
-    Check 'Azure: the task may issue the first certificate itself' (-not @(Get-MissingInput 'Task' $false $false).Count)
-
-    # --- hint about an older task
-    $InstallDir = "$work\Installed"; $null = New-Item -ItemType Directory $InstallDir; $txtTaskName = Box 'Task'; $EnginePath = "$work\bundle.ps1"
-    "`$script:ScriptVersion   = '2.0'" | Set-Content $EnginePath; $inst = "$InstallDir\Invoke-AcmeExchangeCert.ps1"
-    function Get-ScheduledTask { [CmdletBinding()] param($TaskName) if ($script:taskFile) { [pscustomobject]@{ Actions = @([pscustomobject]@{ Arguments = "-File `"$script:taskFile`" -Renew" }) } } }
-    $hints = foreach ($c in @('', '2.0'), @("$download\x.ps1", '2.0'), @($inst, '1.9'), @($inst, '2.0')) {
-        $script:taskFile = $c[0]; "`$script:ScriptVersion   = '$($c[1])'" | Set-Content $inst; $script:gui = @(); Write-TaskHint; "[$($gui -replace ' .*')]" }
-    Check "hint only for a task from another folder or version ($hints)" ("$hints" -eq '[] [logTaskOld] [logTaskVer] []')
 } finally { Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue }
 
 Write-Output "  $script:pass passed, $script:fail failed"

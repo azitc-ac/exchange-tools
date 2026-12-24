@@ -61,6 +61,7 @@ function Set-PfxPasswordFile { param($Password) Write-Host "CALL Password $(if (
 function New-CertFromPfx { param($Path) if ($env:ACMETEST_BADPFX) { throw 'Wrong password' }
     [pscustomobject]@{ Thumbprint = 'PFX1'; Subject = 'CN=mail.contoso.example'; NotAfter = [datetime]'2031-02-03'; PfxFile = 'C:\pfx\Müller.pfx' } }
 function Test-CertDeployed { param($Thumbprint) $false }
+function Get-ServerWithout { param($Thumbprint) 'EX01' }
 function Send-Notification { param($Subject, $Body, $Level) Write-Host "CALL Mail $Subject" }
 function Write-EventLogEntry { param($Message, $Type, $Id) }
 function New-ScheduledTaskAction { param($Execute, $Argument) Write-Host "TASK $Argument" }
@@ -83,7 +84,7 @@ function Set-Cfg([string]$Server = 'LE_PROD', [bool]$Pfx = $false) {
     } | ConvertTo-Json -Depth 5 | Set-Content $cfgPath -Encoding UTF8
 }
 function Get-Version([string]$Path, [string]$Name) { if ([IO.File]::ReadAllText($Path) -match "script:$Name\s*=\s*'([\d.]+)'") { $Matches[1] } }
-$setupVersion = Get-Version (Join-Path (Split-Path $here -Parent) 'AcmeExchangeSetup.ps1') 'Version'
+$setupVersion = Get-Version (Join-Path (Split-Path $here -Parent) 'AcmeExchange.ps1') 'Version'
 Check "window and engine have the same version ($setupVersion)" ($setupVersion -and $setupVersion -eq (Get-Version $Engine 'ScriptVersion'))
 function Run([string[]]$Params = @(), [string]$Answers = '', [string]$Operator = '1') {
     $env:ACMETEST_ANSWERS = $Answers; $env:ACMETEST_OPERATOR = $Operator
@@ -126,7 +127,7 @@ try {
     Check 'no mode, Enter: status only' ($code -eq 0 -and $out -match 'CALL Status' -and $out -notmatch 'CALL (Submit|Install)')
     Run @() '3|'
     Check 'menu, renew, Enter at the confirmation: nothing happens' ($out -match 'Install now\?' -and $out -cnotmatch 'CALL|TASK' -and $out -match 'Nothing was changed')
-    Check 'the plan names server, interruption and what gets removed' ($out -match 'EX01' -and $out -match 'iisreset' -and $out -match 'OLD1 \(until 2030-01-02\)')
+    Check 'the plan names server, interruption and what gets removed' ($out -match 'EX01' -and $out -match 'iisreset' -and $out -match 'OLD1 \(until 2030-01-02, CN=CA\)')
     Run @() '3|y'
     Check 'menu, renew, yes: installs and shows the direct command' ($out -match 'CALL Install NEW1' -and $out -match 'Next time directly: .* -Renew')
     Run @() '5|'

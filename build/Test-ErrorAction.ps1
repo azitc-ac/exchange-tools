@@ -18,7 +18,7 @@ $hier = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path $MyInvocation.MyC
 $repo = Split-Path $hier -Parent
 
 $skripte = 'ExchangeCertFix\Remove-SupersededExchangeCertificate.ps1', 'HybridFreeBusyCheck\Test-HybridFreeBusy.ps1',
-    'AcmeExchange\Invoke-AcmeExchangeCert.ps1', 'AcmeExchange\AcmeExchangeSetup.ps1',
+    'AcmeExchange\Invoke-AcmeExchangeCert.ps1', 'AcmeExchange\AcmeExchange.ps1',
     'AttributeWritebackCheck\Test-ExchangeAttributeWriteback.ps1', 'MailContactEditor\Edit-MailContactAddresses.ps1',
     'MailboxDatabaseCheck\Test-MailboxDatabaseEmpty.ps1'
 $muster = '^(Get|Set|New|Remove|Enable|Disable|Import|Test)-(Exchange(Server|Certificate)|SendConnector|ReceiveConnector|TransportService|IntraOrganizationConnector|SettingOverride|AuthServer|AuthConfig|OAuthConnectivity|Mailbox|RemoteMailbox|MailboxDatabase|MailboxStatistics|MailContact|ADUser|ADForest)$'

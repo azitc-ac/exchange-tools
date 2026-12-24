@@ -61,5 +61,19 @@ Check 'keine weitere Stelle sucht oder beendet Prozesse' ($aussen.Count -eq 0)
 $aufrufe = @($baum.FindAll({ param($a) $a -is [System.Management.Automation.Language.CommandAst] -and $a.GetCommandName() -eq 'Stop-RunningInstance' }, $true))
 Check 'der Bau ruft die Funktion auf' ($aufrufe.Count -eq 1)
 
+# --- Paket in der EXE
+$def = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq 'New-ExePackage' }, $true)
+. ([scriptblock]::Create($def.Extent.Text))
+$ordner = Join-Path ([IO.Path]::GetTempPath()) "build-paket-$([guid]::NewGuid())"
+$null = New-Item -ItemType Directory "$ordner\quelle\lib\tief"
+try {
+    'a' | Set-Content "$ordner\quelle\a.ps1"; 'b' | Set-Content "$ordner\quelle\lib\tief\b.txt"; 'c' | Set-Content "$ordner\quelle\nicht.txt"
+    New-ExePackage -Source "$ordner\quelle" -Files 'lib', 'a.ps1' -Path "$ordner\x.pkg"
+    $zip = [IO.Compression.ZipFile]::OpenRead("$ordner\x.pkg"); try { $namen = @($zip.Entries.FullName) -join ',' } finally { $zip.Dispose() }
+    Check "das Paket enthält genau die genannten Dateien ($namen)" ($namen -eq 'a.ps1,lib/tief/b.txt')
+    $meldung = try { New-ExePackage -Source "$ordner\quelle" -Files 'fehlt.txt' -Path "$ordner\y.pkg"; '' } catch { $_.Exception.Message }
+    Check 'eine fehlende Datei bricht den Bau ab' ($meldung -match 'fehlt\.txt')
+} finally { Remove-Item $ordner -Recurse -Force }
+
 Write-Output ("  {0} bestanden, {1} fehlgeschlagen" -f $script:pass, $script:fail)
 if ($script:fail) { exit 1 }

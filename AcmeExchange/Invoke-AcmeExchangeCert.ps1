@@ -34,12 +34,22 @@
     -SetPfxPassword  Store the PFX password once, DPAPI-encrypted for this machine, so the SYSTEM
                   task can read it. Interactive prompt, or -PfxPassword <securestring>.
 
+                  With -PlanOnly it shows whether a new certificate is needed and what an installation
+                  would change, nothing else.
+
+    -Discover     Read-only: mailbox servers, the host names Exchange uses, the certificates in use
+                  and the DNS provider of the domain. Needs no configuration.
+
     -ForceRenew   Force a new certificate even if not due.
     -Status       Show bound certificates, days to expiry, connectors, order state.
     -TestMail     Send a test notification.
     -InstallTask  (Re-)register the scheduled task (SYSTEM, daily).
     -Staging      Use the Let's Encrypt staging environment (with -Renew/-ForceRenew). A staging
                   certificate is never installed on a server.
+    -DnsOnly      With -Setup: only the working directory and the access to the DNS provider. Servers
+                  and mail settings stay as they are in the configuration.
+    -Events       Adds lines "EVENT:{json}" to the output: progress, sign-in code, result per server,
+                  status. AcmeExchange.exe reads them; the other output stays the same.
 
 .NOTES
     Only dependency: Posh-ACME (https://github.com/rmbolger/Posh-ACME).
@@ -54,6 +64,7 @@
 [CmdletBinding(DefaultParameterSetName = 'Renew')]
 param(
     [Parameter(ParameterSetName = 'Setup')]       [switch]$Setup,
+    [Parameter(ParameterSetName = 'Setup')]       [switch]$DnsOnly,
     [Parameter(ParameterSetName = 'Renew')]       [switch]$Renew,
     [Parameter(ParameterSetName = 'Renew')]       [switch]$ForceRenew,
     [Parameter(ParameterSetName = 'Status')]      [switch]$Status,
@@ -63,13 +74,16 @@ param(
     [Parameter(ParameterSetName = 'Teardown')]    [switch]$Teardown,
     [Parameter(ParameterSetName = 'ImportPfx')]   [switch]$ImportPfx,
     [Parameter(ParameterSetName = 'ImportPfx')]   [string]$PfxPath,
-    [Parameter(ParameterSetName = 'ImportPfx')]   [switch]$PlanOnly,
+    [Parameter(ParameterSetName = 'ImportPfx')]
+    [Parameter(ParameterSetName = 'Renew')]       [switch]$PlanOnly,
+    [Parameter(ParameterSetName = 'Discover', Mandatory = $true)] [switch]$Discover,
     [Parameter(ParameterSetName = 'SetPfxPassword', Mandatory = $true)] [switch]$SetPfxPassword,
     [Parameter(ParameterSetName = 'SetPfxPassword')] [securestring]$PfxPassword,
     [switch]$Staging,
     [switch]$NonInteractive,
     [switch]$SkipInstall,
     [switch]$Yes,
+    [switch]$Events,
     [string]$ConfigPath   # default: config.json next to this script, else the one of the GUI (set below)
 )
 
@@ -226,7 +240,7 @@ Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$script:ScriptVersion   = '1.1.1'
+$script:ScriptVersion   = '2.0.0'
 $script:EventSource     = 'AcmeExchangeCert'
 $script:LogFile         = $null
 $script:Config          = $null
@@ -259,6 +273,44 @@ function Write-Log {
     if ($script:LogFile) {
         try { Add-Content -Path $script:LogFile -Value $line -Encoding UTF8 } catch { }
     }
+}
+
+function Send-ToolEvent {
+    <# One machine-readable line for the window. Pure ASCII, so the code page of the console does not
+       matter. Never put a secret into it. #>
+    param([Parameter(Mandatory)][string]$Type, [Collections.IDictionary]$Data = @{})
+    if (-not $Events) { return }
+    $line = [ordered]@{ type = $Type }
+    foreach ($k in $Data.Keys) { $line[$k] = $Data[$k] }
+    $json = [pscustomobject]$line | ConvertTo-Json -Compress -Depth 6
+    Write-Host ('EVENT:' + [regex]::Replace($json, '[^\x20-\x7E]', { param($m) '\u{0:x4}' -f [int][char]$m.Value }))
+}
+
+function Get-FailureKind {
+    <# The cause behind an error message, as far as it is known. The window explains it and names the next step. #>
+    param([string]$Message)
+    switch -Regex ($Message) {
+        'Names already covered by a star name'                             { return 'names' }
+        'Certificate installation failed on:'                              { return 'server' }
+        'Device code expired|expired_token'                                { return 'codeExpired' }
+        'authorization_declined|access_denied'                             { return 'declined' }
+        'AuthorizationFailed|Authorization_RequestDenied|Insufficient privileges' { return 'rights' }
+        'No enabled subscriptions visible|No Azure DNS zones visible|No Azure DNS zone found' { return 'zone' }
+        'rateLimited|too many certificates|too many failed'                { return 'rateLimit' }
+        'CAA record'                                                       { return 'caa' }
+        'No DNS credentials available|Cannot validate argument on parameter .PluginArgs' { return 'credentials' }
+        'Authorization invalid|Timed out waiting .* authorizations|NXDOMAIN|No TXT record found|Incorrect TXT record' { return 'validation' }
+        'Wrong password, or the file is not a PFX'                         { return 'pfxPassword' }
+        'No PFX password stored|password handed over by the GUI'           { return 'pfxPassword' }
+        'contains no certificate with a private key'                       { return 'pfxKey' }
+        '- refusing to install it|is not valid before'                     { return 'pfxDate' }
+        'Chain for .* (is incomplete|has only the leaf)'                   { return 'pfxChain' }
+        'PFX not found|No \*\.pfx in|was empty \(just created\)'          { return 'pfxMissing' }
+        'Exchange management tools not found'                              { return 'exchange' }
+        'remote name could not be resolved|Unable to connect to the remote server|underlying connection was closed|operation has timed out|Remotename konnte nicht|Verbindung mit dem Remoteserver' { return 'network' }
+        '\(401\)|\(403\)|Unauthorized|Forbidden|AADSTS|InvalidClientTokenId|SignatureDoesNotMatch|Invalid API' { return 'dnsLogin' }
+    }
+    return 'other'
 }
 
 function Write-EventLogEntry {
@@ -447,18 +499,23 @@ function Get-DeviceCodeToken {
     param([string]$ClientId, [string]$Tenant, [string]$Scope)
     $dc = Invoke-RestMethod -Method Post -Uri "https://login.microsoftonline.com/$Tenant/oauth2/v2.0/devicecode" `
         -Body @{ client_id = $ClientId; scope = $Scope }
-    Write-Host ''
-    Write-Host $dc.message -ForegroundColor Yellow
-    Write-Host ''
-    # convenience: copy the user code to the clipboard and open the sign-in page
-    $copied = $false
-    try { Set-Clipboard -Value $dc.user_code -ErrorAction Stop; $copied = $true }
-    catch { try { $dc.user_code | clip.exe; $copied = $true } catch { } }
-    Write-Host ("  Code : {0}   {1}" -f $dc.user_code, $(if ($copied) { '(copied to clipboard)' } else { '' })) -ForegroundColor Cyan
-    Write-Host ("  URL  : {0}" -f $dc.verification_uri) -ForegroundColor Cyan
-    try { Start-Process $dc.verification_uri | Out-Null; Write-Host '  (opening browser ...)' -ForegroundColor DarkGray }
-    catch { Write-Host '  (The browser could not be opened - please open the URL yourself)' -ForegroundColor DarkGray }
-    Write-Host ''
+    if ($Events) {
+        # The window shows the code and has its own buttons for copying and opening the page.
+        Send-ToolEvent 'code' @{ code = $dc.user_code; url = $dc.verification_uri; seconds = [int]$dc.expires_in }
+    } else {
+        Write-Host ''
+        Write-Host $dc.message -ForegroundColor Yellow
+        Write-Host ''
+        # convenience: copy the user code to the clipboard and open the sign-in page
+        $copied = $false
+        try { Set-Clipboard -Value $dc.user_code -ErrorAction Stop; $copied = $true }
+        catch { try { $dc.user_code | clip.exe; $copied = $true } catch { } }
+        Write-Host ("  Code : {0}   {1}" -f $dc.user_code, $(if ($copied) { '(copied to clipboard)' } else { '' })) -ForegroundColor Cyan
+        Write-Host ("  URL  : {0}" -f $dc.verification_uri) -ForegroundColor Cyan
+        try { Start-Process $dc.verification_uri | Out-Null; Write-Host '  (opening browser ...)' -ForegroundColor DarkGray }
+        catch { Write-Host '  (The browser could not be opened - please open the URL yourself)' -ForegroundColor DarkGray }
+        Write-Host ''
+    }
     $deadline = (Get-Date).AddSeconds($dc.expires_in)
     while ((Get-Date) -lt $deadline) {
         Start-Sleep -Seconds $dc.interval
@@ -496,6 +553,7 @@ function Connect-Bootstrap {
         Write-Log "Signed in as $upn, tenant $tenant" OK
         return @{ Arm = $first.access_token; Graph = $graph; TenantId = $tenant; Upn = $upn }
     } catch {
+        if ($Events) { throw }   # the fallback prints its code to the console, which the window does not show
         Write-Log "First-party device code login failed: $($_.Exception.Message)" WARN
         Write-Log 'Falling back to Az.Accounts (Connect-AzAccount -UseDeviceAuthentication).' WARN
         $null = Install-ToolModule -Name Az.Accounts
@@ -675,7 +733,11 @@ function Send-Notification {
     param([string]$Subject, [string]$Body, [ValidateSet('Info', 'Warning', 'Error')][string]$Level = 'Info')
     $n = $script:Config.Notify
     $recipients = @($n.To | Where-Object { $_ })
-    if (-not $recipients.Count -or -not $n.From) { Write-Log 'Notification not configured; skipping mail.' WARN; return }
+    if (-not $recipients.Count -or -not $n.From) {
+        Write-Log 'Notification not configured; skipping mail.' WARN
+        Send-ToolEvent 'mail' @{ ok = $false; message = 'Notification not configured' }
+        return
+    }
     try {
         $msg = New-Object Net.Mail.MailMessage
         $msg.From = $n.From
@@ -699,8 +761,10 @@ function Send-Notification {
             }
         }
         Write-Log "Notification mail sent to $($recipients -join ', ') ($Level): $Subject" OK
+        Send-ToolEvent 'mail' @{ ok = $true; to = ($recipients -join ', ') }
     } catch {
         Write-Log "Sending notification failed: $($_.Exception.Message)" ERROR
+        Send-ToolEvent 'mail' @{ ok = $false; message = $_.Exception.GetBaseException().Message }
     }
 }
 #endregion
@@ -829,6 +893,7 @@ function Install-CertificateOnServer {
     param([pscustomobject]$Server, [byte[]]$PfxBytes, [securestring]$PfxPassword, [string]$Thumbprint)
     $ex = $script:Config.Exchange
     Write-Log "[$($Server.Name)] Installing certificate $Thumbprint" STEP
+    Send-ToolEvent 'server' @{ server = $Server.Name; state = 'import' }
 
     # 1. Import (skip if already present)
     # (whole list: with -Thumbprint an unknown certificate is an error, just like a failed query)
@@ -850,7 +915,9 @@ function Install-CertificateOnServer {
     if ($ex.LoopbackBinding) { Update-LoopbackBinding -Server $Server -Thumbprint $Thumbprint }
 
     # 4. iisreset
+    Send-ToolEvent 'server' @{ server = $Server.Name; state = 'iis' }
     Invoke-IisReset -Server $Server
+    Send-ToolEvent 'server' @{ server = $Server.Name; state = 'check' }
 
     # 5. Verify HTTPS (SMTP is verified later, after connectors are updated)
     if (Test-HttpsPresented -Server $Server -Thumbprint $Thumbprint) { return $true }
@@ -1241,23 +1308,34 @@ function Install-Certificate {
     $pw      = Get-PfxPasswordSecure $PACert
 
     $servers = @()
-    foreach ($n in $script:Config.Exchange.Servers) { $servers += Resolve-ExchangeServer $n }
+    $failed = @(); $reasons = @()
+    foreach ($n in $script:Config.Exchange.Servers) {
+        try { $servers += Resolve-ExchangeServer $n }
+        catch {
+            $name = "$n".ToUpper(); Write-Log "[$name] $($_.Exception.Message)" ERROR
+            $failed += $name; $reasons += "${name}: $($_.Exception.Message)"
+            Send-ToolEvent 'server' @{ server = $name; state = 'fail'; reason = 'error'; message = $_.Exception.Message }
+        }
+    }
     # local server first
     $servers = @($servers | Sort-Object { -not $_.IsLocal })
 
-    $failed = @(); $reasons = @()
     foreach ($s in $servers) {
         try {
             if (Test-ServerDone -Server $s -Thumbprint $tp) {
                 Write-Log "[$($s.Name)] Already presents this certificate - nothing to do, no iisreset." OK
+                Send-ToolEvent 'server' @{ server = $s.Name; state = 'ok'; before = $true }
                 continue
             }
             if (-not (Install-CertificateOnServer -Server $s -PfxBytes $bytes -PfxPassword $pw -Thumbprint $tp)) {
                 $failed += $s.Name; $reasons += "$($s.Name): HTTPS does not present the new certificate"
-            }
+                Send-ToolEvent 'server' @{ server = $s.Name; state = 'fail'; reason = 'https'; message = 'HTTPS does not present the new certificate' }
+            } else { Send-ToolEvent 'server' @{ server = $s.Name; state = 'ok' } }
         } catch {
             Write-Log "[$($s.Name)] Installation error: $($_.Exception.Message)" ERROR
             $failed += $s.Name; $reasons += "$($s.Name): $($_.Exception.Message)"
+            $gone = $_.Exception.Message -match 'RPC server|RPC-Server|not be contacted|unreachable|nicht erreichbar'
+            Send-ToolEvent 'server' @{ server = $s.Name; state = 'fail'; reason = $(if ($gone) { 'offline' } else { 'error' }); message = $_.Exception.Message }
         }
     }
     if ($failed.Count) {
@@ -1268,6 +1346,7 @@ function Install-Certificate {
     }
 
     $newCert = Get-ExchangeCertificate -Server $servers[0].Name -Thumbprint $tp -ErrorAction Stop
+    Send-ToolEvent 'step' @{ id = 'finish'; state = 'run' }
     # Update the connectors BEFORE checking SMTP, because what :25 presents follows the connector's
     # TlsCertificateName (issuer+subject), which changes when the CA's intermediate changes.
     $changed = @()
@@ -1280,6 +1359,7 @@ function Install-Certificate {
     # does not depend on the configured ACME domain list.
     $backup = Backup-Pfx -PfxPath $pfxPath -Domain ($newCert.Subject -replace '^CN=', '' -replace ',.*$', '')
 
+    Send-ToolEvent 'step' @{ id = 'finish'; state = 'ok' }
     [pscustomobject]@{
         Thumbprint = $tp; Subject = $newCert.Subject; Issuer = $newCert.Issuer; NotAfter = $newCert.NotAfter
         Servers = ($servers | ForEach-Object { $_.Name }); Connectors = $changed; Removed = $removed
@@ -1549,7 +1629,9 @@ function Show-PfxPlan {
     $plan = Get-InstallPlanData -Subject $cert.Subject -NewThumbprint $cert.Thumbprint
     $plan.File     = $cert.PfxFile
     $plan.NotAfter = $cert.NotAfter.ToString('yyyy-MM-dd')
-    $plan.Deployed = [bool](Test-CertDeployed $cert.Thumbprint)
+    $plan.Install  = @(Get-ServerWithout $cert.Thumbprint)
+    $plan.Deployed = -not $plan.Install.Count
+    $plan.Need = 'file'
     Write-Host "PLAN:$([pscustomobject]$plan | ConvertTo-Json -Compress)"
 }
 
@@ -1564,6 +1646,7 @@ function Invoke-PfxImport {
         Save-PfxSubject -Subject $cert.Subject   # also on this path: Get-MainDomain needs it below
         Move-ImportedPfx -File $cert.SourceFile
         Invoke-ExpiryCheck
+        Send-ToolEvent 'result' @{ result = 'current'; subject = $cert.Subject; until = $cert.NotAfter.ToString('yyyy-MM-dd') }
         return
     }
     if ($script:SkipInstall) {
@@ -1596,6 +1679,7 @@ function Save-PfxSubject {
 function Publish-InstallResult {
     <# One reporting path for both modes (ACME renewal and PFX import). #>
     param($Result, [string]$Headline)
+    Send-ToolEvent 'result' @{ result = 'installed'; subject = "$($Result.Subject)"; until = ([datetime]$Result.NotAfter).ToString('yyyy-MM-dd') }
     # $null/scalar/array alike: @($null).Count is 1, and .Count on $null or a scalar throws under StrictMode 5.1
     $conn = @($Result.Connectors | Where-Object { $_ }); $rem = @($Result.Removed | Where-Object { $_ }); $fb = @($Result.Fallback | Where-Object { $_ })
     $body = @"
@@ -1625,14 +1709,17 @@ function Get-BoundCertificateStatus {
       Per server: what HTTPS (:443) and SMTP STARTTLS (:25) really present (probe), plus the
       certificate Exchange *thinks* is enabled for IIS (metadata). DaysLeft is the minimum over
       the probed certificates so that a stale manual binding is caught.
+      A server that does not answer Exchange gets a row of its own with the reason in Problem; its ports are
+      probed all the same, and the other servers are not affected.
     #>
     Connect-ExchangeManagement
     $md = Get-MainDomainOrNull
     $subject = if ($md) { Get-CertSubject $md } else { $null }   # unknown before the first PFX import
     $rows = @()
     foreach ($n in $script:Config.Exchange.Servers) {
-        $srv = Resolve-ExchangeServer $n
-        $store = @(Get-ExchangeCertificate -Server $srv.Name -ErrorAction Stop)
+        $srv = [pscustomobject]@{ Name = "$n".ToUpper(); Fqdn = "$n" }; $store = @(); $problem = ''
+        try { $srv = Resolve-ExchangeServer $n; $store = @(Get-ExchangeCertificate -Server $srv.Name -ErrorAction Stop) }
+        catch { $problem = $_.Exception.Message; Write-Log "[$($srv.Name)] Certificates could not be read: $problem" WARN }
         $flag = if ($subject) { $store | Where-Object { $_.Subject -eq $subject -and $_.Services -match 'IIS' } | Sort-Object NotAfter -Descending | Select-Object -First 1 } else { $null }
         $httpsTp = Test-TlsEndpoint -HostName $srv.Fqdn -Port 443
         $smtpTp  = Test-StartTls   -HostName $srv.Fqdn -Port 25
@@ -1642,6 +1729,7 @@ function Get-BoundCertificateStatus {
             $c = $store | Where-Object { $_.Thumbprint -ieq $tp } | Select-Object -First 1
             if ($c) { $days += [math]::Floor(($c.NotAfter - (Get-Date)).TotalDays) } else { $days += -1 }
         }
+        $shown = $store | Where-Object { $httpsTp -and $_.Thumbprint -ieq $httpsTp } | Select-Object -First 1
         # With the default SMTP certificate left alone, :25 may rightly present that one.
         $kept = try { Get-KeptTransportThumbprint -ServerName $srv.Name } catch { '' }
         $smtpOk = $smtpTp -and ($smtpTp -ieq $httpsTp -or ($kept -and $smtpTp -ieq $kept))
@@ -1653,6 +1741,8 @@ function Get-BoundCertificateStatus {
             IISFlag   = if ($flag) { $flag.Thumbprint } else { '-' }
             FlagExp   = if ($flag) { $flag.NotAfter.ToString('yyyy-MM-dd') } else { '-' }
             Consistent = ($httpsTp -and $flag -and $httpsTp -ieq $flag.Thumbprint -and $smtpOk)
+            Problem   = $problem
+            Cert      = $shown
         }
     }
     return $rows
@@ -1689,7 +1779,32 @@ function Initialize-PAAccountSafe {
     }
 }
 
+filter Read-AcmeProgress {
+    # Posh-ACME reports its steps on the verbose stream. They become events, everything else passes.
+    if ($_ -isnot [Management.Automation.VerboseRecord]) { return $_ }
+    switch -Regex ($_.Message) {
+        '^Publishing challenge'   { Send-ToolEvent 'step' @{ id = 'dns'; state = 'run' } }
+        '^Sleeping for (\d+)'     { Send-ToolEvent 'step' @{ id = 'dns'; state = 'ok' }; Send-ToolEvent 'step' @{ id = 'validate'; state = 'run'; seconds = [int]$Matches[1] } }
+        '^Requesting challenge'   { Send-ToolEvent 'step' @{ id = 'dns'; state = 'ok' }; Send-ToolEvent 'step' @{ id = 'validate'; state = 'run' } }
+        '^Finalizing the order'   { Send-ToolEvent 'step' @{ id = 'dns'; state = 'ok' }; Send-ToolEvent 'step' @{ id = 'validate'; state = 'ok' } }
+    }
+}
+
+function Test-OrderCurrent {
+    <# Does the stored order still ask for the names and the DNS provider of the configuration? Posh-ACME
+       renews an order with the names it was created with, so changed names need a new order. #>
+    param($Order)
+    foreach ($p in 'MainDomain', 'SANs', 'Plugin') { if (-not $Order.PSObject.Properties[$p]) { return $true } }
+    $want = @($script:Config.Acme.Domains | Where-Object { $_ } | ForEach-Object { "$_".ToLower() } | Sort-Object -Unique)
+    $have = @(@($Order.MainDomain) + @($Order.SANs) | Where-Object { $_ } | ForEach-Object { "$_".ToLower() } | Sort-Object -Unique)
+    if (($want -join ',') -ne ($have -join ',')) { return $false }
+    return (@($Order.Plugin) -contains (Get-DnsProviders)[(Get-DnsProviderName)].Plugin)
+}
+
 function New-ManagedCertificate {
+    param([Collections.IDictionary]$StoredArgs)   # credentials of an earlier order for the same provider
+    $twice = @(Get-CoveredName $script:Config.Acme.Domains)
+    if ($twice.Count) { throw "Names already covered by a star name: $($twice -join ', '). Let's Encrypt refuses an order with both. Remove them from the names (Acme.Domains) and try again. Nothing was ordered." }
     # Request a certificate via the configured DNS-01 provider (first issuance or forced re-issue).
     # Retries on auth errors, which right after Azure setup are credential-propagation lag.
     Initialize-PAAccountSafe $script:Config.Acme.Contact
@@ -1697,7 +1812,8 @@ function New-ManagedCertificate {
     $plugin   = (Get-DnsProviders)[$provider].Plugin
     if ($provider -eq 'Azure') { Wait-AuthCertPropagation }
     $pluginArgs = Resolve-PluginArgs
-    if (-not $pluginArgs) { throw "No DNS credentials available for provider '$provider'. Enter them in the GUI and try again." }
+    if ($StoredArgs) { $pluginArgs = Merge-PluginArgs $StoredArgs $pluginArgs }
+    if (-not $pluginArgs -or -not $pluginArgs.Count) { throw "No DNS credentials available for provider '$provider'. Enter them in AcmeExchange.exe and try again." }
     $main = Get-MainDomain
     $pfxPass = -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 24 | ForEach-Object { [char]$_ })
     $params = @{
@@ -1709,7 +1825,7 @@ function New-ManagedCertificate {
     Write-Log 'Publishing the DNS TXT record and waiting for DNS propagation + Let''s Encrypt validation - this usually takes 1-3 minutes with no further output. Please wait ...' INFO
     $cert = $null
     for ($try = 1; $try -le 4; $try++) {
-        try { $cert = New-PACertificate @params; break }
+        try { $cert = New-PACertificate @params -Verbose:$Events 4>&1 | Read-AcmeProgress; break }
         catch {
             if ($try -lt 4 -and ($_.Exception.Message -match '401|Unauthorized|AADSTS')) {
                 Write-Log "Request failed with an auth error (attempt $try/4), likely credential propagation - retrying in 30s ..." WARN
@@ -1722,15 +1838,37 @@ function New-ManagedCertificate {
     return $cert
 }
 
-function Test-CertDeployed {
+function Get-ServerWithout {
+    <# The configured servers that do not present this certificate on :443. #>
     param([string]$Thumbprint)
     Connect-ExchangeManagement
     foreach ($n in $script:Config.Exchange.Servers) {
-        $srv = Resolve-ExchangeServer $n
-        $tp = Test-TlsEndpoint -HostName $srv.Fqdn -Port 443
-        if (-not $tp -or $tp.ToUpper() -ne $Thumbprint.ToUpper()) { return $false }
+        $tp = try { Test-TlsEndpoint -HostName (Resolve-ExchangeServer $n).Fqdn -Port 443 } catch { Write-Log "[$n] $($_.Exception.Message)" WARN }
+        if (-not $tp -or $tp -ine $Thumbprint) { "$n".ToUpper() }
     }
-    return $true
+}
+function Test-CertDeployed {
+    param([string]$Thumbprint)
+    return (-not @(Get-ServerWithout $Thumbprint).Count)
+}
+
+function Get-RenewalNeed {
+    <# Is a new certificate needed, and why: first, changed (names or DNS provider), forced or due. Else current.
+       The run and the plan that is shown before it both ask here. #>
+    param($Order, [bool]$Forced)
+    if (-not $Order) { return 'first' }
+    if (-not (Test-OrderCurrent $Order)) { return 'changed' }
+    if ($Forced) { return 'forced' }
+    $after = [DateTimeOffset]::MinValue
+    if ([DateTimeOffset]::TryParse("$($Order.RenewAfter)", [ref]$after) -and $after -gt [DateTimeOffset]::Now) { return 'current' }
+    return 'due'
+}
+
+function Get-CoveredName {
+    <# Names a star name of the same list already covers. Let's Encrypt refuses such an order. #>
+    param([string[]]$Name)
+    $all = @($Name | Where-Object { $_ } | ForEach-Object { $_.ToLower() })
+    foreach ($n in $all) { if ($n -notlike '`**' -and $all -contains ($n -replace '^[^.]+\.', '*.')) { $n } }
 }
 
 function Invoke-Renewal {
@@ -1742,15 +1880,20 @@ function Invoke-Renewal {
 
     $order = Get-PAOrderSafe -MainDomain $mainDomain
     $newCert = $null
+    $need = Get-RenewalNeed -Order $order -Forced $forced
 
-    if (-not $order) {
+    if ($need -eq 'first') {
         Write-Log 'No existing order - requesting the first certificate.' INFO
         $newCert = New-ManagedCertificate
+    } elseif ($need -eq 'changed') {
+        Write-Log "The names or the DNS provider in the configuration changed - requesting a new certificate." INFO
+        $samePlugin = @($order.Plugin) -contains (Get-DnsProviders)[(Get-DnsProviderName)].Plugin
+        $newCert = New-ManagedCertificate -StoredArgs $(if ($samePlugin) { Get-PAPluginArgs -MainDomain $mainDomain })
     } else {
         Write-Log "Order status: $($order.status), expires $($order.CertExpires), renew after $($order.RenewAfter)" INFO
         # accounts from older versions: switch to portable plugin encryption (only works as the user who stored the args)
         try { Initialize-PAAccountSafe $script:Config.Acme.Contact }
-        catch { Write-Log "Could not switch the ACME account to portable plugin encryption: $($_.Exception.Message) - run step 2 in the GUI (or -Renew) once as the admin who entered the DNS credentials." WARN }
+        catch { Write-Log "Could not switch the ACME account to portable plugin encryption: $($_.Exception.Message) - run -Renew once as the admin who entered the DNS credentials." WARN }
         # keep the stored plugin args current (Azure: cert-based, always; others: only when new creds were supplied)
         # Set-PAOrder REPLACES all args of the plugin - passing only the non-secret ones from config
         # would wipe the stored secret on every renewal. So merge new over stored.
@@ -1760,7 +1903,7 @@ function Invoke-Renewal {
         } catch { Write-Log "Could not update the stored DNS plugin arguments: $($_.Exception.Message)" WARN }
         Write-Log 'Renewing: publishing the DNS TXT record and waiting for DNS propagation + Let''s Encrypt validation - this usually takes 1-3 minutes with no further output. Please wait ...' INFO
         $warnings = @()
-        $newCert = Submit-Renewal -MainDomain $mainDomain -Force:$forced -WarningVariable warnings -WarningAction SilentlyContinue
+        $newCert = Submit-Renewal -MainDomain $mainDomain -Force:$forced -WarningVariable warnings -WarningAction SilentlyContinue -Verbose:$Events 4>&1 | Read-AcmeProgress
         foreach ($w in $warnings) { Write-Log "Posh-ACME: $w" INFO }
         if (-not $newCert) {
             # nothing renewed: if the current cert is issued but not yet on the servers, install it now
@@ -1771,6 +1914,7 @@ function Invoke-Renewal {
             } else {
                 Write-Log 'Nothing to do - certificate is current and already deployed.' INFO
                 Invoke-ExpiryCheck
+                Send-ToolEvent 'result' @{ result = 'current'; subject = (Get-CertSubject $mainDomain); until = $(if ($pa) { ([datetime]$pa.NotAfter).ToString('yyyy-MM-dd') }) }
                 return
             }
         }
@@ -1778,11 +1922,13 @@ function Invoke-Renewal {
 
     if ($script:SkipInstall) {
         Write-Log "Rehearsal: certificate $($newCert.Thumbprint) is ready but NOT installed on any server." WARN
+        Send-ToolEvent 'result' @{ result = 'rehearsal' }
         return
     }
     if (Test-StagingServer) {
-        Write-Log "Staging certificate $($newCert.Thumbprint): NOT installed on any server. The config uses the ACME server '$($script:Config.Acme.Server)'. Run -Setup without -Staging (or clear 'Staging' in the GUI and save) to switch to production." WARN
+        Write-Log "Staging certificate $($newCert.Thumbprint): NOT installed on any server. The config uses the ACME server '$($script:Config.Acme.Server)'. Run the assistant of AcmeExchange.exe (or -Setup) to switch to production." WARN
         Invoke-ExpiryCheck   # the certificate in production still needs watching
+        Send-ToolEvent 'result' @{ result = 'staging' }
         return
     }
 
@@ -1794,15 +1940,27 @@ function Invoke-Renewal {
 function Invoke-ExpiryCheck {
     $rows = Get-BoundCertificateStatus
     $warn = [int]$script:Config.Notify.WarnDaysBeforeExpiry
-    $bad = @($rows | Where-Object { $_.DaysLeft -lt 0 -or $_.DaysLeft -le $warn -or -not $_.Consistent })
-    foreach ($r in $rows) { Write-Log "[$($r.Server)] https=$($r.Https) smtp=$($r.Smtp) iisFlag=$($r.IISFlag) daysLeft=$($r.DaysLeft) consistent=$($r.Consistent)" INFO }
+    $bad = @($rows | Where-Object { $_.Problem -or $_.DaysLeft -le $warn -or -not $_.Consistent })
+    foreach ($r in $rows) { Write-Log "[$($r.Server)] https=$($r.Https) smtp=$($r.Smtp) iisFlag=$($r.IISFlag) daysLeft=$($r.DaysLeft) consistent=$($r.Consistent)$(if ($r.Problem) { " problem=$($r.Problem)" })" INFO }
     if ($bad.Count) {
-        $body = "The certificate presented by the following servers expires in $warn days or less, could not be probed, or is inconsistent with the Exchange configuration - and no renewal was performed:`r`n`r`n" +
-            (($bad | ForEach-Object { "  $($_.Server): https=$($_.Https) smtp=$($_.Smtp) iisFlag=$($_.IISFlag) (exp $($_.FlagExp)) daysLeft=$($_.DaysLeft) consistent=$($_.Consistent)" }) -join "`r`n") +
+        # What is known about the dates decides about the subject. A server that could not be read says nothing about them.
+        $known = @($bad | Where-Object { $_.Cert })
+        $over = @($known | Where-Object { $_.Cert.NotAfter -lt (Get-Date) }); $soon = @($known | Where-Object { $_.DaysLeft -ge 0 -and $_.DaysLeft -le $warn })
+        $gone = @($bad | Where-Object { $_.Problem -or $_.Https -eq 'FAIL' })
+        $what = "certificate for $(if (Get-MainDomainOrNull) { Get-MainDomainOrNull } else { Get-LocalServerName })"
+        $subject = if ($over.Count) { "$what has expired on $(@($over.Server) -join ', ')" }
+                   elseif ($soon.Count) { "$what expires soon" }
+                   elseif ($gone.Count) { "$(@($gone.Server) -join ', ') not reachable, $what could not be checked there" }
+                   else { "$what is not the same everywhere on $(@($bad.Server) -join ', ')" }
+        $body = "No renewal was performed, and these servers need a look:`r`n`r`n" +
+            (($bad | ForEach-Object {
+                if ($_.Problem) { "  $($_.Server): NOT REACHABLE - $($_.Problem) (https=$($_.Https) smtp=$($_.Smtp))" }
+                else { "  $($_.Server): https=$($_.Https) smtp=$($_.Smtp) iisFlag=$($_.IISFlag) (exp $($_.FlagExp)) daysLeft=$($_.DaysLeft) consistent=$($_.Consistent)" } }) -join "`r`n") +
+            "`r`n`r`nReported are certificates with $warn days or less, servers that do not answer, and certificates that differ from the Exchange configuration." +
             "`r`n`r`nCheck with: Invoke-AcmeExchangeCert.ps1 -Status`r`nForce a renewal (re-installs on all servers): Invoke-AcmeExchangeCert.ps1 -ForceRenew"
-        Write-Log 'Expiry warning threshold reached.' WARN
+        Write-Log "Expiry check: $subject" WARN
         Write-EventLogEntry -Message $body -Type Warning -Id 9002
-        Send-Notification -Subject "WARNING: certificate for $(if (Get-MainDomainOrNull) { Get-MainDomainOrNull } else { Get-LocalServerName }) expires soon" -Body $body -Level Warning
+        Send-Notification -Subject "WARNING: $subject" -Body $body -Level Warning
     }
 }
 
@@ -1810,7 +1968,7 @@ function Invoke-AuthCertCheck {
     # The Azure app auth certificate (DNS-01) can NOT be renewed unattended (chosen model: warn +
     # re-run -Setup). Warn by mail well before it expires; the idempotent Step 1 rotates it (it
     # reuses only when >90 days remain, else creates and re-registers a new one). Azure provider only.
-    if ($script:Config.Acme.DnsProvider -and $script:Config.Acme.DnsProvider -ne 'Azure') { return }
+    if ((Get-DnsProviderName) -ne 'Azure') { return }
     $tp = [string]$script:Config.Azure.AuthCertThumbprint
     if (-not $tp) { return }
     $warnDays = 60
@@ -1823,7 +1981,7 @@ function Invoke-AuthCertCheck {
     $appName = if ($script:Config.Azure.AppDisplayName) { $script:Config.Azure.AppDisplayName } else { "ACME-DNS-$(Get-MainDomain)" }
     $server  = Get-LocalServerName
     $howto = "Fix: re-run the setup wizard (Step 1) on $server - a Global Administrator sign-in is required.`r`n" +
-             "  Invoke-AcmeExchangeCert.ps1 -Setup      (or in the GUI: '1. Set up Azure')`r`n" +
+             "  Invoke-AcmeExchangeCert.ps1 -Setup      (or the assistant of AcmeExchange.exe)`r`n" +
              "It creates a new non-exportable auth certificate and re-registers it on the app; the old key is replaced."
     if ($missing) {
         $subject = "WARNING: Azure auth certificate missing for $(Get-MainDomain)"
@@ -1863,8 +2021,56 @@ function Invoke-AuthCertCheck {
 #endregion
 
 #region ---------------------------------------------------------------- Status
+function Get-TaskStatus {
+    <# State of the scheduled task: none, missing (its script is gone), other (it runs from another folder), off or ok. #>
+    $task = Get-ScheduledTask -TaskName $script:Config.Task.Name -ErrorAction SilentlyContinue
+    if (-not $task) { return [ordered]@{ state = 'none' } }
+    $file = Get-TaskEnginePath $task; $info = $task | Get-ScheduledTaskInfo
+    $state = if ($file -and -not (Test-Path -LiteralPath $file)) { 'missing' }
+             elseif ("$($task.State)" -eq 'Disabled') { 'off' }
+             elseif ($file -ine (Join-Path $script:InstallDir 'Invoke-AcmeExchangeCert.ps1')) { 'other' } else { 'ok' }
+    $when = { param($d) if ($d -and ([datetime]$d).Year -gt 2000) { ([datetime]$d).ToString('yyyy-MM-ddTHH:mm') } }
+    $mode = if ("$(@($task.Actions)[0].Arguments)" -match '-ImportPfx') { 'pfx' } else { 'acme' }
+    [ordered]@{ state = $state; path = "$file"; mode = $mode; last = (& $when $info.LastRunTime); result = [long]$info.LastTaskResult; next = (& $when $info.NextRunTime) }
+}
+
+function ConvertTo-StatusRow {
+    <# One server for the status event. cert describes what :443 presents, as far as it is known. #>
+    param($Row)
+    $c = $Row.Cert
+    [ordered]@{
+        server = $Row.Server; https = ($Row.Https -ne 'FAIL'); smtp = ($Row.Smtp -ne 'FAIL'); days = [int]$Row.DaysLeft; same = [bool]$Row.Consistent
+        problem = $Row.Problem; thumb = $(if ($Row.Https -ne 'FAIL') { $Row.Https } else { '' })
+        cert = $(if ($c) { [ordered]@{ names = @($c.CertificateDomains | ForEach-Object { "$_" }); issuer = "$($c.Issuer)"; until = $c.NotAfter.ToString('yyyy-MM-dd') } })
+    }
+}
+
+function Send-StatusEvent {
+    param($Rows, $Order)
+    if (-not $Events) { return }
+    $data = [ordered]@{
+        mode    = $(if (Test-PfxMode) { 'pfx' } else { 'acme' })
+        subject = "$(Get-MainDomainOrNull)"
+        staging = [bool](Test-StagingServer)
+        warn    = [int]$script:Config.Notify.WarnDaysBeforeExpiry
+        servers = @($Rows | ForEach-Object { ConvertTo-StatusRow $_ })
+        task    = Get-TaskStatus
+    }
+    if ($Order -and $Order.RenewAfter) { $data.renewAfter = ([DateTimeOffset]::Parse("$($Order.RenewAfter)")).LocalDateTime.ToString('yyyy-MM-dd') }
+    if ($Order) { $issued = Get-PACertificate -MainDomain $Order.MainDomain -ErrorAction SilentlyContinue; if ($issued) { $data.issued = "$($issued.Thumbprint)" } }
+    if (Test-PfxMode) {
+        $s = Get-PfxSettings
+        $data.pfx = [ordered]@{ drop = $s.DropFolder; waiting = @(Get-ChildItem $s.DropFolder -Filter *.pfx -File -ErrorAction SilentlyContinue).Count
+            password = $(if (-not (Test-Path $s.PasswordFile)) { 'none' } elseif (Get-PfxPasswordFromFile) { 'ok' } else { 'unreadable' }) }
+    } elseif ((Get-DnsProviderName) -eq 'Azure') {
+        $c = Get-ChildItem Cert:\LocalMachine\My -ErrorAction SilentlyContinue | Where-Object { $_.Thumbprint -eq $script:Config.Azure.AuthCertThumbprint } | Select-Object -First 1
+        $data.azure = $(if ($c) { $c.NotAfter.ToString('yyyy-MM-dd') } else { '' })
+    }
+    Send-ToolEvent 'status' $data
+}
+
 function Show-Status {
-    $md = Get-MainDomainOrNull
+    $md = Get-MainDomainOrNull; $order = $null
     Show-Banner "Status - $(if ($md) { $md } else { 'no certificate deployed yet' })"
     if (Test-PfxMode) {
         $s = Get-PfxSettings
@@ -1884,7 +2090,10 @@ function Show-Status {
     Write-Host ''
     Write-Host 'Presented certificates (probe) vs. Exchange IIS flag (metadata):'
     if (Test-KeepDefaultSmtp) { Write-Host 'Default SMTP certificate: left unchanged at each renewal (Exchange.KeepDefaultSmtpCertificate); :25 may present it.' }
-    Get-BoundCertificateStatus | Format-Table Server, Https, Smtp, DaysLeft, IISFlag, FlagExp, Consistent -AutoSize -Wrap | Out-String | Write-Host
+    $rows = @(Get-BoundCertificateStatus)
+    Send-StatusEvent -Rows $rows -Order $order
+    $rows | Format-Table Server, Https, Smtp, DaysLeft, IISFlag, FlagExp, Consistent -AutoSize -Wrap | Out-String | Write-Host
+    foreach ($r in @($rows | Where-Object { $_.Problem })) { Write-Host "$($r.Server): not reachable - $($r.Problem)" -ForegroundColor Red }
     Connect-ExchangeManagement
     if ($md) {
         $subject = Get-CertSubject $md
@@ -1892,11 +2101,13 @@ function Show-Status {
         try {
             Get-SendConnector -ErrorAction Stop | Where-Object { $_.TlsCertificateName -and $_.TlsCertificateName.ToString() -like "*<S>$subject" } |
                 ForEach-Object { Write-Host ("  Send    {0,-45} {1}" -f $_.Name, $_.TlsCertificateName) }
-            foreach ($n in $script:Config.Exchange.Servers) {
+        } catch { Write-Host "  List of send connectors incomplete, query failed: $($_.Exception.Message)" -ForegroundColor Yellow }
+        foreach ($n in $script:Config.Exchange.Servers) {
+            try {
                 Get-ReceiveConnector -Server $n -ErrorAction Stop | Where-Object { $_.TlsCertificateName -and $_.TlsCertificateName.ToString() -like "*<S>$subject" } |
                     ForEach-Object { Write-Host ("  Receive {0,-45} {1}" -f $_.Identity, $_.TlsCertificateName) }
-            }
-        } catch { Write-Host "  List incomplete, query failed: $($_.Exception.Message)" -ForegroundColor Yellow }
+            } catch { Write-Host "  [$n] List of receive connectors incomplete, query failed: $($_.Exception.Message)" -ForegroundColor Yellow }
+        }
     } else {
         Write-Host 'Connectors: skipped - no certificate imported yet, so there is no subject to match.' -ForegroundColor Yellow
     }
@@ -1909,7 +2120,7 @@ function Show-Status {
         if ($file -and -not (Test-Path -LiteralPath $file)) { Write-Host "Task script     : MISSING, nothing is renewed: $file - run -InstallTask again" -ForegroundColor Red }
         elseif ($file) { Write-Host "Task script     : $file" }
     } else { Write-Host 'Scheduled task  : not registered (run -InstallTask)' -ForegroundColor Yellow }
-    if (-not (Test-PfxMode) -and (-not $script:Config.Acme.DnsProvider -or $script:Config.Acme.DnsProvider -eq 'Azure') -and $script:Config.Azure.AuthCertThumbprint) {
+    if (-not (Test-PfxMode) -and (Get-DnsProviderName) -eq 'Azure' -and $script:Config.Azure.AuthCertThumbprint) {
         $ac = Get-ChildItem Cert:\LocalMachine\My -ErrorAction SilentlyContinue | Where-Object { $_.Thumbprint -eq $script:Config.Azure.AuthCertThumbprint } | Select-Object -First 1
         if ($ac) {
             $d = [math]::Floor(($ac.NotAfter - (Get-Date)).TotalDays)
@@ -1927,7 +2138,8 @@ function Show-Status {
 #endregion
 
 #region ---------------------------------------------------------------- Scheduled task
-function Get-TaskEnginePath($Task) {
+function Get-TaskEnginePath {
+    param($Task)
     # The script a registered task starts, empty if it is not one of ours.
     if ("$(@($Task.Actions)[0].Arguments)" -match '-File "([^"]+)"') { return $Matches[1] }
 }
@@ -2000,6 +2212,7 @@ function Register-RenewalTask {
     if ($mode -eq '-Renew' -and (Test-StagingServer)) { Write-Log 'The config uses a staging server: the task issues test certificates and installs nothing.' WARN }
     Register-ScheduledTask -TaskName $t.Name -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
     Write-Log "Scheduled task '$($t.Name)' registered (SYSTEM, daily at $($t.Time) + up to 30 min random delay, mode $mode)." OK
+    Send-ToolEvent 'step' @{ id = 'task'; state = 'ok' }
 }
 
 function Unregister-RenewalTask {
@@ -2354,6 +2567,8 @@ function Invoke-SetupWizard {
                 }
             }
         }
+        # sections of the window (language, last test mail) stay as they are
+        foreach ($p in $old.PSObject.Properties) { if (-not $cfg.Contains($p.Name)) { $cfg[$p.Name] = $p.Value } }
         Write-Log 'Existing configuration loaded as defaults.' INFO
     }
     $cfg.Acme.Server = 'LE_PROD'
@@ -2363,47 +2578,51 @@ function Invoke-SetupWizard {
     if ((Get-DnsProviders)[$provider].Bootstrap) {
         # Azure: sign in and provision app registration, auth certificate and DNS role
         $tok = Step-Login $cfg
+        Send-ToolEvent 'step' @{ id = 'login'; state = 'ok'; detail = "$($tok.Upn)" }
         Step-Discovery $cfg $tok
+        Send-ToolEvent 'step' @{ id = 'zone'; state = 'ok' }
         Step-AppRegistration $cfg $tok
         Step-AuthCertificate $cfg $tok
         Step-Role $cfg $tok
+        Send-ToolEvent 'step' @{ id = 'access'; state = 'ok' }
     } else {
         # Other providers need no cloud bootstrap - their API credentials are supplied at issue time
         # (GUI) and then kept encrypted in the Posh-ACME order.
-        Write-Log "DNS provider '$provider' selected - no cloud bootstrap needed. Credentials are entered in the GUI and stored encrypted by Posh-ACME on first issuance." INFO
+        Write-Log "DNS provider '$provider' selected - no cloud bootstrap needed. Credentials are entered in AcmeExchange.exe and stored encrypted by Posh-ACME on first issuance." INFO
     }
+    if ($DnsOnly) { Save-Config $cfg; return }
     Step-ExchangeParams $cfg
     Step-Notify $cfg
     Save-Config $cfg
 
     # Setup prepares the DNS/cloud side and the configuration only. Issuing and installing the
-    # certificate is a separate, repeatable step (GUI step 2 / -Renew), which is also what the
+    # certificate is a separate, repeatable step (-Renew), which is also what the
     # scheduled task runs on its first execution.
     Show-Banner 'Setup complete'
     if ((Get-DnsProviders)[$provider].Bootstrap) {
         Write-Host '  Azure app, credential, role and configuration are ready. No certificate was issued yet.'
     } else {
         Write-Host "  Configuration for DNS provider '$provider' is ready. No certificate was issued yet."
-        Write-Host '  The DNS API credentials are entered once with the first issuance (GUI step 2) and then kept encrypted.'
+        Write-Host '  The DNS API credentials are entered once with the first issuance in AcmeExchange.exe and then kept encrypted.'
     }
     Write-Host ''
     if ((Get-DnsProviders)[$provider].Bootstrap) {
         Write-Host '  >>> NEXT: create the scheduled task now. <<<' -ForegroundColor Yellow
         Write-Host '      It issues and installs the certificate on its first run, then renews automatically.' -ForegroundColor Yellow
-        Write-Host "      GUI: create the scheduled task     CLI: .\$(Split-Path $PSCommandPath -Leaf) -InstallTask"
+        Write-Host "      .\$(Split-Path $PSCommandPath -Leaf) -InstallTask"
     } else {
         # The task has no credentials of its own: the first issuance hands them over and keeps them encrypted.
-        Write-Host '  >>> NEXT: get the first certificate in the GUI with step 2, then create the scheduled task. <<<' -ForegroundColor Yellow
-        Write-Host "      Step 2 hands the credentials for '$provider' over. Without it the task cannot renew anything." -ForegroundColor Yellow
+        Write-Host '  >>> NEXT: finish the assistant in AcmeExchange.exe. <<<' -ForegroundColor Yellow
+        Write-Host "      It hands the credentials for '$provider' over. Without them the task cannot renew anything." -ForegroundColor Yellow
     }
     Write-Host ''
     Write-Host '  Rehearsal first (test certificate, installs nothing):'
-    Write-Host "      GUI: tick Staging, step 2           CLI: .\$(Split-Path $PSCommandPath -Leaf) -Renew -Staging"
+    Write-Host "      .\$(Split-Path $PSCommandPath -Leaf) -Renew -Staging"
     Write-Host '  To confirm it works right away (recommended) - run it once and check the result:'
     Write-Host "      Start-ScheduledTask -TaskName '$($cfg.Task.Name)'"
     Write-Host "      .\$(Split-Path $PSCommandPath -Leaf) -Status"
     Write-Host '  Issuing + installing by hand is optional (the task does it for you):'
-    Write-Host "      GUI: step 2 (get + install)        CLI: .\$(Split-Path $PSCommandPath -Leaf) -Renew"
+    Write-Host "      .\$(Split-Path $PSCommandPath -Leaf) -Renew"
     Write-Host "  Config:       $ConfigPath (contains no secrets)"
     Write-Host "  Posh-ACME:    $(Get-PoshAcmeHome) (contains private keys - keep the ACL tight)"
 }
@@ -2556,29 +2775,113 @@ function Resolve-RunMode {
     param([string]$ParameterSet, [string[]]$Bound = @(), [bool]$CanAsk)
     if ($ParameterSet -ne 'Renew' -or $Bound -contains 'Renew' -or $Bound -contains 'ForceRenew') { return $ParameterSet }
     if ($CanAsk) { return 'Menu' }
-    throw 'No mode given, nothing was done. Pass one of: -Status, -Renew, -ForceRenew, -ImportPfx, -InstallTask, -Setup, -TestMail, -RemoveTask, -SetPfxPassword, -Teardown.'
+    throw 'No mode given, nothing was done. Pass one of: -Status, -Renew, -ForceRenew, -ImportPfx, -InstallTask, -Setup, -TestMail, -RemoveTask, -SetPfxPassword, -Discover, -Teardown.'
 }
 
 function Get-InstallPlanData {
     <# What an installation will change. Read-only. The menu shows it as text, the GUI in its own words. #>
     param([string]$Subject, [string]$NewThumbprint)
     $ex = $script:Config.Exchange
-    $old = @(); $problem = ''
+    $old = @(); $problem = @(); $gone = @()
     if ($ex.RemoveOldCertificate) {
-        try {
-            Connect-ExchangeManagement
-            foreach ($n in $ex.Servers) {
+        Connect-ExchangeManagement
+        foreach ($n in $ex.Servers) {
+            try {
                 $kept = Get-KeptTransportThumbprint -ServerName $n
                 $old += @(Get-ExchangeCertificate -Server $n -ErrorAction Stop | Where-Object {
                     $_.Subject -eq $Subject -and $_.Issuer -ne $_.Subject -and $_.Thumbprint -ne $NewThumbprint -and $_.Thumbprint -ne $kept
-                } | ForEach-Object { "$n $($_.Thumbprint) (until $($_.NotAfter.ToString('yyyy-MM-dd')))" })
-            }
-        } catch { $problem = $_.Exception.Message }
+                } | ForEach-Object { [ordered]@{ server = "$n".ToUpper(); thumb = "$($_.Thumbprint)"; until = $_.NotAfter.ToString('yyyy-MM-dd'); issuer = "$($_.Issuer)" } })
+            } catch { $gone += "$n".ToUpper(); $problem += "${n}: $($_.Exception.Message)" }
+        }
     }
     [ordered]@{
         Subject = $Subject; Servers = @($ex.Servers); Services = [string]$ex.Services
         DefaultSmtp = $(if (Test-KeepDefaultSmtp) { 'kept' } elseif ("$($ex.Services)" -match 'SMTP') { 'replaced' } else { 'none' })
-        UpdateConnectors = [bool]$ex.UpdateConnectors; RemoveOld = [bool]$ex.RemoveOldCertificate; Old = @($old); OldError = $problem
+        UpdateConnectors = [bool]$ex.UpdateConnectors; RemoveOld = [bool]$ex.RemoveOldCertificate; Old = @($old); OldError = ($problem -join '; '); Unread = @($gone)
+    }
+}
+
+function Show-RenewPlan {
+    <# The plan for a certificate from ACME as one line of JSON, like Show-PfxPlan. Changes nothing. #>
+    $main = Get-MainDomain
+    $plan = Get-InstallPlanData -Subject (Get-CertSubject $main)
+    Initialize-PoshAcme -Quiet
+    $plan.Need = Get-RenewalNeed -Order (Get-PAOrderSafe -MainDomain $main) -Forced $ForceRenew.IsPresent
+    $plan.Install = @($plan.Servers); $plan.Until = ''
+    if ($plan.Need -eq 'current') {
+        $have = Get-PACertificate -MainDomain $main -ErrorAction SilentlyContinue
+        if ($have) { $plan.Until = ([datetime]$have.NotAfter).ToString('yyyy-MM-dd'); $plan.Install = @(Get-ServerWithout $have.Thumbprint) } else { $plan.Install = @() }
+    }
+    Write-Host "PLAN:$([pscustomobject]$plan | ConvertTo-Json -Compress)"
+}
+
+function Test-PublicName {
+    param([string]$Name)
+    # Only such names can be in a certificate of a public CA.
+    return ($Name -match '^(\*\.)?([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$' -and
+            $Name -notmatch '\.(local|lan|internal|intern|corp|home|localdomain|arpa|test|invalid|localhost)$')
+}
+
+function Get-DnsProviderGuess {
+    <# The supported provider whose name servers answer for the name, '' if none is recognised. #>
+    param([string]$Name)
+    $labels = @(($Name -replace '^\*\.', '') -split '\.')
+    for ($i = 0; $i -lt $labels.Count - 1; $i++) {
+        $zone = $labels[$i..($labels.Count - 1)] -join '.'
+        try { $ns = @(Resolve-DnsName -Name $zone -Type NS -DnsOnly -ErrorAction Stop | Where-Object { "$($_.Type)" -eq 'NS' } | ForEach-Object { $_.NameHost }) } catch { continue }
+        if (-not $ns.Count) { continue }
+        $provider = switch -Regex ($ns -join ' ') {
+            '\.azure-dns\.'        { 'Azure'; break }
+            '\.cloudflare\.com'    { 'Cloudflare'; break }
+            '\.awsdns-'            { 'Route53'; break }
+            '\.domaincontrol\.com' { 'GoDaddy'; break }
+            '\.digitalocean\.com'  { 'DigitalOcean'; break }
+            '\.ui-dns\.'           { 'IONOS'; break }
+        }
+        return [pscustomobject]@{ Zone = $zone; Provider = "$provider" }
+    }
+}
+
+function Invoke-Discover {
+    <# What the assistant of the window suggests. Only reads; a query that fails leaves its part empty. #>
+    Connect-ExchangeManagement
+    $servers = @(Get-ExchangeServer -ErrorAction Stop | Where-Object { "$($_.ServerRole)" -match 'Mailbox' -and $_.AdminDisplayVersion.Major -ge 15 })
+    $names = [ordered]@{}
+    $add = { param($Uri, $Use)
+        $h = "$Uri" -replace '^\w+://', '' -replace '[:/].*$', ''
+        $h = $h.ToLower()
+        if (-not $h -or -not (Test-PublicName $h)) { return }
+        if (-not $names.Contains($h)) { $names[$h] = @() }
+        if ($names[$h] -notcontains $Use) { $names[$h] += $Use } }
+    foreach ($c in 'OwaVirtualDirectory', 'WebServicesVirtualDirectory', 'ActiveSyncVirtualDirectory', 'MapiVirtualDirectory', 'OabVirtualDirectory') {
+        try { foreach ($d in @(& "Get-$c" -ADPropertiesOnly -ErrorAction Stop)) { & $add $d.ExternalUrl 'mail'; & $add $d.InternalUrl 'mail' } }
+        catch { Write-Log "Get-$c failed: $($_.Exception.Message)" WARN }
+    }
+    try { foreach ($d in @(Get-OutlookAnywhere -ADPropertiesOnly -ErrorAction Stop)) { & $add $d.ExternalHostname 'mail'; & $add $d.InternalHostname 'mail' } }
+    catch { Write-Log "Get-OutlookAnywhere failed: $($_.Exception.Message)" WARN }
+    try { foreach ($d in @(Get-ClientAccessService -ErrorAction Stop)) { & $add $d.AutoDiscoverServiceInternalUri 'autodiscover' } }
+    catch { Write-Log "Get-ClientAccessService failed: $($_.Exception.Message)" WARN }
+    $rows = @(); $certs = @()
+    foreach ($s in $servers) {
+        Send-ToolEvent 'server' @{ server = $s.Name.ToUpper(); state = 'query' }
+        $rows += [ordered]@{ server = $s.Name.ToUpper(); local = ($s.Name -ieq (Get-LocalServerName)); online = [bool](Test-TlsEndpoint -HostName $s.Fqdn -Port 443) }
+        try {
+            $c = @(Get-ExchangeCertificate -Server $s.Name -ErrorAction Stop | Where-Object { "$($_.Services)" -match 'IIS' -and "$($_.Issuer)" -ne "$($_.Subject)" } | Sort-Object NotAfter -Descending | Select-Object -First 1)
+            if ($c.Count) {
+                $certs += [ordered]@{ server = $s.Name.ToUpper(); subject = "$($c[0].Subject)"; until = $c[0].NotAfter.ToString('yyyy-MM-dd')
+                    names = @($c[0].CertificateDomains | ForEach-Object { "$_".ToLower() } | Where-Object { Test-PublicName $_ }) }
+            }
+        } catch { Write-Log "[$($s.Name)] Certificates could not be read: $($_.Exception.Message)" WARN }
+    }
+    $first = @(@($names.Keys) + @($certs | ForEach-Object { $_.names }) | Where-Object { $_ } | Select-Object -First 1)
+    $guess = if ($first.Count) { Get-DnsProviderGuess $first[0] }
+    foreach ($r in $rows) { Write-Host ("  {0,-16} reachable={1}" -f $r.server, $r.online) }
+    foreach ($n in $names.Keys) { Write-Host ("  {0,-40} {1}" -f $n, ($names[$n] -join ', ')) }
+    if ($guess) { Write-Host "  DNS of $($guess.Zone): $(if ($guess.Provider) { $guess.Provider } else { 'no supported provider recognised' })" }
+    Send-ToolEvent 'discover' @{
+        servers = @($rows); certs = @($certs)
+        names = @($names.Keys | ForEach-Object { [ordered]@{ name = $_; uses = @($names[$_]) } })
+        zone = $(if ($guess) { $guess.Zone } else { '' }); provider = $(if ($guess) { $guess.Provider } else { '' })
     }
 }
 
@@ -2593,9 +2896,11 @@ function Get-InstallPlan {
     'Interruption: a short iisreset on each server'
     if ($p.UpdateConnectors) { 'Connectors  : TlsCertificateName is moved to the new certificate where it names this subject' }
     if (-not $p.RemoveOld) { 'Old ones    : kept' }
-    elseif ($p.OldError) { "Old ones    : certificates with the same subject are removed, the list could not be read: $($p.OldError)" }
-    elseif ($p.Old.Count) { 'Removed after a successful installation:'; $p.Old | ForEach-Object { "   $_" } }
-    else { 'Old ones    : none with this subject' }
+    else {
+        if ($p.OldError) { "Old ones    : certificates with the same subject are removed, the list could not be read: $($p.OldError)" }
+        if ($p.Old.Count) { 'Removed after a successful installation:'; $p.Old | ForEach-Object { "   $($_.server) $($_.thumb) (until $($_.until), $($_.issuer))" } }
+    }
+    if ($p.RemoveOld -and -not $p.OldError -and -not $p.Old.Count) { 'Old ones    : none with this subject' }
 }
 
 function Confirm-Install {
@@ -2640,7 +2945,7 @@ function Select-RunMode {
     $tail = if ($script:ConfigPathGiven) { " -ConfigPath `"$ConfigPath`"" } else { '' }
     if (-not $script:Config) {
         Write-Host "  No configuration found at $ConfigPath."
-        Write-Host '  For Cloudflare, Route 53, GoDaddy, DigitalOcean and IONOS use Setup.exe.'
+        Write-Host '  For Cloudflare, Route 53, GoDaddy, DigitalOcean and IONOS use AcmeExchange.exe.'
         $i = Read-ToolChoice -Prompt 'What do you want to do?' -ParameterName '-Setup or -SetPfxPassword' -Options @(
             'Exit, change nothing'
             "Prepare Let's Encrypt with Azure DNS (signs in to Azure, issues no certificate yet)"
@@ -2722,6 +3027,7 @@ try {
         if ($runMode -eq 'Exit') { Write-Host '  Nothing was changed.' }
     }
     if ($runMode -eq 'Setup') { Invoke-SetupWizard }
+    elseif ($runMode -eq 'Discover') { Invoke-Discover }
     elseif ($runMode -eq 'Teardown') {
         $script:Config = Read-Config
         if ($script:Config) { try { Initialize-Logging $script:Config.Paths.Home } catch { } }
@@ -2745,13 +3051,14 @@ try {
                 New-DropFolder
             }
             'ImportPfx'      { if ($PlanOnly) { Show-PfxPlan } else { Invoke-PfxImport } }
-            'Renew'          { Invoke-Renewal }
+            'Renew'          { if ($PlanOnly) { Show-RenewPlan } else { Invoke-Renewal } }
         }
     }
 } catch {
     $msg = "$($_.Exception.Message)`r`n`r`nAt: $($_.InvocationInfo.PositionMessage)"
     Write-Log $msg ERROR
-    if ($script:Config -and $runMode -in @('Renew', 'ImportPfx') -and -not $PlanOnly) {
+    Send-ToolEvent 'fail' @{ kind = (Get-FailureKind $_.Exception.Message); message = $_.Exception.Message }
+    if ($script:Config -and $runMode -in @('Renew', 'ImportPfx') -and -not $PlanOnly -and -not $Staging) {
         Write-EventLogEntry -Message $msg -Type Error -Id 9001
         Send-Notification -Subject "ERROR during certificate renewal on $(Get-LocalServerName)" -Body $msg -Level Error
     }

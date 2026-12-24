@@ -54,8 +54,7 @@ foreach ($prov in $providers.Keys) {
     # [Parameter()] per parameter and parameter sets are all resolved by PowerShell itself)
     $add = & { . $file; Get-Command Add-DnsTxt -CommandType Function }
     $fieldKeys = @($def.Fields | ForEach-Object { $_.Key })
-    # AcmeExchangeSetup.ps1 (Set-ProviderView) has exactly two credential boxes
-    Check "$prov - at most 2 fields (GUI has two credential boxes)" { $fieldKeys.Count -le 2 }
+    Check "$prov - every field has a label for the window" { -not @($def.Fields | Where-Object { -not $_.Label }).Count }
 
     foreach ($f in $def.Fields) {
         $prm = $add.Parameters[$f.Key]

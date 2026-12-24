@@ -132,6 +132,7 @@ function Write-EventLogEntry { param($Message, $Type, $Id) }
 function Send-Notification { param($Subject, $Body, $Level) $script:Calls.Mail++; $script:LastMailSubject = $Subject }
 function Save-Config { param($Cfg) }
 function Get-LocalServerName { 'TESTSRV' }
+function Send-ToolEvent { param($Type, $Data) }
 
 function Reset-Case {
     $script:Calls = @{ Install = 0; Expiry = 0; Mail = 0 }

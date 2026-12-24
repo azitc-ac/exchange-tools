@@ -179,7 +179,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 # kann dist\ nicht aufräumen.
 $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip))
 try { $names = @($archive.Entries.FullName) } finally { $archive.Dispose() }
-foreach ($must in 'Setup.exe', 'Invoke-AcmeExchangeCert.ps1', 'AcmeExchangeSetup.ps1') {
+foreach ($must in 'Invoke-AcmeExchangeCert.ps1', 'AcmeExchange.ps1') {
     if ($names -contains $must) { $pass++; Write-Output "  OK   ZIP enthält $must" }
     else { $fail++; Write-Output "  FEHL ZIP ohne $must" }
 }
@@ -190,7 +190,7 @@ foreach ($darfNicht in 'release.psd1', 'build-exe.ps1', '.gitignore') {
 # Compress-Archive schreibt unter Windows '\' als Trenner - auf beides pruefen.
 $libCount = ($names | Where-Object { $_ -match '^lib[\\/]' }).Count
 if ($libCount -gt 0) { $pass++; Write-Output "  OK   lib\ ist im ZIP ($libCount Dateien)" }
-else { $fail++; Write-Output '  FEHL lib\ fehlt im ZIP - Setup.exe wäre unbrauchbar' }
+else { $fail++; Write-Output '  FEHL lib\ fehlt im ZIP - die Skripte wären unbrauchbar' }
 
 Write-Output "`n================ Bestanden: $pass   Fehlgeschlagen: $fail ================"
 if ($fail -gt 0) { exit 1 }
