@@ -226,7 +226,7 @@ Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$script:ScriptVersion   = '1.0.1'
+$script:ScriptVersion   = '1.1.1'
 $script:EventSource     = 'AcmeExchangeCert'
 $script:LogFile         = $null
 $script:Config          = $null
@@ -234,6 +234,7 @@ $script:MailPrefix      = '[ACME Exchange]'
 $script:UsedFallback    = @()
 $script:DefaultSmtpNotes = @{}     # per server, for the mail (only with KeepDefaultSmtpCertificate)
 $script:ExchangeLoaded  = $false
+$script:InstallDir      = Join-Path $env:ProgramFiles 'AcmeExchange'   # the scheduled task runs from here
 $script:BundleRoot      = $null   # set by the GUI/exe launcher; else the script's own folder is used
 $script:NonInteractive  = [bool]$NonInteractive   # when set, Read-* helpers return their defaults (GUI-driven)
 $script:SkipInstall     = [bool]$SkipInstall -or [bool]$Staging   # when set, a certificate is issued/validated but not installed on any server
@@ -1218,6 +1219,18 @@ function Backup-Pfx {
     return $dest
 }
 
+function Test-ServerDone {
+    <# Does this server already present the certificate, with all configured services assigned? Then a
+       repeated run leaves it alone: no second iisreset because another server failed. #>
+    param([pscustomobject]$Server, [string]$Thumbprint)
+    $tp = Test-TlsEndpoint -HostName $Server.Fqdn -Port 443
+    if (-not $tp -or $tp -ine $Thumbprint) { return $false }
+    $cert = @(Get-ExchangeCertificate -Server $Server.Name -ErrorAction Stop) | Where-Object { $_.Thumbprint -ieq $Thumbprint } | Select-Object -First 1
+    if (-not $cert) { return $false }
+    foreach ($svc in ("$($script:Config.Exchange.Services)" -split ',')) { if ($svc.Trim() -and "$($cert.Services)" -notmatch $svc.Trim()) { return $false } }
+    return $true
+}
+
 function Install-Certificate {
     <# Full install pipeline for a freshly issued PACertificate. Returns a result object. #>
     param($PACert)
@@ -1232,19 +1245,26 @@ function Install-Certificate {
     # local server first
     $servers = @($servers | Sort-Object { -not $_.IsLocal })
 
-    $failed = @()
+    $failed = @(); $reasons = @()
     foreach ($s in $servers) {
         try {
+            if (Test-ServerDone -Server $s -Thumbprint $tp) {
+                Write-Log "[$($s.Name)] Already presents this certificate - nothing to do, no iisreset." OK
+                continue
+            }
             if (-not (Install-CertificateOnServer -Server $s -PfxBytes $bytes -PfxPassword $pw -Thumbprint $tp)) {
-                $failed += $s.Name
+                $failed += $s.Name; $reasons += "$($s.Name): HTTPS does not present the new certificate"
             }
         } catch {
             Write-Log "[$($s.Name)] Installation error: $($_.Exception.Message)" ERROR
-            $failed += $s.Name
+            $failed += $s.Name; $reasons += "$($s.Name): $($_.Exception.Message)"
         }
     }
     if ($failed.Count) {
-        throw "Certificate installation failed on: $($failed -join ', '). Old certificate left in place where possible."
+        $done = @($servers | ForEach-Object { $_.Name } | Where-Object { $_ -notin $failed })
+        throw ("Certificate installation failed on: $($failed -join ', '). The previous certificate was left in place there. " +
+               "New certificate installed on: $(if ($done.Count) { $done -join ', ' } else { 'no server' }). " +
+               "The next run only works on the servers that failed.`r`nReason: $($reasons -join '; ')")
     }
 
     $newCert = Get-ExchangeCertificate -Server $servers[0].Name -Thumbprint $tp -ErrorAction Stop
@@ -1885,6 +1905,9 @@ function Show-Status {
     if ($task) {
         $info = $task | Get-ScheduledTaskInfo
         Write-Host ("Scheduled task  : {0}  state={1}  lastRun={2}  lastResult={3}  nextRun={4}" -f $task.TaskName, $task.State, $info.LastRunTime, $info.LastTaskResult, $info.NextRunTime)
+        $file = Get-TaskEnginePath $task
+        if ($file -and -not (Test-Path -LiteralPath $file)) { Write-Host "Task script     : MISSING, nothing is renewed: $file - run -InstallTask again" -ForegroundColor Red }
+        elseif ($file) { Write-Host "Task script     : $file" }
     } else { Write-Host 'Scheduled task  : not registered (run -InstallTask)' -ForegroundColor Yellow }
     if (-not (Test-PfxMode) -and (-not $script:Config.Acme.DnsProvider -or $script:Config.Acme.DnsProvider -eq 'Azure') -and $script:Config.Azure.AuthCertThumbprint) {
         $ac = Get-ChildItem Cert:\LocalMachine\My -ErrorAction SilentlyContinue | Where-Object { $_.Thumbprint -eq $script:Config.Azure.AuthCertThumbprint } | Select-Object -First 1
@@ -1904,9 +1927,69 @@ function Show-Status {
 #endregion
 
 #region ---------------------------------------------------------------- Scheduled task
+function Get-TaskEnginePath($Task) {
+    # The script a registered task starts, empty if it is not one of ours.
+    if ("$(@($Task.Actions)[0].Arguments)" -match '-File "([^"]+)"') { return $Matches[1] }
+}
+
+function Install-Engine {
+    <# Copies the engine and its library to Program Files and returns the path for the task. The task runs
+       as SYSTEM: it must neither depend on the folder of the download nor on one that others can write to.
+       The new copy is complete before it takes the place of the old one. #>
+    param([string]$Source = $PSCommandPath)
+    $dir = $script:InstallDir; $name = 'Invoke-AcmeExchangeCert.ps1'; $target = Join-Path $dir $name
+    if ($Source -ieq $target) { return $target }
+    if ((Test-Path -LiteralPath $dir) -and -not (Test-Path -LiteralPath $target) -and @(Get-ChildItem -LiteralPath $dir -Force).Count) {
+        throw "The folder $dir already exists and belongs to something else. No task was created."
+    }
+    $from = Split-Path $Source -Parent; $stamp = Get-Date -Format 'yyyyMMddHHmmss'
+    $new = "$dir.new-$stamp"; $old = "$dir.old-$stamp"
+    try {
+        $null = New-Item -ItemType Directory -Path $new -Force
+        Copy-Item -LiteralPath $Source -Destination (Join-Path $new $name)
+        foreach ($i in 'lib', 'LICENSE', 'THIRD-PARTY-NOTICES.md') {
+            $p = Join-Path $from $i
+            if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination $new -Recurse }
+        }
+        if (Test-Path -LiteralPath $dir) { Move-FolderAside -Path $dir -Destination $old }
+        try { Move-FolderAside -Path $new -Destination $dir }
+        catch { if (Test-Path -LiteralPath $old) { Move-FolderAside -Path $old -Destination $dir }; throw }
+    } finally {
+        foreach ($d in $new, $old) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue } }
+    }
+    Write-Log "Engine copied to $dir. The task runs from there and no longer needs the folder $from." OK
+    return $target
+}
+
+function Uninstall-Engine {
+    # Counterpart of Install-Engine. Only the folder that holds the engine, and not while running from it.
+    $file = Join-Path $script:InstallDir 'Invoke-AcmeExchangeCert.ps1'
+    if (-not (Test-Path -LiteralPath $file)) { return }
+    if ($PSCommandPath -ieq $file) { Write-Log "This script runs from $script:InstallDir - delete the folder yourself afterwards." WARN; return }
+    try { Remove-Item -LiteralPath $script:InstallDir -Recurse -Force -ErrorAction Stop; Write-Log "Removed $script:InstallDir." OK }
+    catch { Write-Log "Could not remove $script:InstallDir completely: $($_.Exception.Message)" WARN }
+}
+
+function Move-ConfigFromBundle {
+    <# A config.json next to the script would be lost together with the folder of the download. It moves to
+       the place where script and GUI look as well. A path given by the caller stays as it is. #>
+    param([string]$Target = 'C:\Tools\AcmeExchange\config.json')
+    $dir = Split-Path $ConfigPath -Parent
+    if ($dir -ine (Split-Path $PSCommandPath -Parent)) { return $ConfigPath }
+    if ($script:ConfigPathGiven -or (Test-Path -LiteralPath $Target)) {
+        Write-Log "The task reads $ConfigPath. Keep this file, without it nothing is renewed." WARN
+        return $ConfigPath
+    }
+    $null = New-Item -ItemType Directory -Path (Split-Path $Target -Parent) -Force
+    Move-Item -LiteralPath $ConfigPath -Destination $Target -ErrorAction Stop   # file, not a folder
+    Write-Log "Configuration moved to $Target." OK
+    return $Target
+}
+
 function Register-RenewalTask {
     $t = $script:Config.Task
-    $scriptPath = $PSCommandPath
+    $scriptPath = Install-Engine
+    $ConfigPath = Move-ConfigFromBundle
     # In PFX mode the daily run watches the drop folder instead of renewing via ACME.
     $mode = if (Test-PfxMode) { '-ImportPfx' } else { '-Renew' }
     $arg = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$scriptPath`" $mode -ConfigPath `"$ConfigPath`""
@@ -1924,6 +2007,7 @@ function Unregister-RenewalTask {
     if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
         Unregister-ScheduledTask -TaskName $name -Confirm:$false
         Write-Log "Scheduled task '$name' removed." OK
+        Uninstall-Engine
     } else {
         Write-Log "Scheduled task '$name' does not exist." INFO
     }
@@ -2303,9 +2387,15 @@ function Invoke-SetupWizard {
         Write-Host '  The DNS API credentials are entered once with the first issuance (GUI step 2) and then kept encrypted.'
     }
     Write-Host ''
-    Write-Host '  >>> NEXT: create the scheduled task now. <<<' -ForegroundColor Yellow
-    Write-Host '      It issues and installs the certificate on its first run, then renews automatically.' -ForegroundColor Yellow
-    Write-Host "      GUI: create the scheduled task     CLI: .\$(Split-Path $PSCommandPath -Leaf) -InstallTask"
+    if ((Get-DnsProviders)[$provider].Bootstrap) {
+        Write-Host '  >>> NEXT: create the scheduled task now. <<<' -ForegroundColor Yellow
+        Write-Host '      It issues and installs the certificate on its first run, then renews automatically.' -ForegroundColor Yellow
+        Write-Host "      GUI: create the scheduled task     CLI: .\$(Split-Path $PSCommandPath -Leaf) -InstallTask"
+    } else {
+        # The task has no credentials of its own: the first issuance hands them over and keeps them encrypted.
+        Write-Host '  >>> NEXT: get the first certificate in the GUI with step 2, then create the scheduled task. <<<' -ForegroundColor Yellow
+        Write-Host "      Step 2 hands the credentials for '$provider' over. Without it the task cannot renew anything." -ForegroundColor Yellow
+    }
     Write-Host ''
     Write-Host '  Rehearsal first (test certificate, installs nothing):'
     Write-Host "      GUI: tick Staging, step 2           CLI: .\$(Split-Path $PSCommandPath -Leaf) -Renew -Staging"
@@ -2427,7 +2517,7 @@ function Invoke-Teardown {
         }
     }
     if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
-        try { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false; Write-Log "Removed scheduled task '$taskName'." OK }
+        try { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false; Write-Log "Removed scheduled task '$taskName'." OK; Uninstall-Engine }
         catch { Write-Log "Task remove failed: $($_.Exception.Message)" WARN }
     }
     try {

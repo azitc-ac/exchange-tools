@@ -11,15 +11,13 @@
     Bundle       = $true
     Notes        = 'Das ZIP vollständig entpacken: Setup.exe braucht Invoke-AcmeExchangeCert.ps1 und lib\ im selben Ordner. Auf einem Exchange-Server mit erhöhten Rechten starten.'
     # Neu in dieser Version; erscheint in den Release-Notizen. Mit jeder Version neu schreiben.
-    ChangesVersion = '1.1.0'
+    ChangesVersion = '1.1.1'
     Changes      = @(
-        'Neu: Ein vorhandenes PFX lässt sich in der Oberfläche importieren. Vor dem Installieren zeigt sie Zertifikat, Server, Dienste und was entfernt wird.'
-        'Neu: Das Standard-SMTP-Zertifikat bleibt auf Wunsch unverändert (Exchange.KeepDefaultSmtpCertificate). Vorgabe ist das bisherige Verhalten.'
-        'Neu: -ImportPfx -PlanOnly prüft die Datei und installiert nichts.'
-        'Verhaltensänderung: Ohne Parameter erscheint ein Menü statt einer sofortigen Erneuerung. Unbeaufsichtigt bricht ein Aufruf ohne Modus ab. Geplante Aufgaben sind nicht betroffen.'
-        'Verhaltensänderung: Mit Staging wird nie installiert.'
-        'Das PFX-Kennwort steht nie auf einer Befehlszeile, und die Prüfung einer PFX-Datei hinterlässt keinen privaten Schlüssel im Benutzerprofil.'
-        'Alte Zertifikate bleiben liegen, wenn sich nicht prüfen lässt, ob sie noch gebraucht werden.'
-        'Nach einem Wechsel zwischen Let''s Encrypt und PFX die geplante Aufgabe neu anlegen.'
+        'Die geplante Aufgabe startet aus C:\Program Files\AcmeExchange statt aus dem entpackten Ordner. Zu tun: Aufgabe einmal neu anlegen.'
+        'Vor dem Installieren und vor dem Anlegen der Aufgabe nennt das Fenster Postfachserver, die in der Liste fehlen.'
+        'Ohne Empfänger für Warnmails fragt das Fenster nach, bevor es weitergeht.'
+        'Einrichtung, Zertifikatslauf und PFX-Import laufen im Fenster statt in einer Konsole. Am Ende steht, ob es geklappt hat.'
+        'Behoben: Bei anderen DNS-Anbietern als Azure zeigte Schritt 1 den Text für Azure, und die Aufgabe ließ sich ohne Zugangsdaten anlegen.'
+        'Behoben: War ein Server nicht erreichbar, installierte jeder weitere Lauf auch auf den fertigen Servern neu, mit iisreset. Die Fehlermeldung nennt fertige und offene Server.'
     )
 }

@@ -130,6 +130,17 @@ try {
         Check "exit code $n is reported as $(if ($n) { 'failed' } else { 'done' })" (($script:lines -join ',') -eq $(if ($n) { "logFailed $n" } else { 'done' }))
     }
 
+    # a long action ends with a message that says how it went, in the window and not in a console
+    . ([scriptblock]::Create($ast.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq 'Start-Engine' }, $false).Extent.Text))
+    function Show-RunResult($Title, $Ok, $Text) { $script:shown += "$Title|$Ok|$Text" }
+    foreach ($n in 0, 3) {
+        [IO.File]::WriteAllText($EnginePath, "param([switch]`$Renew, [switch]`$NonInteractive, `$ConfigPath) `"interactive=`$(-not `$NonInteractive)`"; exit $n")
+        $script:lines = @(); $script:shown = @(); $script:Cap = @{ Proc = $null }
+        Start-Engine @('-Renew') 'done' 'Renewal'
+        [void]$script:Cap.Proc.WaitForExit(30000); Drain-Capture; Drain-Capture
+        Check "long action, exit code ${n}: one message with the result ($($script:shown))" (($script:shown -join ';') -eq $(if ($n) { 'Renewal|False|mbRunFailed' } else { 'Renewal|True|done' }) -and $script:lines -contains 'interactive=False')
+    }
+
     # PFX: password, plan, confirmation
     function Update-PasswordState { $script:state++ }
     function Start-Engine($engineArgs) { $script:installed += "$engineArgs" }

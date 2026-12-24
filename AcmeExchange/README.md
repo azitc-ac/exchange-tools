@@ -20,7 +20,12 @@ engine; the engine does the work.
 2. Fill in domains, DNS provider, servers and mail recipient. Then **1. Set up Azure (once)**, for other
    providers **1. Prepare (once)**. This installs no certificate.
 3. **2. Get + install certificate**. Tick **Staging** first for a rehearsal that installs nothing.
-4. **Create task**. From then on the certificate renews by itself.
+4. **Create task**. From then on the certificate renews by itself. The task runs from
+   `C:\Program Files\AcmeExchange`, so you may delete the extracted folder. Keep `Setup.exe` with its folder if you
+   want to change settings later.
+
+Before installing and before creating the task the window names mailbox servers that are missing in your list, and
+asks if there is no recipient for warning mails.
 
 All fields are explained under [GUI (Setup.exe)](#gui-setupexe). For a certificate from another CA see
 [Importing a PFX instead of using ACME](#importing-a-pfx-instead-of-using-acme).
@@ -51,7 +56,7 @@ job uses only the app's certificate credential with TXT-record rights on the zon
 | Get or renew a certificate | Writes a temporary TXT record for validation into your DNS zone and the certificate into the working directory. With **Staging** it ends here |
 | Install (renewal or PFX import) | On **every configured server**: imports the certificate, assigns the services and runs a short `iisreset`; restarts the transport service if port 25 still presents the old certificate. Moves connectors to the new certificate and **removes superseded certificates** of the same name. Details: [How a renewal is installed](#how-a-renewal-is-installed) |
 | PFX mode | Stores the password encrypted and moves installed files from the drop folder to `archive` |
-| Create task | A scheduled task that runs daily as SYSTEM and installs without asking |
+| Create task | Copies the engine and `lib\` to `C:\Program Files\AcmeExchange` and registers a scheduled task that runs from there daily as SYSTEM and installs without asking. A `config.json` next to the script moves to `C:\Tools\AcmeExchange` |
 | Every run | Log file, and the event source `AcmeExchangeCert` in the Application log when there is something to report |
 
 Two settings in `config.json` limit this: `Exchange.RemoveOldCertificate` and `Exchange.UpdateConnectors`.
@@ -103,12 +108,14 @@ The window is grouped into sections (English UI labels):
 - **Notifications** - SMTP server:port, Sender, Recipient(s) (comma-separated), warn days,
   **Send success mail**, and **Send test mail**.
 - **Run now (manual)** - **1. Set up Azure (once)** (labelled **1. Prepare (once)** for non-Azure
-  providers) and **2. Get + install certificate**. Both open a console so you can watch progress
-  and complete the Azure device-code sign-in. Tick **Staging** first for a dry run against the
+  providers) and **2. Get + install certificate**. The log at the bottom shows the progress and the code for
+  the Azure sign-in, a message at the end says how it went. Tick **Staging** first for a dry run against the
   Let's Encrypt test CA. Required fields are checked before anything starts.
 - **Scheduled task (recommended)** - task name and start time, **Create task** / **Remove task**.
   This is the intended steady state: create the task once and it renews + installs automatically;
-  the manual buttons above are only for the first run or ad-hoc runs.
+  the manual buttons above are only for the first run or ad-hoc runs. Except for **Azure** the first
+  certificate has to come from step 2: it stores the credentials the task needs. After an update create
+  the task again, the log says so when it still works with an older version.
 - **Log** - streams engine output live without freezing the window. If an action fails, the last line
   says so with the exit code. On a low screen (small RDP session) the sections above scroll and the
   log stays in view; the window height can be changed.
@@ -283,6 +290,7 @@ API token instead (see [DNS providers](#dns-providers)).
 | Azure RBAC | Assignment of that role to the app **on the DNS zone** (not the RG or subscription) | Least privilege |
 | `C:\Tools\AcmeExchange\` | `Posh-ACME\` state (account, order, private key), `logs\`, `backup\` | ACL restricted to SYSTEM + Administrators |
 | Machine env | `POSHACME_HOME` | SYSTEM task and interactive admins share the same state |
+| `C:\Program Files\AcmeExchange\` | Engine and `lib\` for the task, written by **Create task** | Only administrators can write there; independent of the download |
 | Task Scheduler | `ACME Exchange Certificate Renewal`, SYSTEM, daily 03:00 + random delay | Unattended renewal |
 | `config.json` | Everything above, **no secrets** | Re-runnable setup |
 
@@ -303,6 +311,7 @@ The install pipeline follows the Exchange-native path and verifies the result wi
 Submit-Renewal                      (Posh-ACME renews only inside the renewal window)
 └─ new certificate
    for each server (local first):
+     0. already presents the certificate, all services assigned?  -> next server, no iisreset
      1. Import-ExchangeCertificate -Server X -FileData ...   (works remotely, no WinRM)
      2. Enable-ExchangeCertificate  -Server X -Services IIS,SMTP -Force
         -> this is the step that grants NETWORK SERVICE read access to the private key
@@ -324,7 +333,7 @@ Submit-Renewal                      (Posh-ACME renews only inside the renewal wi
        replication, and restores them in a finally block
    backup PFX (last N kept), event log 9000, success mail
 any failure -> event log 9001, error mail, exit 1; no old certificate is removed if installing fails,
-               servers that were already done keep the new one
+               servers that were already done keep the new one and are skipped by the next run
 ```
 
 ### Default SMTP certificate
@@ -428,7 +437,7 @@ To undo everything and start as if the tool had never run:
 
 It signs you in interactively (Global Administrator / Owner) and removes the Entra app registration
 and service principal, the role assignment(s) on the zone(s), the custom role, the local auth
-certificate, the scheduled task and `POSHACME_HOME`, moves the state folder aside as a
+certificate, the scheduled task with `C:\Program Files\AcmeExchange`, and `POSHACME_HOME`, moves the state folder aside as a
 timestamped backup and deletes `config.json`. If the Azure part fails, folder and `config.json` stay for another try. The certificate already bound on the Exchange servers is left in place (so TLS
 keeps working); a fresh `-Setup` + `-Renew` installs a new one. Non-Azure providers only have the
 local parts to remove.

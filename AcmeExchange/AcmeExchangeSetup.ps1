@@ -25,7 +25,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 # Single place for the version number; build and release tag read it from here.
-$script:Version = '1.1.0'
+$script:Version = '1.1.1'
 
 # --- locate bundle + engine (works as .ps1 and when wrapped into an .exe by PS2EXE) ---
 $BundleRoot =
@@ -33,6 +33,7 @@ $BundleRoot =
     elseif ($MyInvocation.MyCommand.Path) { Split-Path $MyInvocation.MyCommand.Path -Parent }
     else { Split-Path ([System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName) -Parent }
 if (-not $EnginePath) { $EnginePath = Join-Path $BundleRoot 'Invoke-AcmeExchangeCert.ps1' }
+$InstallDir = Join-Path $env:ProgramFiles 'AcmeExchange'   # same place as in the engine
 if (-not (Test-Path $EnginePath)) { throw "Engine script not found: $EnginePath" }
 
 # Setup.exe asks for administrative rights by itself; started as a script, restart with them.
@@ -119,7 +120,7 @@ $script:Strings = @{
         hintTaskPfx='Empfohlen: Einmal "Task anlegen" - der Task schaut täglich in den Ablageordner und installiert eine neue PFX-Datei ohne Rückfrage.'
         vDrop='Ablageordner als vollständiger Pfad, zum Beispiel C:\Tools\AcmeExchange\pfx'; vPfxPw='PFX-Kennwort'; vPfxPwStep='PFX-Kennwort speichern (Schritt 1)'; vPfxFile='PFX-Datei: {0} gibt es nicht'
         logPwStore='PFX-Kennwort wird verschlüsselt gespeichert ...'; logPwDone='PFX-Kennwort gespeichert. Weiter mit "2" oder den Task anlegen.'
-        logPlan='PFX wird geprüft, noch ändert sich nichts ...'; logPfxStarted='PFX-Import in eigener Konsole gestartet.'; logPfxNo='Nicht installiert, es wurde nichts geändert.'
+        logPlan='PFX wird geprüft, noch ändert sich nichts ...'; logPfxStarted='PFX-Import gestartet.'; logPfxNo='Nicht installiert, es wurde nichts geändert.'
         logPfxDeployed='Dieses Zertifikat zeigen schon alle Server, es gibt nichts zu tun.'; logNoPlan='Die Prüfung hat keinen Plan geliefert.'
         logModeTask='Die Betriebsart hat sich geändert. Gibt es schon einen Task, lege ihn neu an, sonst arbeitet er in der alten Betriebsart weiter.'
         mbPfxTitle='PFX installieren?'; mbPfxAsk='Jetzt installieren?'
@@ -133,9 +134,9 @@ $script:Strings = @{
         logSaved='Konfiguration gespeichert: {0}'; logLoaded='Konfiguration geladen: {0}'
         logNoConfig='Keine Konfig unter {0} - Standardwerte.'; logBundle='Bundle: {0}'; logConfig='Konfig: {0}'
         logDiscover='Ermittle Exchange-Mailbox-Server ...'; logFound='Gefunden: {0}'
-        logSetupStarted='Azure-Einrichtung in eigener Konsole gestartet. Gerätecode dort eingeben. Danach einmalig "2. Zertifikat holen + installieren" oder gleich den Task anlegen.'
-        logRenewStarted='Zertifikatslauf in eigener Konsole gestartet (Modus: {0}).'
-        logStatus='Status wird abgerufen ...'; logTaskAdd='Task-Anlage ausgeführt.'; logTaskDel='Task-Entfernung ausgeführt.'
+        logSetupStarted='Azure-Einrichtung gestartet. Der Code für die Anmeldung erscheint gleich hier. Danach einmalig "2. Zertifikat holen + installieren" oder gleich den Task anlegen.'
+        logRenewStarted='Zertifikatslauf gestartet (Modus: {0}).'
+        logStatus='Status wird abgerufen ...'; logTaskDel='Task-Entfernung ausgeführt.'
         logFailed='FEHLGESCHLAGEN (Exitcode {0}). Der Grund steht in den Zeilen darüber.'
         cfgUnreadable='Die vorhandene Konfiguration {0} ist nicht lesbar und wird nicht überschrieben: {1}'
         vTitle='Es fehlen Angaben'; vIntro='Bitte erst ergänzen:'; vDomains='Domains'; vContact='Kontakt-E-Mail'; vServers='Exchange-Server'
@@ -143,12 +144,26 @@ $script:Strings = @{
         logTestMail='Sende Test-Mail an: {0} über {1}:{2} ...'; logSecrets='DNS-Zugangsdaten werden einmalig an die Engine übergeben (danach verschlüsselt in Posh-ACME).'
         logLangSet='Sprache: Deutsch'; err='FEHLER: {0}'; logBusy='Ein Vorgang läuft noch - bitte warten.'; logNoLogDir='Log-Verzeichnis noch nicht vorhanden: {0}'; logCfgReloaded='Konfiguration aktualisiert - Subscription/App aus dem Setup übernommen.'
         modeStaging='STAGING (nur holen)'; modeProd='PRODUKTIV (holen + installieren)'
+        mbPrepTitle='Schritt 1: Vorbereiten'
+        mbPrepBody="Schritt 1 - Vorbereiten:`n`nPrüft die Angaben und legt Arbeitsverzeichnis und Konfiguration an. Eine Anmeldung ist bei {0} nicht nötig.`n`nEs wird noch KEIN Zertifikat ausgestellt und nichts auf den Servern geändert.`nDanach mit Schritt 2 das erste Zertifikat holen, erst dann den Task anlegen."
+        logPrepStarted='Vorbereitung gestartet. Danach mit "2" das erste Zertifikat holen, dann den Task anlegen.'
+        vTaskCred='Zugangsdaten für {0}: erst mit Schritt 2 ein Zertifikat holen, dabei werden sie verschlüsselt gespeichert'
+        vFrom='Absender der Benachrichtigungen'
+        mbSrvTitle='Weitere Exchange-Server gefunden'; mbSrvBody="Diese Postfachserver stehen nicht in der Liste:`n`n{0}`n`nSoll das Zertifikat auch dort installiert werden?`n`nJa: aufnehmen und weitermachen`nNein: nur {1}`nAbbrechen: nichts tun"
+        logSrvCheck='Prüfe, ob alle Exchange-Server eingetragen sind ...'; logSrvAdded='Aufgenommen: {0}'; logSrvSkipped='Bleibt ohne neues Zertifikat: {0}'; logSrvFail='Die Server waren nicht prüfbar, es gilt die Liste im Fenster: {0}'
+        mbNoMailTitle='Keine Warnmails'; mbNoMailBody="Es ist kein Empfänger eingetragen. Scheitert eine Erneuerung, bekommst du keine Mail, und das Zertifikat läuft unbemerkt ab.`n`nTrotzdem ohne Warnmails weitermachen?"
+        doneSetup='Vorbereitung abgeschlossen.'; doneRenew='Zertifikatslauf ohne Fehler beendet. Was geschehen ist, steht in den Zeilen darüber.'; donePfx='PFX-Import ohne Fehler beendet.'
+        mbRunFailed='Fehlgeschlagen. Der Grund steht im Protokoll unten im Fenster.'
+        logTaskFixed='Task-Anlage ausgeführt. Der Task startet aus {0} und braucht den entpackten Ordner nicht mehr.'
+        logTaskOld='Achtung: Der Task startet noch aus {0}. Lege ihn einmal neu an, sonst endet die Erneuerung, sobald dieser Ordner fehlt.'
+        logTaskVer='Der Task arbeitet noch mit Version {0}. Lege ihn neu an, damit er Version {1} nutzt.'
+        mbCloseTitle='Vorgang läuft noch'; mbCloseBody='Der Vorgang läuft auch ohne dieses Fenster weiter, das Ergebnis steht dann nur in der Log-Datei. Fenster schließen?'
         mbSetupTitle='Schritt 1: Azure einrichten'
-        mbSetupBody="Schritt 1 - Azure einrichten (einmalige Vorbereitung):`n`nAnmeldung, App-Registrierung, Zertifikat-Credential, DNS-Rolle und Konfiguration.`n`nEs wird noch KEIN Zertifikat ausgestellt und nichts auf den Servern geändert.`nEs öffnet sich eine Konsole - melde dich dort per Gerätecode an (URL + Code kommen automatisch)."
+        mbSetupBody="Schritt 1 - Azure einrichten (einmalige Vorbereitung):`n`nAnmeldung, App-Registrierung, Zertifikat-Credential, DNS-Rolle und Konfiguration.`n`nEs wird noch KEIN Zertifikat ausgestellt und nichts auf den Servern geändert.`nDu brauchst jetzt ein Konto, das Globaler Administrator und Besitzer (Owner) des Abonnements mit der DNS-Zone ist.`nDie Anmeldeseite öffnet sich im Browser. Der Code dafür steht unten im Protokoll und in der Zwischenablage."
         mbRenewTitle='Schritt 2: Zertifikat holen + installieren'
         mbRenewStaging="STAGING (Test-CA): Es wird nur ein TEST-Zertifikat geholt, um Azure/DNS zu prüfen.`nDie Server ({0}) werden NICHT verändert."
         mbRenewProd="PRODUKTIV: Es wird ein echtes Zertifikat geholt und auf den Servern ({0}) installiert.`nDas ersetzt das bisherige Zertifikat gleichen Namens, passt die Connector-Zuordnung an`nund macht je Server einen kurzen iisreset. (Setzt voraus, dass Schritt 1 gelaufen ist.)`n`nHinweis: Für den Dauerbetrieb ist der geplante Task der bequemere Weg - er macht das automatisch."
-        mbConsoleTail="`n`nEs öffnet sich eine Konsole mit dem Fortschritt.`n`nFortfahren?"
+        mbConsoleTail="`n`nDen Fortschritt zeigt das Protokoll unten im Fenster. Der Lauf dauert einige Minuten.`n`nFortfahren?"
         mbSetupTail="`n`nFortfahren?"
         aboutTitle='Über'; aboutBody="Exchange ACME Zertifikat - Setup`n`nGUI für Invoke-AcmeExchangeCert.ps1`nBundle: {0}`nKonfig: {1}"
     }
@@ -179,7 +194,7 @@ $script:Strings = @{
         hintTaskPfx='Recommended: click "Create task" once - the task looks into the drop folder every day and installs a new PFX file without asking.'
         vDrop='Drop folder as a full path, for example C:\Tools\AcmeExchange\pfx'; vPfxPw='PFX password'; vPfxPwStep='Store the PFX password (step 1)'; vPfxFile='PFX file: {0} does not exist'
         logPwStore='Storing the PFX password encrypted ...'; logPwDone='PFX password stored. Continue with "2" or create the task.'
-        logPlan='Checking the PFX, nothing changes yet ...'; logPfxStarted='PFX import started in its own console.'; logPfxNo='Not installed, nothing was changed.'
+        logPlan='Checking the PFX, nothing changes yet ...'; logPfxStarted='PFX import started.'; logPfxNo='Not installed, nothing was changed.'
         logPfxDeployed='All servers already present this certificate, there is nothing to do.'; logNoPlan='The check returned no plan.'
         logModeTask='The mode has changed. If there is a task already, create it again, otherwise it keeps working in the old mode.'
         mbPfxTitle='Install PFX?'; mbPfxAsk='Install now?'
@@ -193,9 +208,9 @@ $script:Strings = @{
         logSaved='Configuration saved: {0}'; logLoaded='Configuration loaded: {0}'
         logNoConfig='No config at {0} - using defaults.'; logBundle='Bundle: {0}'; logConfig='Config: {0}'
         logDiscover='Discovering Exchange mailbox servers ...'; logFound='Found: {0}'
-        logSetupStarted='Azure setup started in its own console. Enter the device code there. Then run "2. Get + install certificate" once, or just create the task.'
-        logRenewStarted='Certificate run started in its own console (mode: {0}).'
-        logStatus='Retrieving status ...'; logTaskAdd='Task creation executed.'; logTaskDel='Task removal executed.'
+        logSetupStarted='Azure setup started. The code for the sign-in appears here in a moment. Then run "2. Get + install certificate" once, or just create the task.'
+        logRenewStarted='Certificate run started (mode: {0}).'
+        logStatus='Retrieving status ...'; logTaskDel='Task removal executed.'
         logFailed='FAILED (exit code {0}). The reason is in the lines above.'
         cfgUnreadable='The existing configuration {0} cannot be read and is not overwritten: {1}'
         vTitle='Something is missing'; vIntro='Please fill in first:'; vDomains='Domains'; vContact='Contact e-mail'; vServers='Exchange servers'
@@ -203,12 +218,26 @@ $script:Strings = @{
         logTestMail='Sending test mail to: {0} via {1}:{2} ...'; logSecrets='DNS credentials are handed to the engine once (kept encrypted by Posh-ACME afterwards).'
         logLangSet='Language: English'; err='ERROR: {0}'; logBusy='A task is still running - please wait.'; logNoLogDir='Log directory does not exist yet: {0}'; logCfgReloaded='Configuration refreshed - subscription/app from setup applied.'
         modeStaging='STAGING (issue only)'; modeProd='PRODUCTION (issue + install)'
+        mbPrepTitle='Step 1: Prepare'
+        mbPrepBody="Step 1 - Prepare:`n`nChecks the input and creates working directory and configuration. {0} needs no sign-in.`n`nNo certificate is issued yet and nothing on the servers is changed.`nThen get the first certificate with step 2, and only after that create the task."
+        logPrepStarted='Preparation started. Then get the first certificate with "2" and create the task.'
+        vTaskCred='Credentials for {0}: get a certificate with step 2 first, it stores them encrypted'
+        vFrom='Sender of the notifications'
+        mbSrvTitle='More Exchange servers found'; mbSrvBody="These mailbox servers are not in the list:`n`n{0}`n`nInstall the certificate there as well?`n`nYes: add them and continue`nNo: only {1}`nCancel: do nothing"
+        logSrvCheck='Checking whether all Exchange servers are listed ...'; logSrvAdded='Added: {0}'; logSrvSkipped='Stays without the new certificate: {0}'; logSrvFail='The servers could not be checked, the list in the window applies: {0}'
+        mbNoMailTitle='No warning mails'; mbNoMailBody="There is no recipient. If a renewal fails, you get no mail and the certificate expires unnoticed.`n`nContinue without warning mails?"
+        doneSetup='Preparation finished.'; doneRenew='Certificate run finished without errors. The lines above say what was done.'; donePfx='PFX import finished without errors.'
+        mbRunFailed='Failed. The reason is in the log at the bottom of the window.'
+        logTaskFixed='Task creation executed. The task runs from {0} and no longer needs the extracted folder.'
+        logTaskOld='Attention: The task still runs from {0}. Create it again once, otherwise renewal ends as soon as that folder is gone.'
+        logTaskVer='The task still works with version {0}. Create it again so that it uses version {1}.'
+        mbCloseTitle='Still running'; mbCloseBody='The operation continues without this window, the result is then only in the log file. Close the window?'
         mbSetupTitle='Step 1: Set up Azure'
-        mbSetupBody="Step 1 - Set up Azure (one-time preparation):`n`nSign-in, app registration, certificate credential, DNS role and configuration.`n`nNo certificate is issued yet and nothing on the servers is changed.`nA console opens - sign in there with the device code (URL + code appear automatically)."
+        mbSetupBody="Step 1 - Set up Azure (one-time preparation):`n`nSign-in, app registration, certificate credential, DNS role and configuration.`n`nNo certificate is issued yet and nothing on the servers is changed.`nYou now need an account that is Global Administrator and Owner of the subscription with the DNS zone.`nThe sign-in page opens in the browser. Its code is in the log below and in the clipboard."
         mbRenewTitle='Step 2: Get + install certificate'
         mbRenewStaging="STAGING (test CA): Only a TEST certificate is issued to verify Azure/DNS.`nThe servers ({0}) are NOT changed."
         mbRenewProd="PRODUCTION: A real certificate is issued and installed on the servers ({0}).`nThis replaces the previous certificate of the same name, adjusts the connector binding`nand does a short iisreset per server. (Requires that step 1 has run.)`n`nNote: for continuous operation the scheduled task is the easier path - it does this automatically."
-        mbConsoleTail="`n`nA console opens showing the progress.`n`nContinue?"
+        mbConsoleTail="`n`nThe log at the bottom of the window shows the progress. The run takes a few minutes.`n`nContinue?"
         mbSetupTail="`n`nContinue?"
         aboutTitle='About'; aboutBody="Exchange ACME Certificate - Setup`n`nGUI for Invoke-AcmeExchangeCert.ps1`nBundle: {0}`nConfig: {1}"
     }
@@ -450,7 +479,7 @@ function Write-GuiLog($msg) {
 
 # Background-capture plumbing: quick actions run minimized and their output is tailed from
 # temp files by this timer (on the UI thread) so the window never freezes.
-$script:Cap = @{ Proc = $null; Out = $null; Err = $null; OutPos = 0; ErrPos = 0; DoneMsg = $null }
+$script:Cap = @{ Proc = $null; Out = $null; Err = $null; OutPos = 0; ErrPos = 0; DoneMsg = $null; Title = $null }
 $logTimer = New-Object System.Windows.Forms.Timer
 $logTimer.Interval = 150
 $logTimer.Add_Tick({ Drain-Capture })
@@ -683,6 +712,7 @@ function Get-MissingInput {
     }
     if (-not @(Split-Csv $txtServers.Text).Count) { T 'vServers' }
     if (-not $chkIIS.Checked -and -not $chkSMTP.Checked) { T 'vServices' }
+    if ($For -ne 'Setup' -and @(Split-Csv $txtTo.Text).Count -and -not $txtFrom.Text.Trim()) { T 'vFrom' }
     if ($For -eq 'Task' -and $txtTaskTime.Text.Trim() -notmatch '^([01]?\d|2[0-3]):[0-5]\d$') { T 'vTime' }
     # The credentials are needed once; after the first certificate Posh-ACME keeps them.
     if (-not $PfxMode -and $For -eq 'Renew' -and -not $HasStoredOrder) {
@@ -691,6 +721,56 @@ function Get-MissingInput {
             if (-not $boxes[$i].Text.Trim()) { (T 'vCred') -f $script:CurFields[$i].Label }
         }
     }
+    # The task has no way to ask for them.
+    if (-not $PfxMode -and $For -eq 'Task' -and -not $HasStoredOrder -and @($script:CurFields).Count) { (T 'vTaskCred') -f $cboProvider.SelectedItem }
+}
+
+function Get-MailboxServer {
+    if (-not (Get-Command Get-ExchangeServer -ErrorAction SilentlyContinue)) {
+        Add-PSSnapin Microsoft.Exchange.Management.PowerShell.SnapIn -ErrorAction Stop
+    }
+    @(Get-ExchangeServer -ErrorAction Stop | Where-Object { $_.ServerRole -match 'Mailbox' } | ForEach-Object { $_.Name.ToUpper() })
+}
+
+function Confirm-ServerList {
+    <# Names mailbox servers the list lacks: they would keep the old certificate until it expires.
+       $false only for Cancel. #>
+    Write-GuiLog (T 'logSrvCheck'); [System.Windows.Forms.Application]::DoEvents()
+    try { $all = @(Get-MailboxServer) } catch { Write-GuiLog ((T 'logSrvFail') -f $_.Exception.Message); return $true }
+    $own = @(Split-Csv $txtServers.Text | ForEach-Object { ($_ -split '\.')[0] })
+    $rest = @($all | Where-Object { $_ -notin $own })
+    if (-not $rest.Count) { return $true }
+    $answer = Show-Question ((T 'mbSrvBody') -f ($rest -join ', '), $txtServers.Text.Trim()) (T 'mbSrvTitle') 'YesNoCancel' 'Button1'
+    if ($answer -eq 'Yes') { $txtServers.Text = (@(Split-Csv $txtServers.Text) + $rest) -join ', '; Write-GuiLog ((T 'logSrvAdded') -f ($rest -join ', ')); return $true }
+    if ($answer -eq 'No') { Write-GuiLog ((T 'logSrvSkipped') -f ($rest -join ', ')); return $true }
+    return $false
+}
+
+function Confirm-NoMail {
+    # Without a recipient a failed renewal would stay unnoticed.
+    if (@(Split-Csv $txtTo.Text).Count) { return $true }
+    return (Show-Question (T 'mbNoMailBody') (T 'mbNoMailTitle') 'YesNo' 'Button2') -eq 'Yes'
+}
+
+function Show-Question([string]$Text, [string]$Title, [string]$Buttons, [string]$Default) {
+    [System.Windows.Forms.MessageBox]::Show($Text, $Title, $Buttons, 'Warning', $Default)
+}
+
+function Test-Busy {
+    if ($script:Cap.Proc -and -not $script:Cap.Proc.HasExited) { Write-GuiLog (T 'logBusy'); return $true }
+    return $false
+}
+
+function Write-TaskHint {
+    # A task from an earlier version still runs from the folder of the download, or with an older engine.
+    $task = Get-ScheduledTask -TaskName $txtTaskName.Text.Trim() -ErrorAction SilentlyContinue
+    if (-not $task -or "$(@($task.Actions)[0].Arguments)" -notmatch '-File "([^"]+)"') { return }
+    $file = $Matches[1]
+    if ($file -ine (Join-Path $InstallDir 'Invoke-AcmeExchangeCert.ps1')) { Write-GuiLog ((T 'logTaskOld') -f $file); return }
+    $v = foreach ($f in $file, $EnginePath) {
+        if ((Test-Path -LiteralPath $f) -and [IO.File]::ReadAllText($f) -match "ScriptVersion\s*=\s*'([\d.]+)'") { $Matches[1] } else { '?' }
+    }
+    if ($v[0] -ne $v[1]) { Write-GuiLog ((T 'logTaskVer') -f $v[0], $v[1]) }
 }
 
 function Test-StoredOrder {
@@ -714,15 +794,17 @@ function Confirm-Input([string]$For) {
 }
 
 # --------------------------------------------------------------- run engine
-# Long actions (setup, renew): keep a console open so the user can watch progress and
-# complete the Azure device-code sign-in.
-function Start-Engine([string[]]$engineArgs) {
-    $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$EnginePath`"") + $engineArgs + @('-ConfigPath', "`"$ConfigPath`"")
-    $full = @('-NoExit') + $psArgs
-    Start-Process powershell.exe -ArgumentList ($full -join ' ')
+# Long actions (setup, renew, PFX import): their lines appear in the log, and a message at the end says
+# how they went. $Title names the action in that message.
+function Start-Engine([string[]]$engineArgs, [string]$DoneMsg, [string]$Title) {
+    Start-EngineCapture ($engineArgs + '-NonInteractive') $DoneMsg
+    $script:Cap.Title = $Title
+}
+function Show-RunResult([string]$Title, [bool]$Ok, [string]$Text) {
+    [void][System.Windows.Forms.MessageBox]::Show($form, $Text, $Title, 'OK', $(if ($Ok) { 'Information' } else { 'Error' }))
 }
 
-# Quick actions (status, task, test mail) run minimized and stream their output into the
+# Every engine call runs minimized and streams its output into the
 # log WITHOUT blocking the UI: the child writes to temp files, and the WinForms timer
 # above tails them on the UI thread, so the window stays responsive and lines appear
 # as they arrive (instead of the window freezing and dumping everything at the end).
@@ -757,6 +839,8 @@ function Drain-Capture {
         foreach ($k in 'Out', 'Err') { $p = $script:Cap[$k]; if ($p -and (Test-Path $p)) { Remove-Item $p -Force -ErrorAction SilentlyContinue } }
         $script:Cap.Proc = $null
         $next = $script:Cap.OnDone; $script:Cap.OnDone = $null
+        $title = $script:Cap.Title; $script:Cap.Title = $null
+        if ($title) { Show-RunResult $title ($code -eq 0) $(if ($code -eq 0) { $script:Cap.DoneMsg } else { T 'mbRunFailed' }) }
         if ($code -eq 0 -and $next) { try { & $next $script:Cap.Text } catch { Write-GuiLog ((T 'err') -f $_.Exception.Message) } }
     }
 }
@@ -817,8 +901,8 @@ function Complete-PfxPlan([string]$Output) {
     if ($plan.Deployed) { Write-GuiLog (T 'logPfxDeployed'); return }
     if (-not (Confirm-PfxPlan (((Format-PfxPlan $plan) -join "`n") + "`n`n" + (T 'mbPfxAsk')))) { Write-GuiLog (T 'logPfxNo'); return }
     # Exactly the file that was checked, even if a newer one arrives in the drop folder meanwhile.
-    Start-Engine @('-ImportPfx', '-PfxPath', "`"$($plan.File)`"")
     Write-GuiLog (T 'logPfxStarted')
+    Start-Engine @('-ImportPfx', '-PfxPath', "`"$($plan.File)`"") (T 'donePfx') (T 'gPfx')
 }
 
 function Start-PfxImport {
@@ -877,10 +961,7 @@ $miAbout.Add_Click({ try { Show-About } catch { Write-GuiLog ((T 'err') -f $_.Ex
 $btnDiscover.Add_Click({
     try {
         Write-GuiLog (T 'logDiscover')
-        if (-not (Get-Command Get-ExchangeServer -ErrorAction SilentlyContinue)) {
-            Add-PSSnapin Microsoft.Exchange.Management.PowerShell.SnapIn -ErrorAction Stop
-        }
-        $srv = @(Get-ExchangeServer -ErrorAction Stop | Where-Object { $_.ServerRole -match 'Mailbox' } | ForEach-Object { $_.Name.ToUpper() })
+        $srv = @(Get-MailboxServer)
         $txtServers.Text = ($srv -join ', ')
         Write-GuiLog ((T 'logFound') -f ($srv -join ', '))
     } catch { Write-GuiLog ((T 'err') -f $_.Exception.Message) }
@@ -902,22 +983,27 @@ $btnDrop.Add_Click({
 # Run now - Step 1: prepare Azure only (no certificate, no server change). Needs the device-code sign-in.
 $btnSetup.Add_Click({
     try {
-        if (-not (Confirm-Input 'Setup')) { return }
+        if ((Test-Busy) -or -not (Confirm-Input 'Setup')) { return }
         Save-GuiConfig
         if ($rbPfx.Checked) { Save-PfxPassword; return }
-        $r = [System.Windows.Forms.MessageBox]::Show((T 'mbSetupBody') + (T 'mbSetupTail'), (T 'mbSetupTitle'), 'YesNo', 'Question')
+        $azure = $cboProvider.SelectedItem -eq 'Azure'
+        $title = if ($azure) { T 'mbSetupTitle' } else { T 'mbPrepTitle' }
+        $what  = if ($azure) { T 'mbSetupBody' } else { (T 'mbPrepBody') -f $cboProvider.SelectedItem }
+        $r = [System.Windows.Forms.MessageBox]::Show($what + (T 'mbSetupTail'), $title, 'YesNo', 'Question')
         if ($r -ne 'Yes') { return }
         $script:CfgWatchMtime = if (Test-Path $ConfigPath) { (Get-Item $ConfigPath).LastWriteTime } else { [datetime]'1970-01-01' }
         $script:ExpectReload = $true
-        Start-Engine @('-Setup', '-NonInteractive')
-        Write-GuiLog (T 'logSetupStarted')
+        Write-GuiLog $(if ($azure) { T 'logSetupStarted' } else { T 'logPrepStarted' })
+        Start-Engine @('-Setup') (T 'doneSetup') $title
     } catch { Write-GuiLog ((T 'err') -f $_.Exception.Message) }
 })
 
 # Run now - Step 2: issue the certificate and install it on the servers (also the renewal path).
 $btnRenew.Add_Click({
     try {
-        if (-not (Confirm-Input 'Renew')) { return }
+        if ((Test-Busy) -or -not (Confirm-Input 'Renew')) { return }
+        # A rehearsal installs nothing, so neither the servers nor the mails matter for it.
+        if (($rbPfx.Checked -or -not $chkStaging.Checked) -and -not ((Confirm-ServerList) -and (Confirm-NoMail))) { return }
         Save-GuiConfig
         if ($rbPfx.Checked) { Start-PfxImport; return }
         $srv = (Split-Csv $txtServers.Text) -join ', '
@@ -937,15 +1023,18 @@ $btnRenew.Add_Click({
                 $env:ACME_PLUGIN_SECRETS = $secFile
                 Write-GuiLog (T 'logSecrets')
             }
-            Start-Engine $a
+            Write-GuiLog ((T 'logRenewStarted') -f $(if ($chkStaging.Checked) { T 'modeStaging' } else { T 'modeProd' }))
+            Start-Engine $a (T 'doneRenew') (T 'mbRenewTitle')
         } finally { $env:ACME_PLUGIN_SECRETS = $null }
-        $mode = if ($chkStaging.Checked) { T 'modeStaging' } else { T 'modeProd' }
-        Write-GuiLog ((T 'logRenewStarted') -f $mode)
     } catch { Write-GuiLog ((T 'err') -f $_.Exception.Message) }
 })
 
 $btnTaskAdd.Add_Click({
-    try { if (-not (Confirm-Input 'Task')) { return }; Save-GuiConfig; Start-EngineCapture @('-InstallTask') (T 'logTaskAdd') }
+    try {
+        if ((Test-Busy) -or -not (Confirm-Input 'Task') -or -not (Confirm-ServerList) -or -not (Confirm-NoMail)) { return }
+        Save-GuiConfig
+        Start-EngineCapture @('-InstallTask') ((T 'logTaskFixed') -f $InstallDir)
+    }
     catch { Write-GuiLog ((T 'err') -f $_.Exception.Message) }
 })
 $btnTaskDel.Add_Click({
@@ -985,7 +1074,10 @@ $txtDomains.Add_Leave({
     $d = @(Split-Csv $txtDomains.Text)
     if ($d.Count -and -not $txtFrom.Text.Trim()) { $txtFrom.Text = 'acme@' + ($d[0] -replace '^\*\.', '') }
 })
-$form.Add_Shown({ Set-InitialCues })
+$form.Add_Shown({ Set-InitialCues; try { Write-TaskHint } catch { } })
+$form.Add_FormClosing({
+    if ($script:Cap.Proc -and -not $script:Cap.Proc.HasExited -and (Show-Question (T 'mbCloseBody') (T 'mbCloseTitle') 'YesNo' 'Button2') -ne 'Yes') { $_.Cancel = $true }
+})
 
 # initial language + load
 Set-Language $script:Lang

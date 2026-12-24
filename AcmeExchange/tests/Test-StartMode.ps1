@@ -24,11 +24,14 @@ function Check([string]$Name, $Ok) {
 
 $work = Join-Path ([IO.Path]::GetTempPath()) ("acme-start-{0}" -f [guid]::NewGuid())
 $null = New-Item -ItemType Directory $work
+$env:ACMETEST_INSTALL = Join-Path $work 'installed'
 $copy = Join-Path $work 'engine.ps1'; $cfgPath = Join-Path $work 'config.json'
 $text = [IO.File]::ReadAllText($Engine)
 $mark = '#region ---------------------------------------------------------------- Main'
 if (@([regex]::Matches($text, [regex]::Escape($mark))).Count -ne 1) { Write-Output '  FEHL region Main not found'; exit 1 }
 $stubs = @'
+$script:InstallDir = "$env:ACMETEST_INSTALL"
+if (-not $script:InstallDir) { throw 'The test must not write to Program Files.' }
 $script:Answers = @("$env:ACMETEST_ANSWERS" -split '\|')
 function Test-Elevated { $true }
 function Test-ToolInteractive { $env:ACMETEST_OPERATOR -eq '1' }
@@ -79,6 +82,9 @@ function Set-Cfg([string]$Server = 'LE_PROD', [bool]$Pfx = $false) {
        Paths = @{ Home = $work; BackupKeep = 3 }; Task = @{ Name = 'Test'; Time = '03:00' }
     } | ConvertTo-Json -Depth 5 | Set-Content $cfgPath -Encoding UTF8
 }
+function Get-Version([string]$Path, [string]$Name) { if ([IO.File]::ReadAllText($Path) -match "script:$Name\s*=\s*'([\d.]+)'") { $Matches[1] } }
+$setupVersion = Get-Version (Join-Path (Split-Path $here -Parent) 'AcmeExchangeSetup.ps1') 'Version'
+Check "window and engine have the same version ($setupVersion)" ($setupVersion -and $setupVersion -eq (Get-Version $Engine 'ScriptVersion'))
 function Run([string[]]$Params = @(), [string]$Answers = '', [string]$Operator = '1') {
     $env:ACMETEST_ANSWERS = $Answers; $env:ACMETEST_OPERATOR = $Operator
     $script:out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $copy @Params -ConfigPath $cfgPath 2>&1 | Out-String -Width 500)
@@ -89,7 +95,8 @@ try {
     # --- the scheduled task: explicit mode, never a question
     Run @('-InstallTask')
     $task = [regex]::Match($out, '(?m)^TASK (.*)$').Groups[1].Value.Trim()
-    Check 'the task passes its mode and the config path' ($task -match '-NonInteractive .*-File ".*engine\.ps1" -Renew -ConfigPath ".*config\.json"')
+    Check 'the task passes its mode and the config path' ($task -match '-NonInteractive .*-File ".*\\installed\\Invoke-AcmeExchangeCert\.ps1" -Renew -ConfigPath ".*config\.json"' -and (Test-Path (Join-Path $env:ACMETEST_INSTALL 'Invoke-AcmeExchangeCert.ps1')))
+    Check 'real folder untouched: the test installs into its own folder' ($out -match [regex]::Escape("Engine copied to $env:ACMETEST_INSTALL"))
     # The registered command line itself, taken apart as the task scheduler does it.
     $env:ACMETEST_ANSWERS = ''
     foreach ($op in '0', '1') {
