@@ -15,7 +15,7 @@
 # mit "Get-Queue wird nicht erkannt" ab. Der Block zwischen den Markern stammt
 # aus build/Prolog.OnPrem.ps1 und wird von build/Sync-Prolog.ps1 gepflegt.
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.1.0'
+$script:Version = '1.2.0'
 
 $script:RequiredCmdlets = @('Get-Queue', 'Get-Message')
 $script:ToolIsGui       = $true
@@ -438,6 +438,63 @@ function Update-GridRows {
     }
 }
 
+function Get-ErrorText {
+    # Fehlertexte der markierten Einträge, jeder nur einmal.
+    param($Rows)
+    @($Rows | ForEach-Object { "$($_.LastError)" } | Where-Object { $_ } | Select-Object -Unique) -join "`r`n"
+}
+
+function Get-RowText {
+    # Markierte Zeilen in der Reihenfolge der Liste, sichtbare Spalten mit Tabulator getrennt - wie Strg+C.
+    param($Grid)
+    $spalten = @($Grid.Columns | Where-Object { "$($_.Visibility)" -eq 'Visible' } | Sort-Object DisplayIndex | ForEach-Object { "$($_.Header)" })
+    @(foreach ($zeile in $Grid.Items) {
+        if ($Grid.SelectedItems.Contains($zeile)) { @($spalten | ForEach-Object { "$($zeile.$_)" -replace '\s*[\r\n]+\s*', ' ' }) -join "`t" }
+    }) -join "`r`n"
+}
+
+function Copy-Text {
+    param([string]$Text)
+    if (-not $Text) { return }
+    # Ein anderes Programm kann die Zwischenablage kurz sperren.
+    try { [System.Windows.Clipboard]::SetDataObject($Text, $true) }
+    catch { [System.Windows.MessageBox]::Show("The clipboard is in use by another program. Try again.`n$($_.Exception.Message)", 'Copy', 'OK', 'Warning') | Out-Null }
+}
+
+function Set-ErrorColumn {
+    # Zeigt den ganzen Fehlertext als Tooltip, sobald die Maus auf der Zelle steht.
+    param($Column)
+    $stil = New-Object Windows.Style ([Windows.Controls.TextBlock]), $Column.ElementStyle
+    $stil.Setters.Add((New-Object Windows.Setter ([Windows.FrameworkElement]::ToolTipProperty), (New-Object Windows.Data.Binding 'LastError')))
+    $stil.Setters.Add((New-Object Windows.Setter ([Windows.Controls.TextBlock]::TextTrimmingProperty), ([Windows.TextTrimming]::CharacterEllipsis)))
+    $Column.ElementStyle = $stil
+}
+
+function Add-CopySupport {
+    # Kopierbefehle im Kontextmenü, Tooltips mit Umbruch, und Rechtsklick markiert die Zeile unter der Maus.
+    param($Grid)
+    $Grid.Resources.Add([Windows.Controls.ToolTip], [Windows.Markup.XamlReader]::Parse('<Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="ToolTip"><Setter Property="ContentTemplate"><Setter.Value><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" MaxWidth="700"/></DataTemplate></Setter.Value></Setter></Style>'))
+    $menue = $Grid.ContextMenu
+    [void]$menue.Items.Add((New-Object Windows.Controls.Separator))
+    $fehler = New-Object Windows.Controls.MenuItem; $fehler.Header = 'Copy Last Error'; $fehler.Tag = $Grid
+    $zeile = New-Object Windows.Controls.MenuItem; $zeile.Header = 'Copy Row'; $zeile.InputGestureText = 'Ctrl+C'; $zeile.Tag = $Grid
+    [void]$menue.Items.Add($fehler); [void]$menue.Items.Add($zeile)
+    $fehler.Add_Click({ Copy-Text (Get-ErrorText $this.Tag.SelectedItems) })
+    $zeile.Add_Click({ Copy-Text (Get-RowText $this.Tag) })
+    $menue.Tag = @{ Grid = $Grid; Fehler = $fehler; Zeile = $zeile }
+    $menue.Add_Opened({
+        $this.Tag.Fehler.IsEnabled = [bool](Get-ErrorText $this.Tag.Grid.SelectedItems)
+        $this.Tag.Zeile.IsEnabled = $this.Tag.Grid.SelectedItems.Count -gt 0
+    })
+    $Grid.Add_PreviewMouseRightButtonDown({
+        $el = $_.OriginalSource -as [Windows.DependencyObject]
+        while ($null -ne $el -and $el -isnot [Windows.Controls.DataGridRow]) {
+            $el = if ($el -is [Windows.Media.Visual]) { [Windows.Media.VisualTreeHelper]::GetParent($el) } else { $null }
+        }
+        if ($el -and -not $this.SelectedItems.Contains($el.Item)) { $this.SelectedItem = $el.Item }
+    })
+}
+
 function Open-QueueViewerDialog {
     param (
         [string]$Title = "Exchange Queue Viewer"
@@ -455,7 +512,7 @@ function Open-QueueViewerDialog {
     $window.MinHeight = 400
     $window.WindowStartupLocation = 'CenterScreen'
 
-    # ---------- Root Grid: Row 0 = Toolbar (Auto), Row 1 = Action Bar (Auto), Row 2 = DataGrid (*) ----------
+    # ---------- Root Grid: Row 0 = Toolbar (Auto), Row 1 = Action Bar (Auto), Row 2 = DataGrid (*), Row 3 = Last error (Auto) ----------
     $root = New-Object Windows.Controls.Grid
     $rowTop = New-Object Windows.Controls.RowDefinition
     $rowTop.Height = [Windows.GridLength]::Auto
@@ -466,6 +523,9 @@ function Open-QueueViewerDialog {
     $rowMain = New-Object Windows.Controls.RowDefinition
     $rowMain.Height = New-Object Windows.GridLength(1, [Windows.GridUnitType]::Star)
     $root.RowDefinitions.Add($rowMain)
+    $rowError = New-Object Windows.Controls.RowDefinition
+    $rowError.Height = [Windows.GridLength]::Auto
+    $root.RowDefinitions.Add($rowError)
 
     # ===========================
     # Toolbar
@@ -632,6 +692,25 @@ function Open-QueueViewerDialog {
     $contextMenu.Items.Add($miDelete) | Out-Null
 
     $dataGrid.ContextMenu = $contextMenu
+    Add-CopySupport $dataGrid
+
+    # ===========================
+    # Last error of the selected queues, complete and selectable
+    # ===========================
+    $errorPanel = New-Object Windows.Controls.DockPanel
+    $errorPanel.Margin = "10,0,10,10"
+    $lblError = New-Object Windows.Controls.TextBlock
+    $lblError.Text = "Last error:"
+    $lblError.Margin = "0,4,8,0"
+    [Windows.Controls.DockPanel]::SetDock($lblError, 'Left')
+    [void]$errorPanel.Children.Add($lblError)
+    $txtError = New-Object Windows.Controls.TextBox
+    $txtError.Name = 'LastErrorBox'
+    $txtError.IsReadOnly = $true
+    $txtError.TextWrapping = 'Wrap'
+    $txtError.VerticalScrollBarVisibility = 'Auto'
+    $txtError.Height = 58
+    [void]$errorPanel.Children.Add($txtError)
 
     $dataGrid.Add_SelectionChanged({
         $count  = $dataGrid.SelectedItems.Count
@@ -647,6 +726,7 @@ function Open-QueueViewerDialog {
         $miRetry.IsEnabled    = $any
         $miView.IsEnabled     = $single
         $miDelete.IsEnabled   = $any
+        $txtError.Text = Get-ErrorText $dataGrid.SelectedItems
     })
 
     # ===========================
@@ -673,6 +753,7 @@ function Open-QueueViewerDialog {
                 'LastError'     { $col.Width = New-Object Windows.Controls.DataGridLength(1, [Windows.Controls.DataGridLengthUnitType]::Star) }
                 default         { $col.Width = [Windows.Controls.DataGridLength]::Auto }
             }
+            if ($prop -eq 'LastError') { Set-ErrorColumn $col }
             [void]$dataGrid.Columns.Add($col)
         }
     }
@@ -699,7 +780,7 @@ function Open-QueueViewerDialog {
 
             $txtStatus.Text = "Processing data..."
             & $flushUI
-            $data = @($qs | Select-Object Identity, NextHopDomain, DeliveryType, Status, MessageCount, NextRetryTime, LastError)
+            $data = @($qs | Select-Object Identity, NextHopDomain, DeliveryType, Status, MessageCount, NextRetryTime, @{ n = 'LastError'; e = { if ("$($_.LastError)") { "$($_.LastError)" } } })   # ohne Fehler $null: kein leerer Tooltip
 
             if ($data.Count -gt 0) { & $createColumns $data[0] }
             Update-GridRows -Grid $dataGrid -Rows $data
@@ -789,7 +870,7 @@ function Open-QueueViewerDialog {
         if ($null -eq $row) { return }
         $queueId = $row.Identity.ToString()
         $messageColumns = 'Identity', 'Subject', 'FromAddress', @{ n = 'Recipients'; e = { Get-RecipientText $_.Recipients } },
-                          'Status', 'Size', 'MessageLatency', 'LastError', 'DateReceived'
+                          'Status', 'Size', 'MessageLatency', @{ n = 'LastError'; e = { if ("$($_.LastError)") { "$($_.LastError)" } } }, 'DateReceived'
 
         try {
             $messages = @(Get-Message -Queue $queueId -IncludeRecipientInfo -ResultSize Unlimited -ErrorAction Stop |
@@ -858,6 +939,7 @@ function Open-QueueViewerDialog {
             $msgGrid.SelectionMode = 'Extended'
             $msgGrid.SelectionUnit = 'FullRow'
             $msgGrid.EnableRowVirtualization = $true
+            $msgGrid.Add_AutoGeneratingColumn({ if ($_.PropertyName -eq 'LastError') { Set-ErrorColumn $_.Column; $_.Column.Width = 260 } })
             $msgGrid.ItemsSource = $messages
 
             $msgRoot.Children.Add($msgGrid) | Out-Null
@@ -943,7 +1025,11 @@ function Open-QueueViewerDialog {
                             [Windows.Controls.Grid]::SetRow($lblP, $rowIdx)
                             [Windows.Controls.Grid]::SetColumn($lblP, 0)
 
-                            $valP = New-Object Windows.Controls.TextBlock
+                            # Ein Textfeld statt eines TextBlocks: der Text lässt sich markieren und kopieren.
+                            $valP = New-Object Windows.Controls.TextBox
+                            $valP.IsReadOnly = $true
+                            $valP.BorderThickness = 0
+                            $valP.Background = [Windows.Media.Brushes]::Transparent
                             $valP.Text = "$($prop.Value)"
                             $valP.TextWrapping = 'Wrap'
                             $valP.Margin = "0,4,4,4"
@@ -1053,6 +1139,7 @@ function Open-QueueViewerDialog {
             $msgCtx.Items.Add($miMsgDelNdr)      | Out-Null
             $msgCtx.Items.Add($miMsgDelNoNdr)    | Out-Null
             $msgGrid.ContextMenu = $msgCtx
+            Add-CopySupport $msgGrid
 
             $miMsgViewDetails.Add_Click({ & $doViewDetails })
 
@@ -1130,6 +1217,9 @@ function Open-QueueViewerDialog {
 
     $root.Children.Add($dataGrid) | Out-Null
     [Windows.Controls.Grid]::SetRow($dataGrid, 2)
+
+    $root.Children.Add($errorPanel) | Out-Null
+    [Windows.Controls.Grid]::SetRow($errorPanel, 3)
 
     $window.Content = $root
 

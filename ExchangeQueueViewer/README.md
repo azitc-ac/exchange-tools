@@ -4,7 +4,7 @@ Alternative zum Queue Viewer der Exchange-Toolbox: Warteschlangen und Nachrichte
 bearbeiten. Eine einzelne EXE ohne MMC, mit Aktionen auf mehrere markierte Einträge, Wahl des NDR beim
 Leeren sowie Export als EML und CSV.
 
-![Liste der Warteschlangen mit Status, Anzahl der Nachrichten und letztem Fehler](images/queues.png)
+![Liste der Warteschlangen, darunter der vollständige letzte Fehler der gewählten Zeile](images/queues.png)
 
 ## Starten
 
@@ -37,6 +37,11 @@ nur mit **Delete**. Für einzeln ausgewählte Nachrichten gibt es zwei Befehle, 
 Ohne NDR erfährt der Absender nichts von der Löschung.
 
 ## Ergebnis
+
+Der letzte Fehler einer Warteschlange steht in der Spalte **LastError**, vollständig im Tooltip und im Feld unter der Liste.
+Dort lässt er sich markieren. **Copy Last Error** und **Copy Row** (Strg+C) im Kontextmenü legen den Fehler oder die ganze Zeile in
+die Zwischenablage, auch für mehrere markierte Zeilen und ebenso in der Nachrichtenliste. Ein Doppelklick auf eine
+Warteschlange öffnet ihre Nachrichten, ein Doppelklick auf eine Nachricht alle Einzelheiten mit markierbarem Text.
 
 Nach einer Aktion lädt die Liste neu, und die Statuszeile nennt, wie viele Einträge betroffen waren.
 Schlägt eine Aktion bei einzelnen Einträgen fehl, läuft sie für die übrigen weiter; danach nennt ein

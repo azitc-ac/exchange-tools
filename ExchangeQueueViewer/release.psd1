@@ -9,12 +9,11 @@
     Bundle       = $true
     Notes        = 'Gehört auf einen Exchange-Server: braucht die Exchange-Verwaltungsshell und erhöhte Rechte.'
     # Neu in dieser Version; erscheint in den Release-Notizen. Mit jeder Version neu schreiben.
-    ChangesVersion = '1.1.0'
+    ChangesVersion = '1.2.0'
     Changes      = @(
-        '„Suspend Queue“ fragt vorher nach und nennt die betroffenen Warteschlangen.'
-        '„Delete All Messages“ fragt mit eigenem Dialog, der NDR ist ein Häkchen. Erfasst werden auch mehr als 1000 Nachrichten.'
-        'Aktionen gelten für alle markierten Einträge, Fehler werden je Eintrag genannt.'
-        'Der EML-Export kommt ohne geplante Aufgabe aus und erreicht auch Nachrichten auf anderen Servern.'
-        'Die Nachrichtenliste zeigt die Empfänger, und die Auswahl bleibt beim Aktualisieren erhalten.'
+        'Neu: Unter der Liste steht der vollständige letzte Fehler der gewählten Warteschlange, markierbar und kopierbar. In der Liste zeigt ihn ein Tooltip.'
+        'Neu: „Copy Last Error“ und „Copy Row“ im Kontextmenü der Warteschlangen und der Nachrichten.'
+        'In den Nachrichtendetails lässt sich jeder Text markieren und kopieren.'
+        'Ein Rechtsklick wählt die Zeile unter der Maus. Vorher galt das Kontextmenü für die zuvor markierte Zeile.'
     )
 }
