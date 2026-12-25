@@ -15,6 +15,7 @@ Werkzeug, jeder für sich lauffähig, ohne Installation.
 | Frei/Gebucht fehlt zwischen on-premises und Exchange Online | [ExchangeTester](ExchangeTester/) zeigt, in welche Richtung; danach [HybridFreeBusyCheck](HybridFreeBusyCheck/) auf dem Server | [laden](../../releases?q=ExchangeTester&expanded=true) |
 | Zertifikat regelmäßig erneuern oder ein PFX auf alle Server verteilen | [AcmeExchange](AcmeExchange/) | [laden](../../releases?q=AcmeExchange&expanded=true) |
 | Ein PFX auf einem Server importieren | [ImportExchangePfx](ImportExchangePfx/) | [laden](../../releases?q=ImportExchangePfx&expanded=true) |
+| Aus Zertifikat und Schlüssel ein PFX bauen, oder ein PFX vor dem Import prüfen (Schlüssel, Kette, SAN) | [CreatePfx](CreatePfx/) | noch kein Release, Skript aus dem Ordner |
 | Das neue Zertifikat wird nicht benutzt, das alte lässt sich nicht löschen | [ExchangeCertFix](ExchangeCertFix/) | [laden](../../releases?q=ExchangeCertFix&expanded=true) |
 | Eine Datenbank lässt sich nicht entfernen | [MailboxDatabaseCheck](MailboxDatabaseCheck/) | [laden](../../releases?q=MailboxDatabaseCheck&expanded=true) |
 | Öffentliche Ordner in Postfächer überführen | [PublicFolderMigration](PublicFolderMigration/) | [laden](../../releases?q=PublicFolderMigration&expanded=true) |
@@ -56,7 +57,7 @@ Windows PowerShell 5.1. Alles Weitere prüfen die Werkzeuge selbst und sagen, wa
 |---|---|
 | Exchange-Verwaltungsshell, am besten auf dem Server | `AcmeExchange`, `DeliveryDiagnostics`, `ExchangeCertFix`, `ExchangeDocumentation` (on-premises), `ExchangeQueueViewer`, `HybridFreeBusyCheck`, `ImportExchangePfx`, `MailboxDatabaseCheck`, `PublicFolderMigration` |
 | Modul `ExchangeOnlineManagement` ab 3.6.0 | `AttributeWritebackCheck` (dazu das Modul `ActiveDirectory`), `EopMdoHardening`, `ExchangeDocumentation` (online), `MailContactEditor`, `DmarcReportAnalyzer` nur mit `-MessageTrace` |
-| nichts davon | `ExchangeLogAnalyzer`, `ExchangeTester`, `LogViewer`, `TestMailboxFiller` (mit `-Delegated` das Modul `Microsoft.Graph.Authentication`), `Get-SmtpTlsCertificate` aus `DeliveryDiagnostics` |
+| nichts davon | `CreatePfx`, `ExchangeLogAnalyzer`, `ExchangeTester`, `LogViewer`, `TestMailboxFiller` (mit `-Delegated` das Modul `Microsoft.Graph.Authentication`), `Get-SmtpTlsCertificate` aus `DeliveryDiagnostics` |
 
 Fehlende Module aus der PowerShell Gallery installieren die Werkzeuge selbst, nur für den angemeldeten Benutzer und ohne
 Administratorrechte. Fehlt nach der Anmeldung ein Cmdlet, ist das eine Frage der RBAC-Rolle und wird so gemeldet.
@@ -75,6 +76,7 @@ Administratorrechte. Fehlt nach der Anmeldung ein Cmdlet, ist das eine Frage der
 | [ExchangeLogAnalyzer](ExchangeLogAnalyzer/) | Protokollauswertung | Wertet SMTP-Protokolle, Nachrichtenverfolgung und IIS-Protokolle aus: wer liefert ein, wie oft, über welchen Connector |
 | [ExchangeQueueViewer](ExchangeQueueViewer/) | Warteschlangen | Ersatz für den Queue Viewer der Toolbox – Warteschlangen und Nachrichten ansehen und bearbeiten |
 | [ImportExchangePfx](ImportExchangePfx/) | PFX-Import | Kleines Hilfsskript: PFX auswählen und auf dem lokalen Server importieren |
+| [CreatePfx](CreatePfx/) | PFX bauen und prüfen | PFX aus Zertifikat, Schlüssel und Kette ohne OpenSSL; prüft vorhandene PFX auf Schlüssel, Kette, Ablauf, EKU, SHA1 und ob der CN im SAN steht |
 | [EopMdoHardening](EopMdoHardening/) | EOP- und Defender-Assessment | 120 Prüfpunkte für Exchange Online Protection und Defender for Office 365: Ist-Zustand auslesen, Abweichungen begründen, Baseline setzen |
 | [MailboxDatabaseCheck](MailboxDatabaseCheck/) | Datenbank leer? | Alle Postfacharten einer Datenbank finden – auch Archive, Arbitration, AuditLog – mit Befehl zum Entfernen; vor `Remove-MailboxDatabase` oder dem Rückbau des letzten Servers |
 | [HybridFreeBusyCheck](HybridFreeBusyCheck/) | Hybrid-Frei/Gebucht | Prüft auf dem Exchange-Server Schritt für Schritt, was Frei/Gebucht nach Exchange Online braucht, und nennt je Befund den Befehl |
