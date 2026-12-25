@@ -8,9 +8,9 @@ Aktualisierung, Suche und Filter. Läuft eigenständig – keine Exchange-Shell,
 ## Starten
 
 ```powershell
-LogViewer.exe                                   # leer starten, Datei über "Öffnen" wählen
-LogViewer.exe -Path "D:\Logs\app.log"
-LogViewer.exe -Path "D:\Logs\iis.log" -Mode W3C -Language de
+.\LogViewer.exe                                   # leer starten, Datei über "Öffnen" wählen
+.\LogViewer.exe -Path "D:\Logs\app.log"
+.\LogViewer.exe -Path "D:\Logs\iis.log" -Mode W3C -Language de
 ```
 
 Ohne EXE genauso mit `LogViewer.ps1`:
@@ -56,9 +56,9 @@ Windows PowerShell 5.1 und .NET Framework 4.x – beides auf jedem aktuellen Win
   Platz, geht er an die gekürzten Spalten. Der volle Text der gewählten Zeile steht im Feld darunter.
 - **Live.** Wächst die Datei, werden nur die neuen Zeilen nachgeladen – ab dem zuletzt gelesenen
   Byte, nicht die ganze Datei erneut. Auto-Scroll hält das Ende im Blick. Wird die Datei
-  abgeschnitten oder rotiert, lädt der Betrachter sie neu. Das gilt auch für eine Datei, die
-  beim Öffnen noch leer war und erst danach entsteht – etwa ein laufendes MSI-Setup, das in
-  UTF-16 schreibt: die Codierung wird nachbestimmt, sobald genug dasteht.
+  abgeschnitten oder rotiert, lädt der Betrachter sie neu. Beim Öffnen muss die Datei schon da
+  sein, darf aber noch leer sein – etwa das Protokoll eines gerade gestarteten MSI-Setups: Die
+  Codierung wird bestimmt, sobald genug dasteht.
 - **Suchen und filtern** über alle Spalten. Bei großen Dateien blockweise mit Fortschritt,
   geschätzter Restzeit und Abbrechen.
 - **SMTP-Protokolle direkt aus Exchange öffnen**, siehe unten.
@@ -70,7 +70,8 @@ Windows PowerShell 5.1 und .NET Framework 4.x – beides auf jedem aktuellen Win
 (`Get-TransportService`, `Get-FrontendTransportService`) und listet sie für alle Server auf.
 **Neuestes öffnen** lädt das aktuelle Protokoll des gewählten Ordners, **Datei wählen…** zeigt alle.
 Weil die Pfade aus Exchange kommen, stimmen sie auch bei verschobenen Protokollen. Ordner anderer
-Server werden über die administrative Freigabe geöffnet (`\\Server\C$\…`).
+Server werden über die administrative Freigabe des jeweiligen Laufwerks geöffnet – bei einem Protokoll
+auf `C:` als `\\Server\C$\…`, auf einem anderen Laufwerk entsprechend `\\Server\D$\…`.
 
 Das geht nur auf einem Exchange-Server oder einem Rechner mit den Exchange-Verwaltungswerkzeugen. Für
 den Zugriff auf die Ordner braucht es in der Regel Administratorrechte. Alles andere funktioniert ohne

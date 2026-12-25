@@ -27,7 +27,7 @@ des Servers:
 | Suspend, Resume, Retry | hält Warteschlangen an, setzt sie fort oder versucht die Zustellung sofort. Nur **Suspend Queue** fragt nach |
 | Suspend, Resume (Nachricht) | hält einzelne Nachrichten an oder setzt sie fort, ohne Rückfrage |
 | Delete, Delete All Messages | löscht Nachrichten endgültig, nach Rückfrage |
-| Export as .eml | schreibt eine Datei auf diesen Rechner. Dafür wird die Nachricht kurz angehalten und danach fortgesetzt |
+| Export as .eml | im Detailfenster (**View Details…**), nicht im Kontextmenü der Liste: schreibt eine Datei auf diesen Rechner. Dafür wird die Nachricht kurz angehalten und danach fortgesetzt |
 
 ### Hinweis zum Löschen
 

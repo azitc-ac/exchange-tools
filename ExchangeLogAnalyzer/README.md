@@ -80,13 +80,18 @@ welche Gegenstellen noch mit altem SMTP sprechen.
 - **Log Directories** werden beim Wechsel der Abfrage automatisch vorbelegt: die Protokollpfade
   unter `TransportRoles\Logs\...` (FrontEnd, Hub, Edge) bzw. `inetpub\logs\LogFiles` auf allen
   festen Laufwerken. Eigene Pfade lassen sich ergänzen, auch UNC; sie bleiben beim Wechsel der
-  Abfrage erhalten. Ist ein Ordner gesperrt oder nicht da, nennt ihn die Statuszeile, und ein
+  Abfrage erhalten. Vorbelegt werden nur die Standard-Unterpfade unter dem erkannten Exchange-Ordner;
+  ist ein Protokollpfad vom Standard weg verschoben (`Set-TransportService` / `Set-FrontendTransportService
+  -ReceiveProtocolLogPath` o.ä.), wird er nicht automatisch gefunden und muss hier von Hand angegeben werden.
+  Ist ein Ordner gesperrt oder nicht da, nennt ihn die Statuszeile, und ein
   Ergebnis aus den übrigen Ordnern trägt den Zusatz „incomplete“.
 - **Include Subdirectories** ist voreingestellt und nötig, damit die `W3SVC*`-Ordner der
   IIS-Websites mitkommen.
 - **Reverse DNS** löst die gefundenen Adressen auf – hilfreich zum Zuordnen, kostet aber Zeit.
 - **Connector Filter** (Teilzeichenfolge, Groß-/Kleinschreibung egal, Vorgabe `Relay`) und
-  **Date Filter** grenzen ein. Der Zeitraum greift zweistufig: zuerst über die Dateinamen
+  **Date Filter** grenzen ein. Beide Häkchen sind ab Werk aus (anders als Include Subdirectories
+  und Reverse DNS) und müssen erst gesetzt werden, damit der jeweilige Filter überhaupt wirkt.
+  Der Zeitraum greift zweistufig: zuerst über die Dateinamen
   (`…yyyyMMdd-n.LOG` bzw. `u_exYYMMDD.log`), dann zeilenweise.
 - **CSV Export** schreibt das angezeigte Ergebnis heraus.
 

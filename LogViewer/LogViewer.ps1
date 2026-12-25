@@ -1190,7 +1190,7 @@ function Get-SmtpLogFolder {
     <#
       Fragt Exchange nach den Ordnern der SMTP-Protokolle, für alle Server der Organisation.
       Gefragt wird Exchange selbst und nicht die Registry, damit auch verschobene Ordner stimmen.
-      Ordner anderer Server kommen als Freigabepfad (\\Server\C$\...). Dieser Rechner steht vorn.
+      Ordner anderer Server kommen als Freigabepfad der jeweiligen Laufwerksfreigabe (\\Server\C$\..., \\Server\D$\... je nach Laufwerk). Dieser Rechner steht vorn.
     #>
     if (-not (Get-Command Get-TransportService -ErrorAction SilentlyContinue)) {
         $snapin = 'Microsoft.Exchange.Management.PowerShell.SnapIn'

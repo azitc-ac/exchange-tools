@@ -21,8 +21,14 @@ Migrationen und als regelmäßige Bestandsaufnahme.
 .\Get-ExchangeOnlineDocumentation.ps1 -IncludeMailboxFolderPermissions $true -IncludeRecipients $false
 ```
 
-Ohne Parameter fragen beide Skripte nur nach den langsamen Teilen, nennen den fertigen Befehl fürs nächste Mal und
-bieten am Ende an, den Ausgabeordner zu öffnen. Ohne Bediener läuft der Standardumfang ohne Frage.
+Ohne Parameter fragt die on-prem-Fassung zuerst nach dem Umfang (Standard, Standard plus die langsamen Teile,
+oder jeden Teil einzeln), die Online-Fassung nach jedem langsamen Teil einzeln; beide nennen den fertigen Befehl
+fürs nächste Mal und bieten am Ende an, den Ausgabeordner zu öffnen. Ohne Bediener läuft der Standardumfang ohne Frage.
+
+Der Ausgabeordner (`EXOnprem-Doku` bzw. `EXO-Documentation\<Tenant>` neben dem Skript) wird nicht geleert:
+Dateien gleichen Namens überschreibt ein neuer Lauf, aber Dateien aus früheren Läufen, die diesmal nicht
+entstehen (abgewählte Teile oder inzwischen gelöschte Postfächer), bleiben liegen und mischen sich mit dem
+neuen Stand. Für einen reinen Stand den Ordner vor dem Lauf selbst leeren.
 
 Die drei Schalter der on-prem-Fassung sind bewusst nicht voreingestellt: Ordnerrechte,
 Posteingangsregeln und Mobilgeräte werden je Postfach einzeln abgefragt und dauern bei großen
