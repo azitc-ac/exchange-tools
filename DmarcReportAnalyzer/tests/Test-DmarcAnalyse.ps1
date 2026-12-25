@@ -207,8 +207,8 @@ T 'Weiterleitung mit Fail: nur Info' (($r | ForEach-Object Stufe) -join ',') 'In
 $r = Empf (D 99 'reject' 30) (S 50 50 50)
 T 'alles sauber: keine Empfehlung' $r.Count 0
 T 'none + 99 % + 20 Tage -> quarantine' ((Empf (D 99 'none' 20) $null).Text -match 'p=quarantine') $true
-T 'none + 80 % -> noch nicht'    ((Empf (D 80 'none' 20) $null).Text -match 'mehr als 98') $true
-T 'none + 99 % + 5 Tage -> noch nicht' ((Empf (D 99 'none' 5) $null).Text -match 'mehr als 98') $true
+T 'none + 80 % -> noch nicht'    ((Empf (D 80 'none' 20) $null).Text -match 'mindestens 98') $true
+T 'none + 99 % + 5 Tage -> noch nicht' ((Empf (D 99 'none' 5) $null).Text -match 'mindestens 98') $true
 T 'quarantine + 99,5 % -> reject' ((Empf (D 99.5 'quarantine' 20) $null).Text -match 'p=reject') $true
 $r = Empf (D 99.5 'quarantine' 20) (S 50 50 10 '' '' @{ NurSpf = 40 } '2026-11-17')
 $p = ($r | Where-Object { $_.Text -match 'Policy ist' }).Text
@@ -444,16 +444,26 @@ T 'ohne Abgleich keine Aussage'  @(St @(Get-DmarcCauses -Rows @(Z 3 $false $fals
 Remove-Item Function:\Get-MessageTraceV2
 
 Write-Output "`n######## Subdomain-Policy ########"
-function Sub($p, $sp, $dom = 'contoso.com') { $x = D 99.5 $p 20; $x.Domain = $dom; $x | Add-Member SubPolicy $sp -PassThru }
-function Lu($d) { @(Get-DmarcRecommendation -Domains @($d) -Rows @() -Sources @() | Where-Object { $_.Kurz -match 'Subdomains' }) }
+function Sub($p, $sp, $dom = 'contoso.com', $np = '') { $x = D 99.5 $p 20; $x.Domain = $dom; $x | Add-Member SubPolicy $sp; if ($np) { $x | Add-Member Np $np }; $x }
+function Lu($d) { @(Get-DmarcRecommendation -Domains @($d) -Rows @() -Sources @() | Where-Object { $_.Kurz -match 'aber sp=' }) }
+function LuNp($d) { @(Get-DmarcRecommendation -Domains @($d) -Rows @() -Sources @() | Where-Object { $_.Kurz -match 'aber np' }) }
 T 'reject mit sp=none: Lücke'    (Lu (Sub 'reject' 'none')).Stufe 'Mittel'
 T 'reject mit sp=quarantine: Lücke' (Lu (Sub 'reject' 'quarantine')).Kurz 'Lücke bei Subdomains: p=reject, aber sp=quarantine'
+T 'sp-Lücke nennt konkreten DNS-Schritt' (($r0 = (Lu (Sub 'reject' 'quarantine')).Schritt) -match '_dmarc\.contoso\.com' -and $r0 -match 'sp=quarantine entfernen') $true
 T 'ohne sp gilt p: keine Lücke'  (Lu (Sub 'reject' '')).Count 0
 T 'sp=reject: keine Lücke'       (Lu (Sub 'reject' 'reject')).Count 0
 T 'sp strenger als p: keine Lücke' (Lu (Sub 'none' 'reject')).Count 0
 T 'sp einer Subdomain ist wirkungslos' ((Lu @((Sub 'reject' 'reject'), (Sub 'reject' 'none' 'news.contoso.com'))).Count) 0
+T 'np=none trotz sp=reject: np-Lücke' ((LuNp (Sub 'reject' 'reject' 'contoso.com' 'none')).Text -match 'np=none') $true
+T 'np-Lücke nennt konkreten DNS-Schritt' ((LuNp (Sub 'reject' 'reject' 'contoso.com' 'none')).Schritt -match 'np=reject ergänzen') $true
+T 'np fehlt erbt sp=none: np-Lücke' ((LuNp (Sub 'reject' 'none')).Text -match 'np fehlt, erbt sp=none') $true
+T 'np=reject: keine np-Lücke'    (LuNp (Sub 'reject' 'none' 'contoso.com' 'reject')).Count 0
+T 'np+sp fehlen, erbt p: keine np-Lücke' (LuNp (Sub 'reject' '')).Count 0
+T 'np-Lücke auch unter schwachem p nicht erzwungen' (LuNp (Sub 'none' 'reject')).Count 0
 $spx = @(Get-DmarcRows -Reports @(ConvertFrom-DmarcXml -Xml ((Rep 'google.com' 'r-sp' '2026-11-16' '2026-11-17' @((Rec '192.0.2.40' 1 'pass' 'pass'))) -replace '<sp>[^<]*</sp>', '' -replace '</p>', '</p><sp>none</sp>')))
 T 'sp kommt aus dem Report an'   (Get-DmarcDomainSummary -Rows $spx).SubPolicy 'none'
+$akx = @(Get-DmarcRows -Reports @(ConvertFrom-DmarcXml -Xml ((Rep 'google.com' 'r-ak' '2026-11-16' '2026-11-17' @((Rec '192.0.2.41' 1 'pass' 'pass'))) -replace '<adkim>r</adkim>', '<adkim>s</adkim>')))
+T 'adkim kommt aus dem Report an (Alignment)' (Get-DmarcDomainSummary -Rows $akx).Adkim 's'
 
 Write-Output "`n######## Graph-Seiten: unsortiert, ältere nur überspringen ########"
 # Attrappe für Invoke-Graph: zwei Seiten, die Daten NICHT absteigend sortiert (Gruppen-Unterhaltungen
@@ -629,6 +639,23 @@ try {
     $leer = Join-Path $tmp 'leer'; New-Item -ItemType Directory $leer | Out-Null
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $skript -Path $leer -OutputPath (Join-Path $tmp 'x.html') -NoReverseDns -NoMicrosoftRanges -NoRuaCheck *> $null
     T 'keine Daten -> Exitcode 2'  $LASTEXITCODE 2
+
+    # -OutputPath auf einen vorhandenen Ordner: frueh und klar abbrechen, nicht erst beim Schreiben.
+    # Kind-stderr in SilentlyContinue kapseln: 2>&1 wuerde sonst mit ErrorActionPreference=Stop
+    # einen NativeCommandError im Test werfen.
+    $ordnerMsg = & {
+        $ErrorActionPreference = 'SilentlyContinue'
+        (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $skript -Path $tmp -Days 30 -OutputPath $tmp -NoReverseDns -NoMicrosoftRanges -NoRuaCheck 2>&1) | Out-String
+    }
+    $ordnerCode = $LASTEXITCODE
+    T '-OutputPath als Ordner: bricht ab'       ($ordnerCode -ne 0) $true
+    T '-OutputPath als Ordner: Meldung nennt Ordner' ($ordnerMsg -match 'Ordner') $true
+
+    # Alte .trace.csv aus frueherem Lauf wird entfernt, wenn dieser Lauf keinen Trace hat
+    $trOut = Join-Path $tmp 'tr\bericht.html'; New-Item -ItemType Directory (Split-Path $trOut) | Out-Null
+    Set-Content -LiteralPath ([IO.Path]::ChangeExtension($trOut, '.trace.csv')) -Value 'alt'
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $skript -Path $tmp -Days 30 -OutputPath $trOut -NoReverseDns -NoMicrosoftRanges -NoRuaCheck *> $null
+    T 'alte .trace.csv ohne neuen Trace entfernt' (Test-Path -LiteralPath ([IO.Path]::ChangeExtension($trOut, '.trace.csv'))) $false
 }
 finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 

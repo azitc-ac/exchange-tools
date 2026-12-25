@@ -97,7 +97,7 @@ param(
 )
 
 # Einzige Stelle für die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.4.0'
+$script:Version = '1.5.0'
 
 # Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
 $script:ToolLanguage = 'de'
@@ -335,8 +335,8 @@ function ConvertFrom-DmarcXml {
         Policy    = V $fb 'policy_published/p'
         SubPolicy = V $fb 'policy_published/sp'
         Pct       = V $fb 'policy_published/pct'       # nur RFC 7489; nach RFC 9989 historisch
-        Np        = V $fb 'policy_published/np'        # RFC 9990: Policy für nicht existierende Subdomains
-        Testing   = V $fb 'policy_published/testing'   # RFC 9990: t=y (Testmodus)
+        Np        = V $fb 'policy_published/np'        # np: Policy für nicht existierende Subdomains (RFC 9989; Report-Feld RFC 9990)
+        Testing   = V $fb 'policy_published/testing'   # t=y Testmodus (RFC 9989; Report-Feld RFC 9990)
         Records   = @()
     }
 
@@ -394,7 +394,7 @@ function Get-DmarcRows {
         foreach ($rec in $r.Records) {
             [pscustomobject]@{
                 Reporter = $r.Reporter; ReportId = $r.ReportId; Begin = $begin; End = $r.End
-                Domain = $r.Domain; Policy = $r.Policy; SubPolicy = $r.SubPolicy; Pct = $r.Pct; Np = $r.Np; Testing = $r.Testing
+                Domain = $r.Domain; Policy = $r.Policy; SubPolicy = $r.SubPolicy; Pct = $r.Pct; Np = $r.Np; Testing = $r.Testing; Adkim = $r.Adkim; Aspf = $r.Aspf
                 SourceIp = $rec.SourceIp; Count = $rec.Count; Disposition = $rec.Disposition
                 DkimAligned = $rec.DkimAligned; SpfAligned = $rec.SpfAligned; DmarcPass = $rec.DmarcPass
                 HeaderFrom = $rec.HeaderFrom; EnvelopeFrom = $rec.EnvelopeFrom
@@ -605,6 +605,8 @@ function Get-DmarcDomainSummary {
             Pct      = $latest.Pct
             Np       = $latest.Np
             Testing  = $latest.Testing
+            Adkim    = $latest.Adkim
+            Aspf     = $latest.Aspf
             Quarantined = (($g | Where-Object Disposition -eq 'quarantine' | Measure-Object Count -Sum).Sum) + 0
             Rejected    = (($g | Where-Object Disposition -eq 'reject' | Measure-Object Count -Sum).Sum) + 0
             Reports  = @($g | Select-Object Reporter, ReportId -Unique).Count
@@ -735,12 +737,12 @@ function Get-DmarcRecommendation {
         $stufe = { param($schritt)
             $kopf = "Policy ist $policyText, $($d.PassPct) % bestehen DMARC über $([int]$tage) Tage."
             $text = if ($spfOnly) { "$kopf $vorher Danach: $schritt" } else { "$kopf Nächster Schritt: $schritt" }
-            [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Ort = ''; Kurz = ''; Anchors = @(); Text = $text; Anchor = '' } }
+            [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Ort = ''; Kurz = ''; Anchors = @(); Text = $text; Schritt = "Im DNS den TXT-Eintrag _dmarc.$($d.Domain) anpassen: $schritt Die übrigen Felder (rua= usw.) unverändert lassen."; Anchor = '' } }
         switch ($d.Policy) {
             'none' {
                 if ($d.PassPct -ge 98 -and $tage -ge 14) { & $stufe 'p=quarantine; t=y (Testmodus, noch keine Durchsetzung).' }
                 else {
-                    [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Ort = ''; Kurz = ''; Anchors = @(); Text = "Policy ist p=none (nur beobachten). Für eine strengere Stufe sollten über mindestens 14 Tage mehr als 98 % bestehen - aktuell $($d.PassPct) % über $([int]$tage) Tage."; Anchor = '' }
+                    [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Ort = ''; Kurz = ''; Anchors = @(); Text = "Policy ist p=none (nur beobachten). Für eine strengere Stufe sollten über mindestens 14 Tage mindestens 98 % bestehen - aktuell $($d.PassPct) % über $([int]$tage) Tage."; Anchor = '' }
                 }
             }
             'quarantine' {
@@ -756,11 +758,22 @@ function Get-DmarcRecommendation {
         $rang = @{ none = 1; quarantine = 2; reject = 3 }
         $istSub = @($Domains | Where-Object { $d.Domain -like "*.$($_.Domain)" }).Count -gt 0
         if (-not $istSub -and $d.SubPolicy -and $rang["$($d.Policy)"] -gt [int]$rang["$($d.SubPolicy)"]) {
+            # sp gilt nach RFC 9989 nur für BESTEHENDE Subdomains. Nicht existierende regelt np (eigener Befund unten).
             [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Mittel'; Ort = 'bei dir'; Kurz = "Lücke bei Subdomains: p=$($d.Policy), aber sp=$($d.SubPolicy)"; Anchors = @(); Anchor = ''
-                Text = "p=$($d.Policy) gilt nur für $($d.Domain) selbst. Für alle Subdomains ohne eigenen DMARC-Eintrag gilt sp=$($d.SubPolicy), auch für erfundene wie rechnung.$($d.Domain). Sind die Versandwege deiner Subdomains geprüft: sp aus dem Eintrag entfernen, dann gilt dort ebenfalls p=$($d.Policy)." }
+                Text = "p=$($d.Policy) gilt nur für $($d.Domain) selbst. Für bestehende Subdomains ohne eigenen DMARC-Eintrag gilt sp=$($d.SubPolicy). Sind die Versandwege deiner Subdomains geprüft: sp aus dem Eintrag entfernen, dann gilt dort ebenfalls p=$($d.Policy)."; Schritt = "DNS-TXT-Eintrag _dmarc.$($d.Domain) bearbeiten und den Teil sp=$($d.SubPolicy) entfernen." }
+        }
+        # np gilt nach RFC 9989 für NICHT existierende Subdomains. Wirksam ist np, sonst sp, sonst p.
+        # Gewarnt wird nach derselben Rang-Regel wie bei sp: wirksames np schwächer als p.
+        if (-not $istSub) {
+            $npWirk     = if ($d.Np) { $d.Np } elseif ($d.SubPolicy) { $d.SubPolicy } else { $d.Policy }
+            $npHerkunft = if ($d.Np) { "np=$($d.Np)" } elseif ($d.SubPolicy) { "np fehlt, erbt sp=$($d.SubPolicy)" } else { "np und sp fehlen, erbt p=$($d.Policy)" }
+            if ($rang["$($d.Policy)"] -gt [int]$rang["$npWirk"]) {
+                [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Mittel'; Ort = 'bei dir'; Kurz = "Lücke bei erfundenen Subdomains: p=$($d.Policy), aber np wirksam=$npWirk"; Anchors = @(); Anchor = ''
+                    Text = "Für nicht existierende Subdomains von $($d.Domain) (erfundene wie rechnung.$($d.Domain)) gilt $npHerkunft. Angreifer fälschen gern solche Namen. Für vollen Schutz np=reject in den DMARC-Eintrag setzen."; Schritt = "DNS-TXT-Eintrag _dmarc.$($d.Domain) bearbeiten und np=reject ergänzen, z.B. v=DMARC1; p=$($d.Policy); np=reject; rua=..." }
+            }
         }
         if ($d.Pct -and $d.Pct -ne '100') {
-            [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Ort = ''; Kurz = ''; Anchors = @(); Text = "pct=$($d.Pct) ist nach RFC 9989 historisch und wird ignoriert. Für eine Testphase t=y verwenden, pct aus dem Eintrag entfernen. Empfänger, die noch nach RFC 7489 arbeiten, werten pct gegebenenfalls weiter aus."; Anchor = '' }
+            [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Ort = ''; Kurz = ''; Anchors = @(); Text = "pct=$($d.Pct) ist nach RFC 9989 historisch und wird ignoriert. Für eine Testphase t=y verwenden, pct aus dem Eintrag entfernen. Empfänger, die noch nach RFC 7489 arbeiten, werten pct gegebenenfalls weiter aus."; Schritt = "DNS-TXT-Eintrag _dmarc.$($d.Domain) bearbeiten: pct=$($d.Pct) entfernen; für eine Testphase stattdessen t=y setzen."; Anchor = '' }
         }
     }
 }
@@ -998,6 +1011,7 @@ function New-DmarcHtmlReport {
 tr.hl td{background:var(--hl)}tr.det td{border-bottom:1px solid var(--line);padding-top:0}tr.det details{margin:2px 0;box-sizing:border-box;max-width:min(100%,calc(100vw - 56px));position:sticky;left:0}tr.det li,tr.det p{white-space:normal;overflow-wrap:anywhere}tr:target td{outline:2px solid var(--warn)}a{color:inherit}
 details{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 14px;margin:14px 0}summary{cursor:pointer;font-weight:600}
 .fazit{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin:8px 0}.fazit ul{margin:2px 0 6px;padding-left:20px}
+.schritt{margin:5px 0;padding:5px 9px;border-left:3px solid #4a90d9;background:rgba(74,144,217,.10);border-radius:4px}
 details li{margin:3px 0}.trace{margin-top:4px}.small{font-size:12px}
 body{background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,Segoe UI,sans-serif;margin:0;padding:16px;max-width:1200px;margin:auto}
 h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:28px 0 8px;border-bottom:1px solid var(--line);padding-bottom:4px}
@@ -1018,11 +1032,18 @@ td.dkim{overflow-wrap:anywhere;min-width:8em}td.auff{min-width:7em}td.wo{min-wid
     [void]$sb.Append('<h2>Fazit</h2>')
     foreach ($d in $Domains) {
         $durch = $d.Count - $d.Pass; $hart = [int]$d.Quarantined + [int]$d.Rejected
-        $satz = if ($durch) { "$durch von $(Format-MailCount $d.Count) nicht bestanden$(if ($hart) { ", $hart in Quarantäne oder abgewiesen" })." }
-                elseif ($d.Count -eq 1) { 'Die eine gemeldete Mail hat DMARC bestanden.' } else { "Alle $($d.Count) gemeldeten Mails haben DMARC bestanden." }
-        [void]$sb.Append("<div class='fazit'><b>$(& $e $d.Domain)</b> $(& $e $satz)")
         $mit = @($Recommendations | Where-Object { $_ -and $_.Domain -eq $d.Domain -and $_.Kurz })
         $offen = @($mit | Where-Object Stufe -ne 'Info')
+        $satz = if ($durch) { "$durch von $(Format-MailCount $d.Count) nicht bestanden$(if ($hart) { ", $hart in Quarantäne oder abgewiesen" })." }
+                elseif ($d.Count -eq 1) { 'Die eine gemeldete Mail hat DMARC bestanden.' } else { "Alle $($d.Count) gemeldeten Mails haben DMARC bestanden." }
+        # Ein-Satz-Einordnung fuer Eilige, vor der Aufschlüsselung.
+        $gesamt = if (-not $offen) { ' Insgesamt: Die Domain ist sauber aufgestellt.' }
+                  else {
+                    $zustand = if ($d.PassPct -ge 98) { 'steht im Großen sauber' } elseif ($d.PassPct -ge 90) { 'ist überwiegend in Ordnung' } else { 'hat erkennbaren Handlungsbedarf' }
+                    $nb = @($offen | Where-Object Ort -eq 'bei dir').Count; $nk = @($offen | Where-Object Ort -ne 'bei dir').Count
+                    $punkte = @(); if ($nb) { $punkte += "$nb bei dir" }; if ($nk) { $punkte += "$nk zu klären" }
+                    " Insgesamt: Die Domain $zustand - $($punkte -join ', ') (siehe unten)." }
+        [void]$sb.Append("<div class='fazit'><b>$(& $e $d.Domain)</b> $(& $e $satz)$(& $e $gesamt)")
         $teile = @(
             @{ Titel = 'Bei dir zu tun'; Klasse = 'warn'; Liste = @($offen | Where-Object Ort -eq 'bei dir') }
             @{ Titel = 'Zu klären'; Klasse = 'warn'; Liste = @($offen | Where-Object Ort -ne 'bei dir') }
@@ -1052,12 +1073,16 @@ td.dkim{overflow-wrap:anywhere;min-width:8em}td.auff{min-width:7em}td.wo{min-wid
 '@)
 
     [void]$sb.Append('<h2>Übersicht je Domain</h2><div class="cards">')
+    # r=relaxed (Standard, erlaubt Subdomains), s=strict (verlangt exakt dieselbe Domain). Fehlt der Wert, gilt relaxed.
+    $align = { param($v) if ("$v" -eq 's') { 'strict (streng)' } else { 'relaxed (locker)' } }
     foreach ($d in $Domains) {
-        $cls = if ($d.PassPct -ge 98) { 'ok' } elseif ($d.PassPct -ge 90) { 'warn' } else { 'bad' }
         # Menge und Policy getrennt, sonst liest sich "40 Mails · p=quarantine" wie "40 Mails in Quarantäne".
         $hart = [int]$d.Quarantined + [int]$d.Rejected
+        # Rot nur, wenn wirklich Mail abgewiesen/quarantänt wurde ODER der Pass-Anteil sehr niedrig ist;
+        # sonst (z.B. nur Weiterleitungen, nichts hart abgewiesen) gelb statt alarmierendem Rot.
+        $cls = if ($d.PassPct -ge 98) { 'ok' } elseif ($d.PassPct -ge 90) { 'warn' } elseif ($hart -gt 0 -or $d.PassPct -lt 70) { 'bad' } else { 'warn' }
         $hartCls = if ($hart -gt 0) { 'bad' } else { 'mut' }
-        [void]$sb.Append("<div class='card'><span class='mut'>$(& $e $d.Domain)</span><b class='$cls'>$($d.PassPct) % Pass</b>$(Format-MailCount $d.Count) ausgewertet<br><span class='$hartCls'>davon $hart in Quarantäne/abgewiesen</span><br>Policy: p=$(& $e $d.Policy)$(if ($d.SubPolicy -and $d.SubPolicy -ne $d.Policy) { "; sp=$(& $e $d.SubPolicy)" })$(if ($d.Testing -eq 'y') { "; t=y (Test)" })$(if ($d.Np) { "; np=$(& $e $d.Np)" })$(if ($d.Pct -and $d.Pct -ne '100') { ", pct=$(& $e $d.Pct) (historisch)" })<br><span class='mut'>$(& $fmtDate $d.From) – $(& $fmtDate $d.To) · $($d.Reports) Report$(if ($d.Reports -ne 1) { 's' }) · $($d.Sources) Quelle$(if ($d.Sources -ne 1) { 'n' })</span><br><span class='mut'>Berichtet von: $(& $e $d.Reporters)</span></div>")
+        [void]$sb.Append("<div class='card'><span class='mut'>$(& $e $d.Domain)</span><b class='$cls'>$($d.PassPct) % Pass</b>$(Format-MailCount $d.Count) ausgewertet<br><span class='$hartCls'>davon $hart in Quarantäne/abgewiesen</span><br>Policy: p=$(& $e $d.Policy)$(if ($d.SubPolicy -and $d.SubPolicy -ne $d.Policy) { "; sp=$(& $e $d.SubPolicy)" })$(if ($d.Testing -eq 'y') { "; t=y (Test)" })$(if ($d.Np) { "; np=$(& $e $d.Np)" })$(if ($d.Pct -and $d.Pct -ne '100') { ", pct=$(& $e $d.Pct) (historisch)" })<br><span class='mut'>$(& $fmtDate $d.From) – $(& $fmtDate $d.To) · $($d.Reports) Report$(if ($d.Reports -ne 1) { 's' }) · $($d.Sources) Quelle$(if ($d.Sources -ne 1) { 'n' })</span><br><span class='mut'>Berichtet von: $(& $e $d.Reporters)</span><details class='tech'><summary>Technische Details</summary><span class='mut small'>Ausrichtung (Alignment): DKIM $(& $align $d.Adkim), SPF $(& $align $d.Aspf). Strict verlangt exakt dieselbe Domain, relaxed erlaubt Subdomains.<br>Veröffentlichte Richtlinie: p=$(& $e $d.Policy)$(if ($d.SubPolicy) { "; sp=$(& $e $d.SubPolicy)" })$(if ($d.Np) { "; np=$(& $e $d.Np)" })$(if ($d.Testing -eq 'y') { '; t=y' })$(if ($d.Pct) { "; pct=$(& $e $d.Pct)" }).</span></details></div>")
     }
     [void]$sb.Append('</div>')
 
@@ -1074,7 +1099,8 @@ td.dkim{overflow-wrap:anywhere;min-width:8em}td.auff{min-width:7em}td.wo{min-wid
             $abgleich = -join @(Get-TraceVerdict $r.Rows | ForEach-Object { "<div class='small trace'><b>$(& $e $_.Titel):</b> $(& $e $_.Text)</div>" })
             # Ist abgeglichen, beantwortet das Ergebnis darunter die Frage nach der Mail.
             $text = if ($abgleich) { $r.Text -replace ' Prüfen: Ging an diesem Tag eine Mail dorthin \(-MessageTrace\)\?', '' } else { $r.Text }
-            [void]$sb.Append("<tr><td class='$cls'>$(& $e $r.Stufe)</td><td class='dom'>$(& $e $r.Domain)</td><td class='wo'>$(& $e $r.Ort)</td><td class='hin'>$(& $e $text)$link$abgleich</td></tr>")
+            $schrittBox = if ($r.Schritt) { "<div class='schritt small'><b>Nächster Schritt:</b> $(& $e $r.Schritt)</div>" } else { '' }
+            [void]$sb.Append("<tr><td class='$cls'>$(& $e $r.Stufe)</td><td class='dom'>$(& $e $r.Domain)</td><td class='wo'>$(& $e $r.Ort)</td><td class='hin'>$(& $e $text)$link$schrittBox$abgleich</td></tr>")
         }
         [void]$sb.Append('</table></div>')
     }
@@ -1434,7 +1460,8 @@ function Get-NoDataText {
     $neuester = @($Reports | Where-Object { $_ -and $_.End } | Sort-Object End -Descending)
     if (-not $neuester.Count) { return "$FileCount Dateien gelesen, darunter kein DMARC-Report: $Origin" }
     $tage = [math]::Ceiling(((Get-Date).ToUniversalTime() - $neuester[0].End).TotalDays) + 1
-    $rat = if ($tage -gt $Days -and $tage -le 400) { " Zeitraum erweitern mit -Days $tage." } else { '' }
+    $rat = if ($tage -gt $Days -and $tage -le 400) { " Zeitraum erweitern mit -Days $tage." }
+           elseif ($tage -gt 400) { " Die neuesten Daten sind älter als 400 Tage - so weit reicht der auswertbare Zeitraum nicht (Höchstwert 400 Tage). Das sind vermutlich alte Reports." } else { '' }
     "Keine DMARC-Daten in den letzten $Days Tagen. $($neuester.Count) Reports gelesen, der neueste endet am $($neuester[0].End.ToString('dd.MM.yyyy')).$rat"
 }
 
@@ -1451,6 +1478,9 @@ function Get-DefaultReportPath {
 function Assert-ReportPath {
     <# Legt den Ordner an und schreibt zur Probe, bevor minutenlang gelesen wird. #>
     param([string]$File)
+    if (Test-Path -LiteralPath $File -PathType Container) {
+        throw "-OutputPath zeigt auf einen vorhandenen Ordner: $File. Bitte einen Dateinamen angeben, z.B. einen Pfad wie $File\DMARC-Bericht.html."
+    }
     $dir = Split-Path $File -Parent
     try {
         $null = [IO.Directory]::CreateDirectory($dir)
@@ -1483,7 +1513,7 @@ function Read-ReportSource {
 }
 
 $ErrorActionPreference = 'Stop'
-trap { Write-Host "Abbruch: $($_.Exception.Message)" -ForegroundColor Red; Wait-ToolWindow; break }
+trap { Write-Host "Abbruch: $($_.Exception.Message)" -ForegroundColor Red; Wait-ToolWindow; exit 1 }
 Add-Type -AssemblyName System.IO.Compression -ErrorAction SilentlyContinue
 
 $quelle = $PSCmdlet.ParameterSetName
@@ -1588,7 +1618,7 @@ $html = New-DmarcHtmlReport -Domains $domains -Sources $sources -Recommendations
 [IO.File]::WriteAllText($OutputPath, $html, (New-Object Text.UTF8Encoding($true)))
 $csv = [IO.Path]::ChangeExtension($OutputPath, '.csv')
 $rows | Select-Object Domain, Reporter, ReportId, @{ n = 'Begin'; e = { $_.Begin.ToString('yyyy-MM-dd HH:mm') } }, @{ n = 'End'; e = { $_.End.ToString('yyyy-MM-dd HH:mm') } },
-    SourceIp, Ptr, Service, Count, DmarcPass, DkimAligned, SpfAligned, @{ n = 'Auffaellig'; e = { Get-FindingLabel (Get-DmarcRowFinding $_) } }, Disposition, HeaderFrom, EnvelopeFrom, EnvelopeTo, Reason, DkimAuth, DkimSelector, SpfAuth, Policy, Pct, SubPolicy, TraceStatus, TraceGrund |
+    SourceIp, Ptr, Service, Count, DmarcPass, DkimAligned, SpfAligned, @{ n = 'Auffaellig'; e = { Get-FindingLabel (Get-DmarcRowFinding $_) } }, Disposition, HeaderFrom, EnvelopeFrom, EnvelopeTo, Reason, DkimAuth, DkimSelector, SpfAuth, Policy, Pct, SubPolicy, Np, Adkim, Aspf, TraceStatus, TraceGrund |
     Export-Csv -LiteralPath $csv -NoTypeInformation -Encoding UTF8 -Delimiter ';'
 if ($trace.Count) {
     $traceCsv = [IO.Path]::ChangeExtension($OutputPath, '.trace.csv')
@@ -1597,6 +1627,10 @@ if ($trace.Count) {
                            Recipient = $m.Recipient; Subject = $m.Subject; Status = $m.Status; PasstZumMelder = $m.Passt } } } }) |
         Export-Csv -LiteralPath $traceCsv -NoTypeInformation -Encoding UTF8 -Delimiter ';'
     Write-Host "Trace:   $traceCsv" -ForegroundColor Green
+} else {
+    # Kein Trace in diesem Lauf: eine .trace.csv aus einem frueheren Lauf am selben Pfad waere veraltet.
+    $traceCsv = [IO.Path]::ChangeExtension($OutputPath, '.trace.csv')
+    if (Test-Path -LiteralPath $traceCsv) { Remove-Item -LiteralPath $traceCsv -Force }
 }
 
 Write-Host "Bericht: $OutputPath" -ForegroundColor Green

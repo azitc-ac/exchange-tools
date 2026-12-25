@@ -6,13 +6,15 @@
     Bundle       = $true
     Notes        = 'Wertet DMARC-Aggregate-Reports aus Ordner, Gruppenpostfach oder Postfach aus und schreibt einen HTML-Bericht samt CSV. Je auffälliger Quelle Einzelheiten (Tag, Melder, Empfängerdomain, Selektor, Grund), Microsoft 365 auch über die Adressbereiche erkannt, mit -MessageTrace die passenden Mails aus dem Message Trace. Anmeldung im Browser (PKCE), mit -UseDeviceCode per Gerätecode. Braucht kein Modul, nur -MessageTrace nutzt ExchangeOnlineManagement.'
     # Neu in dieser Version; erscheint in den Release-Notizen. Mit jeder Version neu schreiben.
-    ChangesVersion = '1.4.0'
+    ChangesVersion = '1.5.0'
     Changes      = @(
-        'Der Bericht beginnt mit einem Fazit und fasst je Ursache zusammen statt je IP-Adresse. Er nennt, ob die Ursache auf der eigenen Seite, beim Empfänger oder unklar liegt.'
-        'Neu: Abgleich auffälliger Mails mit dem eigenen Message Trace, mit -MessageTrace oder nach Zustimmung. Dafür ist das Modul ExchangeOnlineManagement ab 3.7.0 nötig.'
-        'Neu: Der Bericht nennt die Lücke bei Subdomains, wenn sp schwächer ist als p.'
-        'Der Verlauf je Tag zeigt immer den ganzen Zeitraum.'
-        'Ohne Parameter fragt das Skript die nötigen Angaben ab, -Path nimmt auch eine einzelne Datei.'
-        'Verhaltensänderung: Die Texte in der CSV-Spalte „Auffaellig“ sind neu, am Ende stehen zusätzlich SubPolicy, TraceStatus und TraceGrund.'
+        'Jede Domäne beginnt mit einer Gesamteinordnung („Insgesamt: … steht sauber bzw. Handlungsbedarf, so viele Punkte offen“).'
+        'Neu: Zu jeder Richtlinien-Empfehlung ein „Nächster Schritt“ mit konkretem DNS-Eintrag – welcher _dmarc-Eintrag und was daran zu ändern ist.'
+        'Neu: aufklappbare „Technische Details“ je Domäne mit der Ausrichtung (adkim/aspf, relaxed oder strict) und der vollen veröffentlichten Richtlinie.'
+        'Eine niedrige Pass-Quote wird nur noch rot dargestellt, wenn wirklich Mail abgewiesen wurde; bei harmlosen Weiterleitungen bleibt sie gelb.'
+        'Fehlerbehebung: Ein Abbruch endet mit einer klaren Meldung statt mit einem rohen PowerShell-Stacktrace.'
+        'Fehlerbehebung: Die Ausrichtung (adkim/aspf) wurde intern verworfen und immer als „relaxed“ angezeigt – jetzt korrekt.'
+        'Sind die neuesten Reports älter als 400 Tage, sagt das Werkzeug das, statt wortlos nichts zu finden.'
+        'Die CSV enthält zusätzlich Np, Adkim und Aspf.'
     )
 }

@@ -126,6 +126,7 @@ try {
     $datei = Join-Path $ordner 'datei.txt'; [IO.File]::WriteAllText($datei, 'x')
     Start-Lauf $true "-Path '$r' -Days 60 -OutputPath '$(Join-Path $datei 'b.html')' $netz"
     Check 'Ausgabeort gesperrt: Abbruch vor dem Lesen' ($script:code -ne 0 -and $script:aus -match 'nicht schreiben' -and $script:aus -notmatch 'gelesen')
+    Check 'Abbruch ohne rohen PowerShell-Stacktrace' ($script:aus -notmatch 'FullyQualifiedErrorId' -and $script:aus -notmatch '\.ps1:\d+ char')
 } finally { Remove-Item $ordner -Recurse -Force -ErrorAction SilentlyContinue }
 
 Write-Output ("  {0} bestanden, {1} fehlgeschlagen" -f $script:pass, $script:fail)
