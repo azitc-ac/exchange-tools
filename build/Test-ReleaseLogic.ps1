@@ -187,10 +187,14 @@ foreach ($darfNicht in 'release.psd1', 'build-exe.ps1', '.gitignore') {
     if ($names -notcontains $darfNicht) { $pass++; Write-Output "  OK   $darfNicht nicht im ZIP" }
     else { $fail++; Write-Output "  FEHL $darfNicht noch im ZIP" }
 }
-# Compress-Archive schreibt unter Windows '\' als Trenner - auf beides pruefen.
-$libCount = ($names | Where-Object { $_ -match '^lib[\\/]' }).Count
-if ($libCount -gt 0) { $pass++; Write-Output "  OK   lib\ ist im ZIP ($libCount Dateien)" }
-else { $fail++; Write-Output '  FEHL lib\ fehlt im ZIP - die Skripte wären unbrauchbar' }
+# ZIP-Spec verlangt '/' als Trenner. Backslash (Compress-Archive unter Windows) ist nicht
+# konform und bricht bei manchen Entpackern unter Linux/macOS.
+$mitBackslash = @($names | Where-Object { $_ -match '\\' })
+if ($mitBackslash.Count -eq 0) { $pass++; Write-Output "  OK   ZIP-Eintraege nutzen '/' als Trenner (kein Backslash)" }
+else { $fail++; Write-Output "  FEHL ZIP-Eintraege mit Backslash (nicht ZIP-konform): $($mitBackslash -join ', ')" }
+$libCount = ($names | Where-Object { $_ -match '^lib/' }).Count
+if ($libCount -gt 0) { $pass++; Write-Output "  OK   lib/ ist im ZIP ($libCount Dateien)" }
+else { $fail++; Write-Output '  FEHL lib/ fehlt im ZIP - die Skripte wären unbrauchbar' }
 
 Write-Output "`n================ Bestanden: $pass   Fehlgeschlagen: $fail ================"
 if ($fail -gt 0) { exit 1 }

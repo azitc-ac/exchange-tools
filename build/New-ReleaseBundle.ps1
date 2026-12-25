@@ -39,5 +39,17 @@ Get-ChildItem "$stage\*" -Include $exclude -Recurse -Force | Remove-Item -Force
 
 if (-not (Test-Path $OutDir)) { New-Item -ItemType Directory -Force -Path $OutDir | Out-Null }
 $zip = Join-Path (Resolve-Path $OutDir) "$Tool-$Version.zip"
-Compress-Archive -Path "$stage/*" -DestinationPath $zip -Force
+if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+# Nicht Compress-Archive: das schreibt unter Windows '\' als Trenner in die ZIP-Eintraege.
+# Das ist nicht ZIP-konform (die Spec verlangt '/') und laesst Entpacker unter Linux/macOS
+# die Pfade als flache Namen mit Backslash lesen. Darum derselbe Weg wie build/Build-ToolExe.ps1.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$root = (Resolve-Path -LiteralPath $stage).ProviderPath.TrimEnd('\') + '\'
+$archive = [IO.Compression.ZipFile]::Open($zip, 'Create')
+try {
+    foreach ($d in @(Get-ChildItem -LiteralPath $stage -Recurse -File -Force | Sort-Object FullName)) {
+        $entry = $d.FullName.Substring($root.Length).Replace('\', '/')
+        $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $d.FullName, $entry, 'Optimal')
+    }
+} finally { $archive.Dispose() }
 $zip
