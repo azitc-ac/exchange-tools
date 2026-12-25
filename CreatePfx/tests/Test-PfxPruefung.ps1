@@ -77,12 +77,38 @@ $tmp = Join-Path ([IO.Path]::GetTempPath()) ('pfxpruefung-' + [guid]::NewGuid().
 $null = New-Item -ItemType Directory -Path $tmp
 $kennwort = 'Test-123'
 $sec = ConvertTo-SecureString $kennwort -AsPlainText -Force
-function Save-TestPfx([string]$Name, $Certs) {
+function Save-TestPfx([string]$Name, $Certs, [string]$Kw = $kennwort) {
     $coll = New-Object "$X.X509Certificate2Collection"
     foreach ($c in $Certs) { [void]$coll.Add($c) }
     $pfad = Join-Path $tmp "$Name.p12"
-    [IO.File]::WriteAllBytes($pfad, $coll.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Pkcs12, $kennwort))
+    [IO.File]::WriteAllBytes($pfad, $coll.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Pkcs12, $Kw))
     $pfad
+}
+function Save-Pem([string]$Pfad, [string]$Label, [byte[]]$Bytes) {
+    $b64 = [Convert]::ToBase64String($Bytes, [Base64FormattingOptions]::InsertLineBreaks)
+    [IO.File]::WriteAllText($Pfad, "-----BEGIN $Label-----`n$b64`n-----END $Label-----`n")
+}
+# PKCS#1 RSAPrivateKey als DER, von Hand: Windows PowerShell 5.1 (.NET Framework) kann ihn nicht exportieren.
+function New-DerTlv([byte]$Tag, [byte[]]$Wert) {
+    $n = $Wert.Length
+    $laenge = if ($n -lt 128) { @([byte]$n) } else {
+        $lb = @(); $x = $n; while ($x -gt 0) { $lb = @([byte]($x -band 0xFF)) + $lb; $x = $x -shr 8 }
+        @([byte](0x80 -bor $lb.Count)) + $lb }
+    return ,([byte[]](@($Tag) + $laenge + $Wert))
+}
+function New-DerInt([byte[]]$Zahl) {
+    $i = 0; while ($i -lt $Zahl.Length - 1 -and $Zahl[$i] -eq 0) { $i++ }
+    $v = [byte[]]$Zahl[$i..($Zahl.Length - 1)]
+    if ($v[0] -band 0x80) { $v = [byte[]](@([byte]0) + $v) }
+    return ,(New-DerTlv 0x02 $v)
+}
+function ConvertTo-Pkcs1Der($Rsa) {
+    $p = $Rsa.ExportParameters($true)
+    $teile = @((New-DerInt ([byte[]]@(0))), (New-DerInt $p.Modulus), (New-DerInt $p.Exponent), (New-DerInt $p.D), (New-DerInt $p.P),
+               (New-DerInt $p.Q), (New-DerInt $p.DP), (New-DerInt $p.DQ), (New-DerInt $p.InverseQ))
+    $inhalt = New-Object Collections.Generic.List[byte]
+    foreach ($t in $teile) { $inhalt.AddRange([byte[]]$t) }
+    return ,(New-DerTlv 0x30 $inhalt.ToArray())
 }
 function Pruefe([string]$Pfad) {
     $script:Log.Clear()
@@ -134,6 +160,15 @@ try {
     Check 'Groß/Klein im CN: OK' ((Test-CertificateSan -Certificate $gross.Cert).Status -eq 'OK')
     $ohneCn = New-TestCert -Subject 'O=Contoso' -Dns $cn -Issuer $inter.Cert
     Check 'kein CN, aber SAN: OK' ((Test-CertificateSan -Certificate $ohneCn.Cert).Status -eq 'OK')
+    $hinweis = @(Get-WildcardApexHint -Certificate $wild.Cert)
+    Check "[Wildcard] *.contoso.com ohne contoso.com: ein INFO-Hinweis ($($hinweis.Count))" ($hinweis.Count -eq 1 -and $hinweis[0].Status -eq 'INFO' -and
+        $hinweis[0].Message -match 'exactly one label' -and $hinweis[0].Message -match 'contoso\.com itself')
+    $r = Pruefe (Save-TestPfx 'wild2' @($wild.Cert, $interPub))
+    Check '[Wildcard] Hinweis steht im Prüfergebnis, Urteil bleibt OK' (@($r.Results | Where-Object { $_.Status -eq 'INFO' -and $_.Message -match 'exactly one label' }).Count -eq 1 -and $r.Status -eq 'OK')
+    $mitApex = New-TestCert -Subject "CN=$cn" -Dns '*.contoso.com', 'contoso.com' -Issuer $inter.Cert
+    Check '[Wildcard] *.contoso.com mit contoso.com: kein Hinweis' (-not @(Get-WildcardApexHint -Certificate $mitApex.Cert).Count)
+    $script:Log.Clear(); $null = Write-SanCheck -Certificate $wild.Cert
+    Check '[Wildcard] Hinweis auch beim Erzeugen' (@($script:Log | Where-Object { $_ -match '^INFO .*exactly one label' }).Count -eq 1)
     Check 'Wildcard deckt nur eine Ebene' (-not (Find-SanMatch -Name 'a.b.contoso.com' -SanDns '*.contoso.com') -and
                                          -not (Find-SanMatch -Name 'contoso.com' -SanDns '*.contoso.com'))
 
@@ -150,10 +185,10 @@ try {
     try {
         $basis = New-TestCert -Subject "CN=$cn" -Dns $cn -Issuer $inter.Cert
         $der = [byte[]]$basis.Cert.RawData.Clone()
-        $alt = [byte[]](0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0B)
-        for ($i = 0; $i -le $der.Length - $alt.Length; $i++) {
+        $altOid = [byte[]](0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0B)
+        for ($i = 0; $i -le $der.Length - $altOid.Length; $i++) {
             $gleich = $true
-            for ($k = 0; $k -lt $alt.Length; $k++) { if ($der[$i + $k] -ne $alt[$k]) { $gleich = $false; break } }
+            for ($k = 0; $k -lt $altOid.Length; $k++) { if ($der[$i + $k] -ne $altOid[$k]) { $gleich = $false; break } }
             if ($gleich) { $der[$i + 8] = 0x05 }
         }
         $aussen = Read-DerTlv -Data $der -Offset 0
@@ -196,20 +231,146 @@ try {
     $fehler = try { $null = Test-PfxFile -Path (Join-Path $tmp 'gut.p12') -Password (ConvertTo-SecureString 'falsch' -AsPlainText -Force); '' } catch { $_.Exception.Message }
     Check 'falsches Kennwort: verständlicher Fehler' ($fehler -match 'could not be opened')
 
-    # --- 11. Beim Erzeugen: dieselbe SAN-Prüfung. Schlüsseldatei, Container und Speicher sind nachgebildet.
-    function Import-Certificates { param($Path) @(Get-Oeffentlich $script:Bau.Cert) }
-    function Import-PrivateKey { param($Path, $Password) $script:Bau.Key.ExportParameters($true) }
-    function New-PfxBytes { param($Leaf, $KeyParameters, $ChainCerts, $Password, $FriendlyName)
-        $coll = New-Object "$X.X509Certificate2Collection"; [void]$coll.Add($script:Bau.Cert)
-        return ,($coll.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Pkcs12, $kennwort)) }
-    foreach ($fall in @(@{ Name = 'nur CN'; Zert = $nurCn; Soll = 'WARN' }, @{ Name = 'CN im SAN'; Zert = $gut; Soll = 'OK' })) {
-        $script:Bau = $fall.Zert; $script:Log.Clear()
-        $aus = Join-Path $tmp 'bau.p12'
-        $e = New-PfxFromFiles -CertPath 'x' -KeyPath 'y' -OutPath $aus -PfxPassword $sec -AutoChain $false
-        $warnung = @($script:Log | Where-Object { $_ -match '^WARN .*Subject Alternative Name' }).Count
-        Check "Erzeugen, $($fall.Name): SanStatus $($fall.Soll), Warnung im Protokoll: $warnung" ($e.SanStatus -eq $fall.Soll -and
-            (($fall.Soll -eq 'WARN') -eq ($warnung -gt 0)) -and (Test-Path $aus))
+    # --- 11. Erzeugen, echt: Schlüssel als PKCS#1-PEM, kein Ersatz für Container oder Export.
+    #     Unter PowerShell 7 der Weg über CopyWithPrivateKey, unter 5.1 der CSP-Container [Erzeugen].
+    $arbeit = Join-Path $tmp 'arbeit'
+    $null = New-Item -ItemType Directory -Path $arbeit
+    foreach ($z in @(@{ N = 'gut'; Z = $gut }, @{ N = 'nurcn'; Z = $nurCn })) {
+        Save-Pem (Join-Path $arbeit "$($z.N).crt") 'CERTIFICATE' $z.Z.Cert.RawData
+        Save-Pem (Join-Path $arbeit "$($z.N).key") 'RSA PRIVATE KEY' (ConvertTo-Pkcs1Der $z.Z.Key)
     }
+    Save-Pem (Join-Path $arbeit 'int.crt') 'CERTIFICATE' $inter.Cert.RawData
+    Save-Pem (Join-Path $arbeit 'root.crt') 'CERTIFICATE' $root.Cert.RawData
+    foreach ($fall in @(@{ Name = 'nur CN'; N = 'nurcn'; Soll = 'WARN' }, @{ Name = 'CN im SAN'; N = 'gut'; Soll = 'OK' })) {
+        $script:Log.Clear()
+        $aus = Join-Path $arbeit "bau-$($fall.N).p12"
+        $e = $null
+        $fehler = try { $e = New-PfxFromFiles -CertPath (Join-Path $arbeit "$($fall.N).crt") -KeyPath (Join-Path $arbeit "$($fall.N).key") `
+                        -ChainPath (Join-Path $arbeit 'int.crt') -OutPath $aus -PfxPassword $sec -AutoChain $false; '' } catch { $_.Exception.Message }
+        $warnung = @($script:Log | Where-Object { $_ -match '^WARN .*Subject Alternative Name' }).Count
+        Check "[Erzeugen] Erzeugen, $($fall.Name): läuft durch ($fehler)" (-not $fehler -and (Test-Path $aus))
+        Check "Erzeugen, $($fall.Name): SanStatus $($fall.Soll), Warnung im Protokoll: $warnung" ($e -and $e.SanStatus -eq $fall.Soll -and
+            (($fall.Soll -eq 'WARN') -eq ($warnung -gt 0)))
+        if ($fall.N -eq 'gut') {
+            $r = Pruefe $aus
+            Check '[Erzeugen] gebaute PFX besteht die eigene Prüfung' ($r.Status -eq 'OK')
+            Check '[Kette] Stamm unbekannt: keine Meldung "intermediate missing"' (-not @($script:Log | Where-Object { $_ -match 'WARN .*incomplete' }).Count)
+        }
+    }
+    # Beim Erzeugen hat der Lauf den Stamm nicht (nur int.crt): Hinweis statt Warnung.
+    $script:Log.Clear()
+    $null = New-PfxFromFiles -CertPath (Join-Path $arbeit 'gut.crt') -KeyPath (Join-Path $arbeit 'gut.key') -ChainPath (Join-Path $arbeit 'int.crt') `
+                             -OutPath (Join-Path $arbeit 'bau-ohnestamm.p12') -PfxPassword $sec -AutoChain $false
+    $text = $script:Log -join "`n"
+    Check '[Kette] Erzeugen ohne lokalen Stamm: INFO "not known on this machine", keine WARN zur Kette' (
+        $text -match 'INFO .*not known on this machine' -and $text -notmatch 'WARN .*(incomplete|intermediate)')
+    $script:Log.Clear()
+    $null = New-PfxFromFiles -CertPath (Join-Path $arbeit 'gut.crt') -KeyPath (Join-Path $arbeit 'gut.key') `
+                             -OutPath (Join-Path $arbeit 'bau-ohnekette.p12') -PfxPassword $sec -AutoChain $false
+    Check '[Kette] Erzeugen ohne Zwischenzertifikat: WARN "issuer of the certificate ... is missing"' (($script:Log -join "`n") -match 'WARN .*issuer of the certificate.*missing')
+
+    # --- 12. Kette im Prüfmodus: Stamm unbekannt vs. Zwischenzertifikat fehlt [Kette]
+    $script:Log.Clear()
+    $r = Test-PfxFile -Path (Join-Path $tmp 'gut.p12') -Password $sec
+    $k = @($r.Results | Where-Object Check -eq 'Chain')[0]
+    Check "[Kette] Prüfen ohne Stamm: Chain INFO, Gesamturteil OK ($($k.Status))" ($k.Status -eq 'INFO' -and $k.Message -match 'not known on this machine' -and $r.Status -eq 'OK')
+    $k = @((Test-PfxFile -Path (Join-Path $tmp 'ohnekette.p12') -Password $sec).Results | Where-Object Check -eq 'Chain')[0]
+    Check '[Kette] Prüfen ohne Zwischenzertifikat: Chain WARN' ($k.Status -eq 'WARN' -and $k.Message -match 'holds no intermediate')
+
+    # --- 13. Kennwort [Kennwort]
+    $f = try { $null = New-PfxFromFiles -CertPath (Join-Path $arbeit 'gut.crt') -KeyPath (Join-Path $arbeit 'gut.key') -OutPath (Join-Path $arbeit 'leer.p12') -AutoChain $false; '' } catch { $_.Exception.Message }
+    Check '[Kennwort] New-PfxFromFiles ohne Kennwort: Abbruch, keine Datei' ($f -match 'No PFX password' -and -not (Test-Path (Join-Path $arbeit 'leer.p12')))
+    $leer = New-Object System.Security.SecureString
+    $f = try { $null = Get-NewPfxPassword -Password $leer -Given $true; '' } catch { $_.Exception.Message }
+    Check '[Kennwort] leeres Kennwort angegeben: abgelehnt' ($f -match 'empty PFX password')
+    # Read-Host ist durchgehend nachgebildet: ohne Antworten in der Schlange wirft es, statt auf die Konsole zu warten.
+    $script:Antworten = New-Object Collections.Queue
+    function Read-Host { param($Prompt, [switch]$AsSecureString) $script:Gefragt++; $a = $script:Antworten.Dequeue(); if ($a) { ConvertTo-SecureString $a -AsPlainText -Force } else { New-Object System.Security.SecureString } }
+    $script:Gefragt = 0
+    $f = try { $null = Get-NewPfxPassword -Given $false -Interactive $false; '' } catch { $_.Exception.Message }
+    Check '[Kennwort] ohne Bediener: keine Rückfrage' ($script:Gefragt -eq 0)
+    Check '[Kennwort] ohne Kennwort, ohne Bediener: Abbruch mit -PfxPassword im Text' ($f -match '-PfxPassword')
+    $script:Gefragt = 0; foreach ($a in 'eins', 'zwei', '', 'drei', 'drei') { $script:Antworten.Enqueue($a) }
+    $pw = Get-NewPfxPassword -Given $false -Interactive $true
+    Check '[Kennwort] interaktiv: zweimal fragen, Abweichung und leer werden wiederholt' ((ConvertFrom-SecureStringPlain $pw) -eq 'drei' -and $script:Gefragt -eq 5)
+    Remove-Item function:Read-Host
+
+    # --- 14. Vorhandene Zieldatei [Ziel]
+    $ziel = Join-Path $arbeit 'bau-gut.p12'
+    $vorher = (Get-Item $ziel).Length
+    $f = try { $null = New-PfxFromFiles -CertPath (Join-Path $arbeit 'nurcn.crt') -KeyPath (Join-Path $arbeit 'nurcn.key') -OutPath $ziel -PfxPassword $sec -AutoChain $false; '' } catch { $_.Exception.Message }
+    Check '[Ziel] vorhandene Datei: Abbruch mit Hinweis auf -Force, Datei unverändert' ($f -match '-Force' -and (Get-Item $ziel).Length -eq $vorher)
+    $f = try { $null = New-PfxFromFiles -CertPath (Join-Path $arbeit 'nurcn.crt') -KeyPath (Join-Path $arbeit 'nurcn.key') -OutPath $ziel -PfxPassword $sec -AutoChain $false -Force; '' } catch { $_.Exception.Message }
+    Check '[Ziel] mit -Force überschrieben' (-not $f -and (Get-Item $ziel).Length -ne $vorher)
+
+    # --- 15. PEM-codierte .p7b [P7B]
+    $p7 = New-Object "$X.X509Certificate2Collection"
+    [void]$p7.Add((Get-Oeffentlich $gut.Cert)); [void]$p7.Add($interPub)
+    Save-Pem (Join-Path $arbeit 'kette.p7b') 'PKCS7' $p7.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Pkcs7)
+    $n = try { @(Import-Certificates -Path (Join-Path $arbeit 'kette.p7b')).Count } catch { "Fehler: $($_.Exception.Message)" }
+    Check "[P7B] PEM-.p7b liefert beide Zertifikate ($n)" ($n -eq 2)
+    Save-Pem (Join-Path $arbeit 'csr.pem') 'CERTIFICATE REQUEST' ([byte[]](1, 2, 3))
+    $f = try { $null = Import-Certificates -Path (Join-Path $arbeit 'csr.pem'); '' } catch { $_.Exception.Message }
+    Check '[P7B] ohne Zertifikat: Meldung nennt den gefundenen Block' ($f -match 'found: CERTIFICATE REQUEST')
+
+    # --- 16. ECC und Passphrase [EC] [Passphrase]
+    Save-Pem (Join-Path $arbeit 'ec.key') 'EC PRIVATE KEY' ([byte[]](0x30, 0x74, 0x02, 0x01, 0x01, 0x04, 0x20) + [byte[]](1..32))
+    $f = try { $null = Import-PrivateKey -Path (Join-Path $arbeit 'ec.key'); '' } catch { $_.Exception.Message }
+    Check "[EC] EC-Schlüssel: 'RSA keys only' ($f)" ($f -match 'RSA keys only')
+    $ec = [System.Security.Cryptography.ECDsa]::Create()
+    $ecReq = New-Object "$X.CertificateRequest"("CN=$cn", $ec, [System.Security.Cryptography.HashAlgorithmName]::SHA256)
+    Save-Pem (Join-Path $arbeit 'ec.crt') 'CERTIFICATE' $ecReq.CreateSelfSigned((Get-Date).AddDays(-1), (Get-Date).AddDays(30)).RawData
+    $f = try { $null = New-PfxFromFiles -CertPath (Join-Path $arbeit 'ec.crt') -KeyPath (Join-Path $arbeit 'gut.key') -OutPath (Join-Path $arbeit 'ec.p12') -PfxPassword $sec -AutoChain $false; '' } catch { $_.Exception.Message }
+    Check "[EC] EC-Zertifikat: 'RSA keys only'" ($f -match 'RSA keys only')
+    Set-Content -LiteralPath (Join-Path $arbeit 'enc.key') -Value ("-----BEGIN RSA PRIVATE KEY-----`nProc-Type: 4,ENCRYPTED`nDEK-Info: AES-256-CBC,00112233445566778899AABBCCDDEEFF`n`nAAAA`n-----END RSA PRIVATE KEY-----")
+    $f = try { $null = Import-PrivateKey -Path (Join-Path $arbeit 'enc.key'); '' } catch { $_.Exception.Message }
+    Check '[Passphrase] verschlüsselter Schlüssel ohne Passphrase: nennt -KeyPassword' ($f -match '-KeyPassword')
+
+    # --- 17. Gesamturteil bei fehlendem SAN [Urteil], Kennwort fehlt statt falsch [PfxKennwort]
+    $script:Log.Clear()
+    $null = Pruefe (Join-Path $tmp 'nurcn.p12')
+    $zeile = @($script:Log | Where-Object { $_ -match 'Result:' })[0]
+    Check "[Urteil] SAN fehlt: Gesamtzeile sagt 'clients reject', nicht 'usable' ($zeile)" ($zeile -match 'clients reject' -and $zeile -notmatch 'usable')
+    $f = try { $null = Test-PfxFile -Path (Join-Path $tmp 'gut.p12'); '' } catch { $_.Exception.Message }
+    Check '[PfxKennwort] ohne Kennwort: "without a password" statt "password is wrong"' ($f -match 'without a password' -and $f -notmatch 'password is wrong')
+
+    # --- 18. Get-Help: jeder Parameter hat einen eigenen Text
+    $hilfe = $baum.GetHelpContent()
+    $ohne = @($baum.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath } |
+              Where-Object { -not $hilfe.Parameters.ContainsKey($_.ToUpper()) -or -not "$($hilfe.Parameters[$_.ToUpper()])".Trim() })
+    Check "[Hilfe] jeder Parameter mit Beschreibung (fehlt: $($ohne -join ', '))" (-not $ohne.Count)
+
+    # --- 19. Als eigener Prozess: relative Pfade [Pfade], Exit-Codes [Exit], -File ohne Kennwort [Kennwort], -NoAutoChain [NoAutoChain]
+    $exe = (Get-Process -Id $PID).Path
+    $skript = Join-Path $Quelle 'New-PfxFile.ps1'
+    $pwText = "(ConvertTo-SecureString '$kennwort' -AsPlainText -Force)"
+    function Start-Kind([string]$Befehl) {
+        # Prozessordner ist $tmp, der PowerShell-Ort $arbeit: genau der Fall, in dem [IO.File] danebengreift.
+        $voll = "Set-Location -LiteralPath '$arbeit'; $Befehl; exit `$LASTEXITCODE"
+        $alt = [Environment]::CurrentDirectory
+        [Environment]::CurrentDirectory = $tmp
+        try { $aus = & $exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command $voll 2>&1 | Out-String }
+        finally { [Environment]::CurrentDirectory = $alt }
+        [pscustomobject]@{ Code = $LASTEXITCODE; Text = $aus }
+    }
+    $k = Start-Kind "& '$skript' -CertPath gut.crt -KeyPath gut.key -ChainPath int.crt -OutPath rel.p12 -PfxPassword $pwText -NoAutoChain | Out-Null"
+    Check "[Pfade] relative Pfade: Datei im PowerShell-Ort, nicht im Prozessordner (Exit $($k.Code))" ($k.Code -eq 0 -and
+        (Test-Path (Join-Path $arbeit 'rel.p12')) -and -not (Test-Path (Join-Path $tmp 'rel.p12')))
+    $k = Start-Kind "& '$skript' -TestPfx rel.p12 -PfxPassword $pwText -ChainPath root.crt | Out-Null"
+    Check "[Pfade] [Exit] -TestPfx relativ, mit Stamm über -ChainPath: Exit 0 ($($k.Code))" ($k.Code -eq 0)
+    $k = Start-Kind "& '$skript' -TestPfx '$(Join-Path $tmp 'nurcn.p12')' -PfxPassword $pwText -ChainPath root.crt | Out-Null"
+    Check "[Exit] WARN: Exit 2 ($($k.Code))" ($k.Code -eq 2)
+    $k = Start-Kind "& '$skript' -TestPfx '$(Join-Path $tmp 'alt.p12')' -PfxPassword $pwText | Out-Null"
+    Check "[Exit] ERROR: Exit 1 ($($k.Code))" ($k.Code -eq 1)
+    $altOhne = Save-TestPfx 'alt-ohnekennwort' @($alt.Cert, $interPub) ''
+    $aus = & $exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $skript -TestPfx $altOhne 2>&1 | Out-String
+    Check "[Exit] über -File: ERROR ergibt Exit 1 ($LASTEXITCODE)" ($LASTEXITCODE -eq 1 -and $aus -match 'Expired')
+    $aus = & $exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $skript -TestPfx (Join-Path $tmp 'gibtsnicht.p12') 2>&1 | Out-String
+    Check "[Exit] über -File: Abbruch (Datei fehlt) ergibt Exit 1 ($LASTEXITCODE)" ($LASTEXITCODE -eq 1 -and $aus -match 'not found')
+    $nopw = Join-Path $arbeit 'nopw.p12'
+    $aus = & $exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $skript -CertPath (Join-Path $arbeit 'gut.crt') -KeyPath (Join-Path $arbeit 'gut.key') -OutPath $nopw -NoAutoChain 2>&1 | Out-String
+    Check "[Kennwort] [NoAutoChain] -File ohne -PfxPassword, mit -NoAutoChain: Exit 1, keine Datei, Meldung zum Kennwort ($LASTEXITCODE)" ($LASTEXITCODE -eq 1 -and
+        -not (Test-Path $nopw) -and $aus -match 'No PFX password')
 } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }

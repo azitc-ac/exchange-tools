@@ -9,11 +9,15 @@
     Started without parameters it opens a small window; with parameters it runs on the console.
 
     Accepted input:
-      Certificate  .cer/.crt/.pem (PEM or DER), also .p7b, and files holding leaf plus chain
+      Certificate  .cer/.crt/.pem (PEM or DER), also .p7b (DER or PEM), and files holding leaf plus chain
       Private key  .key/.pem - PKCS#1 ("BEGIN RSA PRIVATE KEY") and PKCS#8 ("BEGIN PRIVATE KEY"),
                    either one also encrypted with a passphrase. RSA only.
-      Chain        any number of additional files (PEM bundle, DER, P7B), or resolved
+      Chain        any number of additional files (PEM bundle, DER, P7B in DER or PEM), or resolved
                    automatically from the Windows certificate store and the AIA address
+
+    Building and checking run in Windows PowerShell 5.1 and PowerShell 7; the window needs Windows.
+    Relative paths count from the current PowerShell location. A PFX is never written without a
+    password, and an existing file only with -Force.
 
     The result works anywhere a PFX is expected - IIS, Exchange, a load balancer, a Java keystore
     conversion, an appliance upload.
@@ -23,35 +27,92 @@
     Enhanced Key Usage, chain, signature algorithm and - most important - whether the Subject
     Alternative Name exists and contains the CN. The same SAN check runs when a PFX is built.
 
-.PARAMETER CertPath      the certificate (leaf)
-.PARAMETER KeyPath       the private key
-.PARAMETER KeyPassword   passphrase of the key (SecureString), if it is encrypted
-.PARAMETER ChainPath     additional files holding intermediate/root certificates
-.PARAMETER OutPath       the PFX file to write
-.PARAMETER PfxPassword   password for the PFX (SecureString); with -TestPfx the password of the PFX to check
-.PARAMETER AutoChain     resolve missing chain links via store/AIA (default: on)
-.PARAMETER IncludeRoot   put the root certificate into the PFX as well (default: off, rarely needed)
-.PARAMETER FriendlyName  display name in the certificate store
-.PARAMETER TestPfx       check this existing PFX file instead of building one
-.PARAMETER WarnDays      with -TestPfx: warn when the certificate expires within this many days (default 30)
-.PARAMETER Gui           force the window
+.PARAMETER CertPath
+    The certificate (leaf). PEM or DER, .p7b (DER or PEM), or a file holding leaf plus chain.
+    Relative paths count from the current PowerShell location.
+
+.PARAMETER KeyPath
+    The private key: PKCS#1 or PKCS#8, PEM or DER, also encrypted. RSA only.
+
+.PARAMETER KeyPassword
+    Passphrase of the private key (SecureString), if it is encrypted.
+
+.PARAMETER ChainPath
+    Additional files holding intermediate and root certificates. With -TestPfx: certificates the
+    check may use to build the chain, for example the root of a private CA that this machine does
+    not trust.
+
+.PARAMETER OutPath
+    The PFX file to write. An existing file is only overwritten with -Force.
+
+.PARAMETER PfxPassword
+    Password for the new PFX (SecureString). Without it the tool asks twice; with nobody to ask it
+    stops. An empty password is refused. With -TestPfx: the password of the PFX to check.
+
+.PARAMETER AutoChain
+    Resolve missing chain links via certificate store and AIA download (default: on).
+
+.PARAMETER NoAutoChain
+    Switches AutoChain off; works with powershell.exe -File, where -AutoChain $false cannot be passed.
+
+.PARAMETER IncludeRoot
+    Put the root certificate into the PFX as well (default: off, rarely needed).
+
+.PARAMETER FriendlyName
+    Display name in the certificate store (default: the CN).
+
+.PARAMETER Force
+    Overwrite an existing file at -OutPath.
+
+.PARAMETER TestPfx
+    Check this existing PFX file instead of building one. Exit code 0 = OK, 2 = WARN, 1 = ERROR
+    or aborted.
+
+.PARAMETER WarnDays
+    With -TestPfx: warn when the certificate expires within this many days (default 30).
+
+.PARAMETER Gui
+    Open the window (also the default without parameters).
 
 .EXAMPLE
     .\New-PfxFile.ps1
-    .\New-PfxFile.ps1 -CertPath mail.cer -KeyPath mail.key -OutPath mail.pfx -PfxPassword (Read-Host -AsSecureString)
-    .\New-PfxFile.ps1 -TestPfx C:\Temp\mail.contoso.com.pfx
+
+    Opens the window with the tabs "Build PFX" and "Check existing PFX".
+
+.EXAMPLE
+    .\New-PfxFile.ps1 -CertPath mail.cer -KeyPath mail.key -ChainPath intermediate.cer -OutPath mail.pfx
+
+    Builds mail.pfx and asks twice for its password.
+
+.EXAMPLE
+    .\New-PfxFile.ps1 -CertPath mail.cer -KeyPath mail.key -OutPath mail.pfx -PfxPassword (Read-Host -AsSecureString) -NoAutoChain -Force
+
+    Without a question: password given, no AIA download, an existing mail.pfx is replaced.
+
+.EXAMPLE
+    .\New-PfxFile.ps1 -TestPfx C:\Temp\mail.contoso.com.pfx -WarnDays 60
+
+    Checks an existing PFX, asks for its password; $LASTEXITCODE is 0, 2 or 1.
+
+.EXAMPLE
+    $r = .\New-PfxFile.ps1 -TestPfx .\mail.pfx -PfxPassword $pw -ChainPath .\root.cer
+    $r.Results | Where-Object Status -ne 'OK' | Format-Table Check, Status, Message, Fix -Wrap
+
+    Check with the root of a private CA, then list everything that is not OK.
 #>
 [CmdletBinding(DefaultParameterSetName = 'Gui')]
 param(
     [Parameter(ParameterSetName = 'Cli', Mandatory = $true)] [string]$CertPath,
     [Parameter(ParameterSetName = 'Cli', Mandatory = $true)] [string]$KeyPath,
     [Parameter(ParameterSetName = 'Cli')] [securestring]$KeyPassword,
-    [Parameter(ParameterSetName = 'Cli')] [string[]]$ChainPath = @(),
+    [Parameter(ParameterSetName = 'Cli')] [Parameter(ParameterSetName = 'Test')] [string[]]$ChainPath = @(),
     [Parameter(ParameterSetName = 'Cli', Mandatory = $true)] [string]$OutPath,
     [Parameter(ParameterSetName = 'Cli')] [Parameter(ParameterSetName = 'Test')] [securestring]$PfxPassword,
     [Parameter(ParameterSetName = 'Cli')] [bool]$AutoChain = $true,
+    [Parameter(ParameterSetName = 'Cli')] [switch]$NoAutoChain,
     [Parameter(ParameterSetName = 'Cli')] [switch]$IncludeRoot,
     [Parameter(ParameterSetName = 'Cli')] [string]$FriendlyName,
+    [Parameter(ParameterSetName = 'Cli')] [switch]$Force,
     [Parameter(ParameterSetName = 'Test', Mandatory = $true)] [string]$TestPfx,
     [Parameter(ParameterSetName = 'Test')] [ValidateRange(0, 3650)] [int]$WarnDays = 30,
     [Parameter(ParameterSetName = 'Gui')] [switch]$Gui
@@ -161,7 +222,54 @@ function Get-PemBlocks {
     return $blocks
 }
 
-function Read-FileBytes { param([string]$Path) return ,([IO.File]::ReadAllBytes($Path)) }
+function Read-FileBytes { param([string]$Path) return ,([IO.File]::ReadAllBytes((Resolve-ToolPath $Path))) }
+
+function Resolve-ToolPath {
+    <#
+      Relative paths count from the current PowerShell location. [IO.File] would resolve them against
+      the process directory ([Environment]::CurrentDirectory), which Set-Location does not change.
+    #>
+    param([string]$Path)
+    if (-not $Path) { return $Path }
+    return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+}
+
+function Test-ToolInteractive {
+    <# Is there someone to ask? Not in a -NonInteractive host and not without a user session. #>
+    if (-not [Environment]::UserInteractive) { return $false }
+    return -not @([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^-NonI' }).Count
+}
+
+function Get-NewPfxPassword {
+    <#
+      The password for a new PFX: the given one, otherwise asked twice. Never empty - the window
+      refuses that too. With nobody to ask, it stops instead of writing an unprotected PFX.
+    #>
+    param([securestring]$Password, [bool]$Given, [bool]$Interactive = (Test-ToolInteractive))
+    if ($Given) {
+        if (-not $Password -or $Password.Length -eq 0) {
+            throw 'An empty PFX password is refused - almost every importer insists on one. Give a password with -PfxPassword.'
+        }
+        return $Password
+    }
+    if (-not $Interactive) {
+        throw 'No PFX password given and nobody to ask: pass it with -PfxPassword (Read-Host -AsSecureString). Nothing was written.'
+    }
+    for ($try = 0; $try -lt 3; $try++) {
+        $first = Read-Host -AsSecureString 'Password for the new PFX'
+        if (-not $first -or $first.Length -eq 0) { Write-Step 'An empty password is refused.' WARN; continue }
+        $second = Read-Host -AsSecureString 'Repeat the password'
+        if ((ConvertFrom-SecureStringPlain $first) -ceq (ConvertFrom-SecureStringPlain $second)) { return $first }
+        Write-Step 'The two passwords do not match.' WARN
+    }
+    throw 'No PFX password set - nothing was written.'
+}
+
+function Get-ExitCode {
+    <# Exit code of a check: 0 OK, 2 WARN, 1 ERROR (1 is also every abort). #>
+    param([string]$Status)
+    switch ($Status) { 'OK' { 0 } 'WARN' { 2 } default { 1 } }
+}
 
 function Test-IsTextFile {
     param([byte[]]$Bytes)
@@ -262,7 +370,7 @@ function Invoke-SymmetricDecrypt {
         $dec = $alg.CreateDecryptor()
         try { return ,($dec.TransformFinalBlock($Data, 0, $Data.Length)) } finally { $dec.Dispose() }
     } catch [Security.Cryptography.CryptographicException] {
-        throw 'The private key could not be decrypted - the passphrase is most likely wrong.'
+        throw 'The private key could not be decrypted - the passphrase (-KeyPassword) is most likely wrong.'
     } finally { $alg.Dispose() }
 }
 
@@ -309,7 +417,8 @@ function ConvertFrom-Pkcs8 {
     $algItems = @(Get-DerSequenceItems -SequenceContent $it[1].Value)
     $oid = ConvertFrom-DerOid $algItems[0].Value
     if ($oid -ne '1.2.840.113549.1.1.1') {
-        throw "The key is not an RSA key (OID $oid). This tool supports RSA only."
+        $kind = if ($oid -eq '1.2.840.10045.2.1') { 'an EC (ECDSA) key' } else { "not an RSA key (OID $oid)" }
+        throw "The private key is $kind. This tool supports RSA keys only."
     }
     return (ConvertFrom-Pkcs1 -Der $it[2].Value)
 }
@@ -317,7 +426,7 @@ function ConvertFrom-Pkcs8 {
 function ConvertFrom-EncryptedPkcs8 {
     <# EncryptedPrivateKeyInfo using PBES2 (PBKDF2 + AES/3DES-CBC) -> RSAParameters #>
     param([byte[]]$Der, [byte[]]$Password)
-    if (-not $Password) { throw 'The private key is encrypted - please supply the passphrase.' }
+    if (-not $Password) { throw 'The private key is encrypted - give its passphrase with -KeyPassword (in the window: Passphrase).' }
     $seq = Read-DerTlv -Data $Der -Offset 0
     $it  = @(Get-DerSequenceItems -SequenceContent $seq.Value)
     $algItems = @(Get-DerSequenceItems -SequenceContent $it[0].Value)
@@ -356,7 +465,8 @@ function Import-PrivateKey {
       Handles PKCS#1 and PKCS#8, encrypted or not.
     #>
     param([string]$Path, [securestring]$Password)
-    if (-not (Test-Path -LiteralPath $Path)) { throw "Key file not found: $Path" }
+    $Path = Resolve-ToolPath $Path
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Key file not found: $Path" }
     $raw = Read-FileBytes $Path
     $pw  = Get-PasswordBytes $Password
 
@@ -376,10 +486,12 @@ function Import-PrivateKey {
     }
 
     switch -Regex ($keyBlock.Label) {
+        '^EC PRIVATE KEY$' { throw 'The private key is an EC (ECDSA) key. This tool supports RSA keys only.' }
+        '^(DSA|OPENSSH) PRIVATE KEY$' { throw "The private key is a $($keyBlock.Label -replace ' PRIVATE KEY$') key. This tool supports RSA keys only (PKCS#1 or PKCS#8)." }
         'ENCRYPTED PRIVATE KEY' { return (ConvertFrom-EncryptedPkcs8 -Der $keyBlock.Bytes -Password $pw) }
         'RSA PRIVATE KEY' {
             if ($keyBlock.Headers.ContainsKey('DEK-Info')) {
-                if (-not $pw) { throw 'The private key is encrypted - please supply the passphrase.' }
+                if (-not $pw) { throw 'The private key is encrypted - give its passphrase with -KeyPassword (in the window: Passphrase).' }
                 $parts = $keyBlock.Headers['DEK-Info'] -split ','
                 $info  = Get-CipherInfo $parts[0].Trim()
                 $iv    = [byte[]]( ($parts[1].Trim() -split '(..)' | Where-Object { $_ }) | ForEach-Object { [Convert]::ToByte($_, 16) } )
@@ -400,17 +512,25 @@ function Import-PrivateKey {
 function Import-Certificates {
     <# Reads every certificate in a file: PEM (bundle too), DER or PKCS#7 (.p7b). #>
     param([string]$Path)
-    if (-not (Test-Path -LiteralPath $Path)) { throw "File not found: $Path" }
+    $Path = Resolve-ToolPath $Path
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "File not found: $Path" }
     $raw = Read-FileBytes $Path
     $certs = @()
     if (Test-IsTextFile $raw) {
-        foreach ($b in (Get-PemBlocks -Text ([Text.Encoding]::UTF8.GetString($raw)))) {
+        $blocks = @(Get-PemBlocks -Text ([Text.Encoding]::UTF8.GetString($raw)))
+        foreach ($b in $blocks) {
             if ($b.Label -match 'CERTIFICATE' -and $b.Label -notmatch 'REQUEST') {
                 $certs += New-Object Security.Cryptography.X509Certificates.X509Certificate2(, $b.Bytes)
+            } elseif ($b.Label -eq 'PKCS7' -or $b.Label -eq 'CMS') {
+                # PEM coded .p7b (openssl crl2pkcs7): the block holds the same DER a binary .p7b has.
+                $coll = New-Object Security.Cryptography.X509Certificates.X509Certificate2Collection
+                $coll.Import($b.Bytes)
+                $certs += @($coll)
             }
         }
         if ($certs.Count) { return $certs }
-        throw "No certificate found in $([IO.Path]::GetFileName($Path))."
+        $found = if ($blocks.Count) { "found: $(($blocks | ForEach-Object Label) -join ', ')" } else { 'no PEM block at all' }
+        throw "No certificate found in $([IO.Path]::GetFileName($Path)) ($found)."
     }
     # DER or PKCS#7
     try {
@@ -486,8 +606,25 @@ function Resolve-CertificateChain {
         Intermediates = $inter
         Root          = $root
         Complete      = (-not ($statuses -contains 'PartialChain'))
+        # Where an incomplete chain stops: 'Intermediate' - not even the issuer of the leaf was found,
+        # so an intermediate is missing for sure. 'RootUnknown' - at least one intermediate is there and
+        # only the issuer of the topmost one is unknown here; normally that is a root CA this machine
+        # does not trust (private CA). 'None' - complete.
+        Gap           = $(if (-not ($statuses -contains 'PartialChain')) { 'None' } elseif ($inter.Count) { 'RootUnknown' } else { 'Intermediate' })
+        Top           = $(if ($inter.Count) { $inter[-1] } else { $Leaf })
         Status        = $statuses
         AiaUrls       = @(Get-AiaUrls -Certificate $Leaf)
+    }
+}
+
+function Write-ChainGap {
+    <# Log line for an incomplete chain, while building and in "Check only". #>
+    param($Chain)
+    if ($Chain.Gap -eq 'Intermediate') {
+        Write-Step "The chain is incomplete - the issuer of the certificate ('$($Chain.Top.Issuer)') is missing: add the intermediate with -ChainPath (window: Chain). Servers bind such a certificate anyway, but clients reject it." WARN
+    } elseif ($Chain.Gap -eq 'RootUnknown') {
+        Write-Step ("The issuer of '$($Chain.Top.Subject)' ('$($Chain.Top.Issuer)') is not known on this machine. Normally that is the root CA " +
+            '(for example a private CA not trusted here): then nothing is missing, the root stays out of the PFX anyway. If it is another intermediate, add it with -ChainPath.') INFO
     }
 }
 
@@ -596,12 +733,31 @@ function Test-CertificateSan {
     return New-CheckResult 'SAN' 'OK' "The CN $cnText is in the SAN$extra. SAN: $sanText."
 }
 
+function Get-WildcardApexHint {
+    <#
+      A note, no verdict: *.domain.tld in the SAN without domain.tld itself.
+      RFC 9525, 6.3: "A wildcard in a presented identifier can only match one label in a reference
+      identifier." and 7.1 (wildcard certificates): https://www.rfc-editor.org/rfc/rfc9525#section-6.3
+      https://www.rfc-editor.org/rfc/rfc9525#section-7.1
+    #>
+    param($Certificate)
+    $dns = @((Get-CertificateSan -Certificate $Certificate).Dns)
+    foreach ($w in @($dns | Where-Object { $_.StartsWith('*.') })) {
+        $apex = $w.Substring(2)
+        if (@($dns | Where-Object { $_ -ieq $apex }).Count) { continue }
+        $one = "mail.$apex"
+        New-CheckResult 'SAN' 'INFO' ("$w covers exactly one label ($one), not $apex itself and not a.b.$apex. " +
+            "Add $apex to the SAN only if a service is reached under the bare domain.")
+    }
+}
+
 function Write-SanCheck {
     <# The SAN check while building or in "Check only": logged at once, the result goes back to the caller. #>
     param($Certificate)
     $r = Test-CertificateSan -Certificate $Certificate
     Write-Step $r.Message $r.Status
     if ($r.Fix -and $r.Status -ne 'OK') { Write-Step "  -> $($r.Fix)" WARN }
+    foreach ($h in @(Get-WildcardApexHint -Certificate $Certificate)) { Write-Step $h.Message INFO }
     return $r
 }
 
@@ -713,17 +869,17 @@ function Test-PfxChain {
     $inPfx = @($Others | ForEach-Object { $_.Thumbprint })
     $notIn = @($res.Intermediates | Where-Object { $inPfx -notcontains $_.Thumbprint })
     $fix = 'Build the PFX again with this tool: it adds the intermediates (chain file, certificate store or AIA download).'
-    if (-not $res.Complete) {
-        $top = @(@($Leaf) + @($res.Intermediates))[-1]
-        if (-not @($res.Intermediates).Count) {
-            return New-CheckResult 'Chain' 'WARN' "The PFX holds no intermediate, and the issuer '$($Leaf.Issuer)' is not on this machine either. Clients then cannot build the chain." $fix
-        }
-        return New-CheckResult 'Chain' 'WARN' ("The chain ends at '$($top.Subject)'; its issuer '$($top.Issuer)' is neither in the PFX nor on this machine. " +
-            'If that is a root the clients trust, all is well; if it is an intermediate, it is missing.') $fix
+    if ($res.Gap -eq 'Intermediate') {
+        return New-CheckResult 'Chain' 'WARN' "The PFX holds no intermediate, and the issuer '$($Leaf.Issuer)' is not on this machine either. Clients then cannot build the chain." $fix
     }
     if ($notIn.Count) {
         return New-CheckResult 'Chain' 'WARN' ("Intermediate(s) NOT in the PFX: $(($notIn | ForEach-Object { $_.Subject }) -join '; '). " +
             'This machine found them elsewhere, but a server sends only what the PFX brings along.') $fix
+    }
+    if ($res.Gap -eq 'RootUnknown') {
+        return New-CheckResult 'Chain' 'INFO' ("$(@($res.Intermediates).Count) intermediate(s) in the PFX. The issuer of '$($res.Top.Subject)' ('$($res.Top.Issuer)') " +
+            'is not known on this machine - normally the root CA, which does not belong into the PFX; the clients have to trust it. ' +
+            'To confirm, give the root certificate with -ChainPath (window: Root / chain).')
     }
     $rootText = if ($res.Root) { "root '$($res.Root.Subject)'" } else { 'no root' }
     return New-CheckResult 'Chain' 'OK' "Complete: $(@($res.Intermediates).Count) intermediate(s) in the PFX, $rootText."
@@ -776,13 +932,16 @@ function Test-PfxFile {
     <# Opens a PFX, runs every check, logs it and returns a summary object with the single results. #>
     param([string]$Path, [securestring]$Password, [int]$WarnDays = 30, $ExtraCertificates = @())
     Write-Step "PFX check $script:Version" STEP
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "PFX file not found: $Path" }
-    $full = (Resolve-Path -LiteralPath $Path).ProviderPath
+    $full = Resolve-ToolPath $Path
+    if (-not $full -or -not (Test-Path -LiteralPath $full -PathType Leaf)) { throw "PFX file not found: $Path" }
     $coll = New-Object Security.Cryptography.X509Certificates.X509Certificate2Collection
     try {
         # Plain text on purpose - see ConvertFrom-SecureStringPlain for why.
         $coll.Import([IO.File]::ReadAllBytes($full), (ConvertFrom-SecureStringPlain $Password), 'EphemeralKeySet')
     } catch {
+        if (-not $Password -or $Password.Length -eq 0) {
+            throw "The PFX could not be opened without a password - give it with -PfxPassword (window: PFX password). If it really has none, the file is not a PFX or is damaged. ($($_.Exception.Message))"
+        }
         throw "The PFX could not be opened - most likely the password is wrong, or the file is not a PFX. ($($_.Exception.Message))"
     }
     $all = @($coll)
@@ -802,6 +961,7 @@ function Test-PfxFile {
     $results += @(Test-PfxChain -Leaf $leaf -Others $others -ExtraCertificates $ExtraCertificates)
     $results += @(Test-SignatureAlgorithm -Leaf $leaf -Others $others)
     $results += @(Test-CertificateSan -Certificate $leaf)
+    $results += @(Get-WildcardApexHint -Certificate $leaf)
     $results += @(Get-ExchangeSmtpHint -Certificate $leaf)
 
     foreach ($r in $results) {
@@ -810,9 +970,14 @@ function Test-PfxFile {
     }
     $status = if (@($results | Where-Object Status -eq 'ERROR').Count) { 'ERROR' }
               elseif (@($results | Where-Object Status -eq 'WARN').Count) { 'WARN' } else { 'OK' }
+    $sanBad = @($results | Where-Object { $_.Check -eq 'SAN' -and $_.Status -ne 'OK' }).Count -gt 0
     $summary = switch ($status) {
         'ERROR' { 'Result: NOT usable as it is - see the ERROR lines.' }
-        'WARN'  { 'Result: usable, but see the WARN lines.' }
+        'WARN'  {
+            # A missing SAN is not a matter of taste: clients reject the certificate for that name.
+            if ($sanBad) { 'Result: WARN - clients reject this certificate for its CN (see SAN); it has to be requested again with the name in the SAN.' }
+            else { 'Result: usable, but see the WARN lines.' }
+        }
         default { 'Result: everything checked is fine.' }
     }
     Write-Step $summary $(if ($status -eq 'OK') { 'OK' } else { $status })
@@ -827,13 +992,32 @@ function Test-PfxFile {
 function New-PfxBytes {
     <#
       Builds the PFX: leaf with its private key plus the chain certificates.
-      The key is briefly placed into a named CSP container - on .NET Framework that is the only
-      way to export a PFX carrying a private key - and removed again afterwards.
+      Windows PowerShell 5.1: the key is briefly placed into a named CSP container - on .NET
+      Framework that is the only way to export a PFX carrying a private key - and removed again
+      afterwards. PowerShell 7: CopyWithPrivateKey, nothing is stored.
     #>
     param(
         $Leaf, [Security.Cryptography.RSAParameters]$KeyParameters, $ChainCerts = @(),
         [securestring]$Password, [string]$FriendlyName
     )
+    # Plain text on purpose - see ConvertFrom-SecureStringPlain for why.
+    $plain = ConvertFrom-SecureStringPlain $Password
+    if ($PSVersionTable.PSEdition -eq 'Core') {
+        # PowerShell 7 (.NET): no CAPI container and no PrivateKey setter there, but CopyWithPrivateKey
+        # gives a certificate with an ephemeral key that Export can write.
+        $rsa = [Security.Cryptography.RSA]::Create()
+        try {
+            $rsa.ImportParameters($KeyParameters)
+            $public = New-Object Security.Cryptography.X509Certificates.X509Certificate2(, $Leaf.RawData)
+            $withKey = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::CopyWithPrivateKey($public, $rsa)
+            # A friendly name can only be set on Windows; elsewhere .NET refuses it.
+            if ($FriendlyName -and $IsWindows) { $withKey.FriendlyName = $FriendlyName }
+            $coll = New-Object Security.Cryptography.X509Certificates.X509Certificate2Collection
+            [void]$coll.Add($withKey)
+            foreach ($c in $ChainCerts) { if ($c) { [void]$coll.Add($c) } }
+            return ,($coll.Export([Security.Cryptography.X509Certificates.X509ContentType]::Pkcs12, $plain))
+        } finally { $rsa.Dispose() }
+    }
     $csp = New-Object Security.Cryptography.CspParameters
     $csp.KeyContainerName = "PfxBuild-" + [Guid]::NewGuid().ToString('N')
     $csp.KeyNumber = 1                       # AT_KEYEXCHANGE
@@ -848,9 +1032,6 @@ function New-PfxBytes {
         $coll = New-Object Security.Cryptography.X509Certificates.X509Certificate2Collection
         [void]$coll.Add($withKey)
         foreach ($c in $ChainCerts) { if ($c) { [void]$coll.Add($c) } }
-
-        # Plain text on purpose - see ConvertFrom-SecureStringPlain for why.
-        $plain = ConvertFrom-SecureStringPlain $Password
         return ,($coll.Export([Security.Cryptography.X509Certificates.X509ContentType]::Pkcs12, $plain))
     } finally {
         # do not leave the key container behind on the machine
@@ -863,9 +1044,20 @@ function New-PfxFromFiles {
     param(
         [string]$CertPath, [string]$KeyPath, [securestring]$KeyPassword,
         [string[]]$ChainPath = @(), [string]$OutPath, [securestring]$PfxPassword,
-        [bool]$AutoChain = $true, [bool]$IncludeRoot = $false, [string]$FriendlyName
+        [bool]$AutoChain = $true, [bool]$IncludeRoot = $false, [string]$FriendlyName, [switch]$Force
     )
     Write-Step "PFX builder $script:Version" STEP
+    # Never a PFX without password: it would hand out the private key to anyone who gets the file.
+    if (-not $PfxPassword -or $PfxPassword.Length -eq 0) {
+        throw 'No PFX password: give a non-empty password with -PfxPassword. A PFX without one hands out the private key to anyone who has the file.'
+    }
+    $OutPath = Resolve-ToolPath $OutPath
+    if (-not $OutPath) { throw 'No target file given (-OutPath).' }
+    if ((Test-Path -LiteralPath $OutPath -PathType Leaf) -and -not $Force) {
+        throw "The file $OutPath already exists. Choose another name, or overwrite it with -Force."
+    }
+    $outDir = Split-Path -Parent $OutPath
+    if ($outDir -and -not (Test-Path -LiteralPath $outDir -PathType Container)) { throw "The target folder does not exist: $outDir" }
 
     # 1. certificate
     $certs = @(Import-Certificates -Path $CertPath)
@@ -879,6 +1071,9 @@ function New-PfxFromFiles {
     if ($extraFromCertFile.Count) { Write-Step "  The certificate file holds $($extraFromCertFile.Count) more certificate(s) - using them as chain." INFO }
     # The PFX is built anyway - a missing SAN is fixed at the CA, not here - but it must not go unnoticed.
     $sanCheck = Write-SanCheck -Certificate $leaf
+    if ($leaf.PublicKey.Oid.Value -ne '1.2.840.113549.1.1.1') {
+        throw "The certificate has a $($leaf.PublicKey.Oid.FriendlyName) key (OID $($leaf.PublicKey.Oid.Value)). This tool supports RSA keys only."
+    }
 
     # 2. private key
     $keyParams = Import-PrivateKey -Path $KeyPath -Password $KeyPassword
@@ -901,7 +1096,7 @@ function New-PfxFromFiles {
     }
     $res = Resolve-CertificateChain -Leaf $leaf -Extra $extra -AutoChain $AutoChain
 
-    if (-not $res.Complete -and $AutoChain -and $res.AiaUrls.Count) {
+    if ($res.Gap -eq 'Intermediate' -and $AutoChain -and $res.AiaUrls.Count) {
         Write-Step "Chain incomplete - downloading the missing intermediate from $($res.AiaUrls[0]) ..." WARN
         try {
             $downloaded = @(Get-CertificateFromUrl -Url $res.AiaUrls[0])
@@ -915,9 +1110,7 @@ function New-PfxFromFiles {
 
     foreach ($c in $res.Intermediates) { Write-Step "Chain: $($c.Subject)" OK }
     if ($res.Root) { Write-Step "Root: $($res.Root.Subject)$(if (-not $IncludeRoot) { ' (left out of the PFX)' })" INFO }
-    if (-not $res.Complete) {
-        Write-Step 'The chain is incomplete - at least one intermediate is missing. Servers will happily bind such a certificate, but clients will reject it.' WARN
-    }
+    Write-ChainGap -Chain $res
     foreach ($s in ($res.Status | Where-Object { $_ -ne 'NoError' })) { Write-Step "Chain note: $s" INFO }
 
     # 5. write it
@@ -1060,14 +1253,24 @@ function Show-Gui {
     $nDays.Minimum = 0; $nDays.Maximum = 3650; $nDays.Value = 30
     $lDays2 = New-Object Windows.Forms.Label
     $lDays2.Text = 'days before it expires'; $lDays2.Location = New-Object Drawing.Point(226, 84); $lDays2.Size = New-Object Drawing.Size(300, 20)
+    $lTestCh = New-Object Windows.Forms.Label
+    $lTestCh.Text = 'Root / chain'; $lTestCh.Location = New-Object Drawing.Point(24, 116); $lTestCh.Size = New-Object Drawing.Size(120, 20)
+    $tTestCh = New-Object Windows.Forms.TextBox
+    $tTestCh.Location = New-Object Drawing.Point(148, 112); $tTestCh.Size = New-Object Drawing.Size(600, 23); $tTestCh.Anchor = 'Top,Left,Right'
+    $bTestCh = New-Object Windows.Forms.Button
+    $bTestCh.Text = '...'; $bTestCh.Location = New-Object Drawing.Point(754, 111); $bTestCh.Size = New-Object Drawing.Size(36, 25); $bTestCh.Anchor = 'Top,Right'
+    $lTestChHint = New-Object Windows.Forms.Label
+    $lTestChHint.Text = 'optional: the root of a private CA that this machine does not trust'; $lTestChHint.ForeColor = 'DimGray'
+    $lTestChHint.Location = New-Object Drawing.Point(148, 138); $lTestChHint.Size = New-Object Drawing.Size(600, 20)
     $bTest = New-Object Windows.Forms.Button
-    $bTest.Text = 'Check PFX'; $bTest.Location = New-Object Drawing.Point(148, 116); $bTest.Size = New-Object Drawing.Size(140, 30)
+    $bTest.Text = 'Check PFX'; $bTest.Location = New-Object Drawing.Point(148, 164); $bTest.Size = New-Object Drawing.Size(140, 30)
     $lTestHint = New-Object Windows.Forms.Label
     $lTestHint.Text = ('Checks private key, key size, validity, Enhanced Key Usage, chain, signature algorithm and whether the ' +
         'Subject Alternative Name contains the CN. Each point says OK, WARN or ERROR and what to do. The file is only read.')
-    $lTestHint.ForeColor = 'DimGray'; $lTestHint.Location = New-Object Drawing.Point(148, 158); $lTestHint.Size = New-Object Drawing.Size(640, 60)
+    $lTestHint.ForeColor = 'DimGray'; $lTestHint.Location = New-Object Drawing.Point(148, 204); $lTestHint.Size = New-Object Drawing.Size(640, 60)
     $lTestHint.Anchor = 'Top,Left,Right'
-    $pgTest.Controls.AddRange(@($lTest, $tTest, $bTestFile, $lTestPw, $tTestPw, $lDays, $nDays, $lDays2, $bTest, $lTestHint))
+    $pgTest.Controls.AddRange(@($lTest, $tTest, $bTestFile, $lTestPw, $tTestPw, $lDays, $nDays, $lDays2,
+                                $lTestCh, $tTestCh, $bTestCh, $lTestChHint, $bTest, $lTestHint))
 
     # Status line below the tabs, the same for both.
     $lState = New-Object Windows.Forms.Label
@@ -1131,6 +1334,10 @@ function Show-Gui {
         if ($p) { $tCh.Text = ($p -join '; ') }
     })
 
+    $bTestCh.Add_Click({
+        $p = Select-File -Filter $fCert -Multi
+        if ($p) { $tTestCh.Text = ($p -join '; ') }
+    })
     $bTestFile.Add_Click({
         $p = Select-File -Filter 'PFX (*.pfx;*.p12)|*.pfx;*.p12|All files (*.*)|*.*'
         if ($p) { $tTest.Text = $p }
@@ -1152,6 +1359,15 @@ function Show-Gui {
             if ($tPp.Text -ne $tPp2.Text) { Add-Log 'The two PFX passwords do not match.' 'ERROR'; return }
             if (-not $tPp.Text) { Add-Log 'A PFX without a password can be built, but almost every importer insists on one. Please set it.' 'ERROR'; return }
         }
+        # The save dialog asks before overwriting; a typed path gets the same question here.
+        $overwrite = $false
+        if ($Mode -eq 'Build' -and (Test-Path -LiteralPath $out -PathType Leaf)) {
+            $answer = [Windows.Forms.MessageBox]::Show("$out already exists. Overwrite it?", 'Build a PFX file', 'YesNo', 'Warning', 'Button2')
+            if ($answer -ne 'Yes') { Add-Log 'Not overwritten - choose another file name.' 'INFO'; return }
+            $overwrite = $true
+        }
+        $testChain = @()
+        if ($tTestCh.Text.Trim()) { $testChain = @($tTestCh.Text -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
 
         $script:Busy = $true
         $script:BtnRun.Enabled = $false; $script:BtnCheck.Enabled = $false; $script:BtnTest.Enabled = $false
@@ -1170,6 +1386,7 @@ function Show-Gui {
             Cert = $cert; Key = $key; KeyPw = $tKp.Text; Out = $out; PfxPw = $tPp.Text
             Chain = $chainFiles; Auto = $cAuto.Checked; Root = $cRoot.Checked; OnlyCheck = $OnlyCheck
             Mode = $Mode; TestPfx = $testFile; TestPw = $tTestPw.Text; WarnDays = [int]$nDays.Value
+            TestChain = $testChain; Force = $overwrite
         })
         $ps = [powershell]::Create()
         $ps.Runspace = $rs
@@ -1187,7 +1404,9 @@ function Show-Gui {
             $toSec = { param($s) if ($s) { ConvertTo-SecureString $s -AsPlainText -Force } else { $null } }
             try {
                 if ($Job.Mode -eq 'TestPfx') {
-                    $result = Test-PfxFile -Path $Job.TestPfx -Password (& $toSec $Job.TestPw) -WarnDays $Job.WarnDays
+                    $extra = @()
+                    foreach ($chainFile in $Job.TestChain) { $extra += @(Import-Certificates -Path $chainFile) }
+                    $result = Test-PfxFile -Path $Job.TestPfx -Password (& $toSec $Job.TestPw) -WarnDays $Job.WarnDays -ExtraCertificates $extra
                 } elseif ($Job.OnlyCheck) {
                     $certs = @(Import-Certificates -Path $Job.Cert)
                     $leaf = Select-LeafCertificate -Certificates $certs
@@ -1207,12 +1426,11 @@ function Show-Gui {
                     $res = Resolve-CertificateChain -Leaf $leaf -Extra $extra -AutoChain $Job.Auto
                     foreach ($c in $res.Intermediates) { Write-Step "Chain: $($c.Subject)" OK }
                     if ($res.Root) { Write-Step "Root: $($res.Root.Subject)" INFO }
-                    if (-not $res.Complete) { Write-Step 'Chain incomplete - an intermediate is missing.' WARN }
-                    else { Write-Step 'Chain complete.' OK }
+                    if ($res.Complete) { Write-Step 'Chain complete.' OK } else { Write-ChainGap -Chain $res }
                 } else {
                     $result = New-PfxFromFiles -CertPath $Job.Cert -KeyPath $Job.Key -KeyPassword (& $toSec $Job.KeyPw) `
                         -ChainPath $Job.Chain -OutPath $Job.Out -PfxPassword (& $toSec $Job.PfxPw) `
-                        -AutoChain $Job.Auto -IncludeRoot $Job.Root
+                        -AutoChain $Job.Auto -IncludeRoot $Job.Root -Force:$Job.Force
                 }
             } catch { $err = $_.Exception.Message }
             [pscustomobject]@{ Messages = $msgs; Result = $result; Error = $err }
@@ -1277,17 +1495,31 @@ function Show-Gui {
 #endregion
 
 # ----------------------------------------------------------------- Entry point
-if ($PSCmdlet.ParameterSetName -eq 'Test') {
-    if (-not $PSBoundParameters.ContainsKey('PfxPassword') -and [Environment]::UserInteractive -and
-        -not ([Environment]::GetCommandLineArgs() -match '^-NonI')) {
-        $PfxPassword = Read-Host -AsSecureString 'PFX password (Enter if it has none)'
+# Exit code: 0 done (check: OK), 2 check found WARN, 1 check found ERROR or the run was aborted -
+# also with powershell.exe -File, where an exception alone would not say so reliably.
+$exitCode = 0
+try {
+    if ($PSCmdlet.ParameterSetName -eq 'Test') {
+        if (-not $PSBoundParameters.ContainsKey('PfxPassword') -and (Test-ToolInteractive)) {
+            $PfxPassword = Read-Host -AsSecureString 'PFX password (Enter if it has none)'
+        }
+        $extra = @()
+        foreach ($p in $ChainPath) { if ($p) { $extra += @(Import-Certificates -Path $p) } }
+        $r = Test-PfxFile -Path $TestPfx -Password $PfxPassword -WarnDays $WarnDays -ExtraCertificates $extra
+        $r
+        $exitCode = Get-ExitCode $r.Status
+    } elseif ($PSCmdlet.ParameterSetName -eq 'Cli') {
+        $pw = Get-NewPfxPassword -Password $PfxPassword -Given $PSBoundParameters.ContainsKey('PfxPassword')
+        $r = New-PfxFromFiles -CertPath $CertPath -KeyPath $KeyPath -KeyPassword $KeyPassword `
+                -ChainPath $ChainPath -OutPath $OutPath -PfxPassword $pw `
+                -AutoChain ($AutoChain -and -not $NoAutoChain) -IncludeRoot $IncludeRoot.IsPresent `
+                -FriendlyName $FriendlyName -Force:$Force
+        $r
+    } else {
+        Show-Gui
     }
-    Test-PfxFile -Path $TestPfx -Password $PfxPassword -WarnDays $WarnDays
-} elseif ($PSCmdlet.ParameterSetName -eq 'Cli') {
-    $r = New-PfxFromFiles -CertPath $CertPath -KeyPath $KeyPath -KeyPassword $KeyPassword `
-            -ChainPath $ChainPath -OutPath $OutPath -PfxPassword $PfxPassword `
-            -AutoChain $AutoChain -IncludeRoot $IncludeRoot.IsPresent -FriendlyName $FriendlyName
-    $r
-} else {
-    Show-Gui
+} catch {
+    Write-Step $_.Exception.Message ERROR
+    $exitCode = 1
 }
+exit $exitCode

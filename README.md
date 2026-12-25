@@ -15,7 +15,7 @@ Werkzeug, jeder für sich lauffähig, ohne Installation.
 | Frei/Gebucht fehlt zwischen on-premises und Exchange Online | [ExchangeTester](ExchangeTester/) zeigt, in welche Richtung; danach [HybridFreeBusyCheck](HybridFreeBusyCheck/) auf dem Server | [laden](../../releases?q=ExchangeTester&expanded=true) |
 | Zertifikat regelmäßig erneuern oder ein PFX auf alle Server verteilen | [AcmeExchange](AcmeExchange/) | [laden](../../releases?q=AcmeExchange&expanded=true) |
 | Ein PFX auf einem Server importieren | [ImportExchangePfx](ImportExchangePfx/) | [laden](../../releases?q=ImportExchangePfx&expanded=true) |
-| Aus Zertifikat und Schlüssel ein PFX bauen, oder ein PFX vor dem Import prüfen (Schlüssel, Kette, SAN) | [CreatePfx](CreatePfx/) | noch kein Release, Skript aus dem Ordner |
+| Aus Zertifikat und Schlüssel ein PFX bauen, oder ein PFX vor dem Import prüfen (Schlüssel, Kette, SAN) | [CreatePfx](CreatePfx/) | [laden](../../releases?q=CreatePfx&expanded=true) |
 | Das neue Zertifikat wird nicht benutzt, das alte lässt sich nicht löschen | [ExchangeCertFix](ExchangeCertFix/) | [laden](../../releases?q=ExchangeCertFix&expanded=true) |
 | Eine Datenbank lässt sich nicht entfernen | [MailboxDatabaseCheck](MailboxDatabaseCheck/) | [laden](../../releases?q=MailboxDatabaseCheck&expanded=true) |
 | Öffentliche Ordner in Postfächer überführen | [PublicFolderMigration](PublicFolderMigration/) | [laden](../../releases?q=PublicFolderMigration&expanded=true) |
