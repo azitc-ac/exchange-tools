@@ -44,12 +44,16 @@ if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
 # Das ist nicht ZIP-konform (die Spec verlangt '/') und laesst Entpacker unter Linux/macOS
 # die Pfade als flache Namen mit Backslash lesen. Darum derselbe Weg wie build/Build-ToolExe.ps1.
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$root = (Resolve-Path -LiteralPath $stage).ProviderPath.TrimEnd('\') + '\'
+# Eintragsnamen relativ zum Stage ueber -Name holen, NICHT per Substring auf $d.FullName:
+# Resolve-Path und FullName koennen 8.3-Kurznamen unterschiedlich darstellen (auf GitHub-
+# Runnern steckt im TEMP-Pfad ein Kurzname wie RUNNER~1), dann schneidet Substring falsch ab.
+# -Name liefert den Pfad relativ zum Stage und ist davon unabhaengig.
 $archive = [IO.Compression.ZipFile]::Open($zip, 'Create')
 try {
-    foreach ($d in @(Get-ChildItem -LiteralPath $stage -Recurse -File -Force | Sort-Object FullName)) {
-        $entry = $d.FullName.Substring($root.Length).Replace('\', '/')
-        $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $d.FullName, $entry, 'Optimal')
+    foreach ($rel in @(Get-ChildItem -LiteralPath $stage -Recurse -File -Force -Name | Sort-Object)) {
+        $full  = Join-Path $stage $rel
+        $entry = $rel.Replace('\', '/')
+        $null  = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $full, $entry, 'Optimal')
     }
 } finally { $archive.Dispose() }
 $zip
