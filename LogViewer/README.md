@@ -73,6 +73,14 @@ Weil die Pfade aus Exchange kommen, stimmen sie auch bei verschobenen Protokolle
 Server werden über die administrative Freigabe des jeweiligen Laufwerks geöffnet – bei einem Protokoll
 auf `C:` als `\\Server\C$\…`, auf einem anderen Laufwerk entsprechend `\\Server\D$\…`.
 
+**Was das ist – und was nicht.** Das sind die rohen SMTP-Unterhaltungen (Send- und Receive-Protokoll:
+jeder Befehl und jede Antwort zwischen den Servern), **nicht** der Zustellstatus je Nachricht. Die
+Frage „wurde diese eine Mail zugestellt oder abgelehnt, und warum" beantwortet das Message-Tracking
+(`Get-MessageTrackingLog`), das LogViewer nicht öffnet. Hinzu kommt: Die SMTP-Protokollierung ist an
+vielen Sende- und Empfangsconnectoren standardmäßig **aus** (`ProtocolLoggingLevel None`) und muss
+erst eingeschaltet werden (`Set-ReceiveConnector`/`Set-SendConnector -ProtocolLoggingLevel Verbose`) –
+sonst sind die Ordner leer oder zeigen nur alte Einträge.
+
 Das geht nur auf einem Exchange-Server oder einem Rechner mit den Exchange-Verwaltungswerkzeugen. Für
 den Zugriff auf die Ordner braucht es in der Regel Administratorrechte. Alles andere funktioniert ohne
 Exchange.

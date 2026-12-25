@@ -59,6 +59,8 @@ Blockt Windows die Datei als „aus dem Internet": `Unblock-File .\Invoke-EopAud
 
 Betroffen sind mit `-Execute` die Richtlinien für Anti-Spam (ein- und ausgehend), Anti-Phishing und Anti-Malware, Safe Links und Safe Attachments (auch für SharePoint, OneDrive und Teams), der Schutz von Prioritätskonten, die globale Quarantänerichtlinie, die automatische Weiterleitung nach extern, die Kennzeichnung externer Absender und der Teams-Schutz. Abschnitte lassen sich mit `-SkipSections` auslassen.
 
+> **Achtung – Safe Links und Safe Attachments sind opt-in.** Diese beiden Teile laufen nur, wenn du einen Richtliniennamen mitgibst (`-SafeLinksPolicy '<Name>'` bzw. `-SafeAttachmentPolicy '<Name>'`). Ohne diese Angabe werden sie bei `-Execute` **übersprungen** – im Protokoll als Zeile „Übersprungen: kein -SafeLinksPolicy angegeben". Gerade mit Business Premium (= Defender für Office 365 Plan 1) sind das zwei der wirksamsten Schutzfunktionen; prüfe nach dem Lauf, dass sie nicht unbeabsichtigt ausgelassen wurden.
+
 Auf dem Rechner entstehen Berichte, Protokoll und Sicherung (siehe Ergebnis). Fehlt das Modul `ExchangeOnlineManagement` oder ist es zu alt, wird es für den angemeldeten Benutzer installiert.
 
 ### Vorschau und Sicherung

@@ -201,6 +201,7 @@ The engine is one script with these modes:
 | Mode           | What it does |
 |----------------|--------------|
 | `-Setup`       | Interactive, re-runnable wizard - **preparation only**. For **Azure**: creates an Entra app registration with a **certificate credential (no secret)** and a least-privilege **DNS TXT Contributor** role scoped to your DNS zone(s); for the other providers it only prepares Exchange and config. Collects Exchange and mail settings and writes `config.json`. It does **not** issue a certificate or register the task - that is `-Renew` and `-InstallTask`. |
+| `-DnsOnly`     | With `-Setup`: prepares the DNS/cloud side and writes `config.json` only (for **Azure** the app registration, certificate credential and DNS role), then stops **before** the Exchange and mail questions. Lets whoever holds the cloud rights do that part; the Exchange settings are added later with `-Setup` again. |
 | `-Renew`       | Runs daily as SYSTEM. Renews when due (Posh-ACME `Submit-Renewal`), or at once if names or DNS provider in the configuration have changed, installs on all configured Exchange servers, verifies with real TLS handshakes, updates connector `TlsCertificateName`, removes the superseded certificate, sends a success mail. Otherwise checks expiry and warns. |
 | `-ForceRenew`  | Force a new certificate now (also re-installs everywhere). |
 | `-PlanOnly`    | With `-Renew`, `-ForceRenew` or `-ImportPfx`: only shows whether a new certificate is needed, on which servers it will be installed and which old ones will be removed. |
@@ -212,6 +213,7 @@ The engine is one script with these modes:
 | `-Status`      | Presented certificates per server (probe) vs. Exchange metadata, names missing in the certificate, active win-acme tasks, connectors, order state, task state. |
 | `-TestMail`    | Send a test notification. |
 | `-InstallTask` | (Re-)register the scheduled task. |
+| `-RemoveTask`  | Remove the scheduled task again - the counterpart to `-InstallTask`. Leaves the certificate on the servers in place. |
 | `-Staging`     | Use the Let's Encrypt staging environment (`-Renew -Staging` for a dry run). A staging certificate is **never installed** on a server, not even by the scheduled task. |
 | `-Teardown`    | **Remove everything the tool created** for a clean slate: Entra app registration + service principal, the role assignment(s) on the zone(s), the custom role, the local auth certificate, the scheduled task, `POSHACME_HOME`, and the state folder (moved aside as a backup). Needs an interactive admin sign-in; add `-Yes` to skip the prompt. The certificate already bound on the Exchange servers is left in place. |
 
