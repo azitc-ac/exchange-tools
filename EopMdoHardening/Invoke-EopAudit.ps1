@@ -95,7 +95,7 @@ param(
 )
 
 # Einzige Stelle für die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.1.0'
+$script:Version = '1.1.1'
 
 # Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
 $script:ToolLanguage = 'de'
@@ -1522,10 +1522,13 @@ if ($null -ne $outPolicies) {
             -ExpectedText 'BlockUser' `
             -Note 'Beide Presets setzen BlockUser. Alert allein stoppt ein kompromittiertes Konto nicht.'
 
+        $forwarding = Get-SafeProperty $p 'AutoForwardingMode'
+        $forwardingRating = 'Kritisch'
+        if ("$forwarding" -eq 'Automatic') { $forwardingRating = 'Verbesserung empfohlen' }
         Test-Value -Id 'ASO-04' -Category 'Anti-Spam outbound' -Check 'Automatische externe Weiterleitungen' `
-            -Scope $n -Actual (Get-SafeProperty $p 'AutoForwardingMode') -Accept @('Automatic','Off') `
-            -ExpectedText 'Automatic (systemgesteuert = aus) oder Off' -FailRating 'Kritisch' `
-            -Note 'Steht dies auf On, ist der häufigste Exfiltrationsweg nach einer Kontokompromittierung offen.'
+            -Scope $n -Actual $forwarding -Accept @('Off') `
+            -ExpectedText 'Off' -FailRating $forwardingRating `
+            -Note 'Automatic kann in älteren Organisationen On bedeuten, deshalb Off ausdrücklich setzen. Vorher gewollte Weiterleitungen erfassen: Off stoppt auch sie, Ausnahmen gehören in eine eigene Richtlinie nur für diese Postfächer. Steht dies auf On, ist der häufigste Exfiltrationsweg nach einer Kontokompromittierung offen.'
 
         Add-Finding -Id 'ASO-05' -Category 'Anti-Spam outbound' -Check 'Benachrichtigung / BCC bei verdächtigem Ausgangsverkehr' `
             -Scope $n -Actual ('NotifyOutboundSpam: ' + (Get-SafeProperty $p 'NotifyOutboundSpam') +
@@ -1595,7 +1598,7 @@ if ($null -ne $phishPolicies) {
             Test-Value -Id 'APH-08' -Category 'Impersonation (MDO)' -Check 'Phishing-Schwellwert' `
                 -Scope $n -Actual $thr -Accept @('3','4') `
                 -ExpectedText '3 (MS Standard) oder 4 (MS Strict)' `
-                -Note 'Werte unter 3 liegen unter dem Preset Standard von Microsoft. In der Default-Policy wirkt der Wert nicht.'
+                -Note 'Werte unter 3 liegen unter dem Preset Standard von Microsoft (Default-Policy 1, Standard 3, Strict 4). Der Schwellwert wirkt in jeder Anti-Phishing-Policy, auch in der Default-Policy.'
         }
 
         $orgDom = Get-SafeProperty $p 'EnableOrganizationDomainsProtection'

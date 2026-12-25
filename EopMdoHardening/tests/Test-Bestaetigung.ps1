@@ -127,6 +127,9 @@ try {
     Check 'Ja: vor der Frage ist noch nichts geändert' ($global:EopFragen[0].Gesetzt -eq 0)
     Check 'Ja: jede Änderung zählt einmal' ($script:objekte.Count -eq @($script:objekte.ID | Sort-Object -Unique).Count -and $script:text -match "Umgesetzt : $($script:objekte.Count)\b")
 
+    $weiter = @($global:EopGesetzt | Where-Object { $_.Werte.ContainsKey('AutoForwardingMode') })
+    Check 'automatische Weiterleitung nach extern wird auf Off gesetzt' ($weiter.Count -eq 1 -and $weiter[0].Werte['AutoForwardingMode'] -eq 'Off')
+
     # Sicherung: Stand vor der Änderung, vollständig, vor dem ersten Set-Cmdlet
     $datei = @(Get-ChildItem $ordner -Filter 'EOP-Sicherung_*.json')
     $s = Read-Sicherung

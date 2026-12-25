@@ -98,6 +98,12 @@ try {
     Check 'Name im Bericht ist HTML-kodiert' ($html.Contains('Meyer &amp; &lt;b&gt;Co') -and -not $html.Contains('Meyer & <b>'))
     Check 'Handliste steht im Bericht, mit REP-02 ohne -IncludeProtectionAlerts' ($html.Contains("Von Hand zu pr&uuml;fen ($($ist.Count + 1))") -and $html.Contains('<b>HYB-01</b>') -and $html.Contains('<b>REP-02</b>'))
 
+    function global:Get-HostedOutboundSpamFilterPolicy { 'Off', 'Automatic', 'On' | ForEach-Object { [pscustomobject]@{ Name = 'Default'; AutoForwardingMode = $_ } } }
+    Start-Lauf $mit @{ OutputFolder = (Join-Path $ordner 'weiter'); PassThru = $true }
+    $weiter = @($script:befunde | Where-Object { $_.ID -eq 'ASO-04' } | ForEach-Object { "$($_.IstWert)=$($_.Bewertung)" }) -join '; '
+    Check "Weiterleitung nach extern: nur Off ist OK, On ist kritisch ($weiter)" ($weiter -eq 'Off=OK; Automatic=Verbesserung empfohlen; On=Kritisch')
+    function global:Get-HostedOutboundSpamFilterPolicy { $global:EopAbfragen++ }
+
     # Ein Ordner unter einer Datei lässt sich nicht anlegen.
     $datei = Join-Path $ordner 'datei.txt'; [IO.File]::WriteAllText($datei, 'x')
     Start-Lauf $mit @{ OutputFolder = (Join-Path $datei 'unter') }

@@ -65,6 +65,12 @@
     Abschnitte überspringen. Gültig: AntiSpam, ASF, ConnectionFilter, Outbound,
     AntiPhish, Impersonation, AntiMalware, SafeLinks, SafeAttachments, Quarantine,
     ExternalTag, Teams
+    Hinweis: Impersonation umfasst auch IMP-08 Priority Account Protection. Das ist ein
+    organisationsweiter Schalter (Set-EmailTenantSettings), kein Teil einer Anti-Phishing-
+    Policy. Wer Impersonation überspringt, lässt damit auch IMP-08 aus.
+    Mehrere als Komma-Liste in einer PowerShell-Sitzung: -SkipSections ASF,ExternalTag.
+    Beim Aufruf über powershell.exe -File wird "ASF,ExternalTag" ein einziger Wert und
+    scheitert an der Prüfung; dann -Command '& ".\Invoke-EopHardening.ps1" -SkipSections ASF,ExternalTag' verwenden.
 
 .PARAMETER SkipConnect
     Baut unter keinen Umständen eine Verbindung auf, auch dann nicht, wenn keine
@@ -950,8 +956,11 @@ if (-not (Test-SectionSkipped 'Outbound')) {
 
     Invoke-Setting -Id 'ASO-04' -Description 'Automatische externe Weiterleitungen unterbinden' `
         -Cmdlet 'Set-HostedOutboundSpamFilterPolicy' -Identity $p -Soll ([ordered]@{
-            AutoForwardingMode = 'Automatic'
+            AutoForwardingMode = 'Off'   # Automatic kann in älteren Organisationen On bedeuten
         })
+
+    Write-Log '   Hinweis ASO-04: Off stoppt auch gewollte Weiterleitungen nach extern.' 'DarkYellow'
+    Write-Log '   Für begründete Ausnahmen eine eigene ausgehende Richtlinie nur für diese Postfächer anlegen.' 'DarkYellow'
 
     Invoke-Setting -Id 'ASO-07' -Description 'Remote Domain: automatische Weiterleitung unterbinden' `
         -Cmdlet 'Set-RemoteDomain' -Identity 'Default' -Soll ([ordered]@{
