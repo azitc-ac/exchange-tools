@@ -130,11 +130,12 @@ The public folders are only read, except when you switch the mail flow. `-WhatIf
 ### Permissions
 - **ApplicationImpersonation RBAC role** assigned to running user account
   ```powershell
-  New-ManagementRoleAssignment -Role ApplicationImpersonation -User <domain\username>
+  New-ManagementRoleAssignment -Name 'PFMig-Impersonation' -Role ApplicationImpersonation -User <domain\username>
   ```
   (RBAC cache can take ~15 minutes to propagate)
 - Read access to source public folders
 - Mailbox creation rights in target OU
+- **An on-premises mailbox for the running account** - the script reaches EWS through that mailbox; without one even the preview stops with 'Admin mailbox not found'
 
 ### Environment
 - Exchange 2013 SP1 or later (on-premises)
@@ -272,7 +273,7 @@ Outlook only shows a folder when all folders above it are visible. The script th
 
 ### ApplicationImpersonation denied (401)
 ```powershell
-New-ManagementRoleAssignment -Role ApplicationImpersonation -User "$env:USERDOMAIN\$env:USERNAME"
+New-ManagementRoleAssignment -Name 'PFMig-Impersonation' -Role ApplicationImpersonation -User "$env:USERDOMAIN\$env:USERNAME"
 # Wait ~15 minutes
 ```
 
@@ -280,8 +281,9 @@ New-ManagementRoleAssignment -Role ApplicationImpersonation -User "$env:USERDOMA
 Before running a full migration, verify that ApplicationImpersonation is functioning:
 
 ```powershell
-# Load EWS Managed API (adjust path to where you placed the DLL, e.g. .\lib\)
-Add-Type -Path '.\lib\Microsoft.Exchange.WebServices.dll'
+# Load EWS Managed API. On an Exchange server it is in the Bin folder (same place the tool looks):
+Add-Type -Path (Join-Path $env:ExchangeInstallPath 'Bin\Microsoft.Exchange.WebServices.dll')
+# (elsewhere adjust the path to where you placed the DLL, e.g. .\lib\Microsoft.Exchange.WebServices.dll)
 
 # Connect to EWS with default credentials (Windows Integrated Auth)
 $service = New-Object Microsoft.Exchange.WebServices.Data.ExchangeService([Microsoft.Exchange.WebServices.Data.ExchangeVersion]::Exchange2013_SP1)

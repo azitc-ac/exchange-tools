@@ -119,5 +119,14 @@ try {
 $befehl = Format-ToolCommand -Script 'x.ps1' -Arguments ([ordered]@{ Pfad = "\Pers'onal A"; WhatIf = [switch]$true; Aus = $false; Zahl = [long]5; Liste = [string[]]('\A', '\B') })
 Check "Befehl ist maskiert: $befehl" ($befehl -ceq ".\x.ps1 -Pfad '\Pers''onal A' -WhatIf -Zahl 5 -Liste '\A','\B'")
 
+# Jede Erwaehnung von New-ManagementRoleAssignment nennt -Name - sonst vergibt Exchange einen
+# Zufallsnamen und die Zuweisung ist spaeter schwer zu finden/entfernen. Statischer Repo-Check.
+$pfmigDir = Split-Path $hier -Parent
+$ohneName = @(Get-ChildItem -LiteralPath $pfmigDir -Filter *.ps1 | ForEach-Object {
+    Select-String -LiteralPath $_.FullName -Pattern 'New-ManagementRoleAssignment' |
+        Where-Object { $_.Line -notmatch '-Name' }
+})
+Check "New-ManagementRoleAssignment nennt ueberall -Name ($($ohneName.Count) ohne)" ($ohneName.Count -eq 0)
+
 Write-Output ("  {0} bestanden, {1} fehlgeschlagen" -f $script:pass, $script:fail)
 if ($script:fail) { exit 1 }

@@ -91,7 +91,7 @@ param(
 )
 
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.2.0'
+$script:Version = '1.3.0'
 
 # Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
 $script:ToolLanguage = 'en'
@@ -421,6 +421,7 @@ Start-Transcript -Path $log -Append | Out-Null
 $csvEncoding = if ($PSVersionTable.PSVersion.Major -ge 6) { 'utf8BOM' } else { 'UTF8' }
 
 $runError = ''
+$adminFullAccessAdded = $false
 try {
     Write-Host ("`nPublic Folder Migration  -  {0:yyyy-MM-dd HH:mm}" -f $start) -ForegroundColor Green
 
@@ -459,7 +460,7 @@ try {
                      Where-Object { $_.EffectiveUserName -eq $adminUser.Name -or $_.EffectiveUserName -eq $adminSam }
         if (-not $impAssign) {
             Write-Warning (("Could not confirm ApplicationImpersonation role for [{0}]. " -f $adminSam) +
-                "If target access fails: New-ManagementRoleAssignment -Role ApplicationImpersonation -User '$adminSam' (RBAC cache ~15 min).")
+                "If target access fails: New-ManagementRoleAssignment -Name 'PFMig-Impersonation' -Role ApplicationImpersonation -User '$adminSam' (RBAC cache ~15 min).")
         } else {
             Write-Verbose ("ApplicationImpersonation role confirmed for [{0}]." -f $adminSam)
         }
@@ -474,6 +475,15 @@ try {
     $mailboxJustCreated = $false
     $mbx = Get-Mailbox -Identity $TargetMailboxName -ErrorAction SilentlyContinue
     if (-not $mbx) {
+        # Schutz: Ein Cutover eines Unterordners in eine Mailbox, die es nicht gibt, schaltet den
+        # Mailfluss in eine neue, leere Mailbox statt in die des obersten Ordners, in den der
+        # Unterordner migriert wurde. Ohne ausdrueckliches -TargetMailboxName wird daher abgebrochen.
+        if ($CutoverMailflow -and -not $PSBoundParameters.ContainsKey('TargetMailboxName') -and $PublicFolderPath.TrimStart('\').Contains('\')) {
+            throw ("Cutover for the subfolder '{0}' into the mailbox '{1}', which does not exist. " -f $PublicFolderPath, $TargetMailboxName +
+                   "A subfolder is migrated into the mailbox of its top-level folder, so switch its mail flow there: " +
+                   "pass -TargetMailboxName of that mailbox (for '\A\B' that is the mailbox of '\A') and run -CutoverMailflow again. " +
+                   "No mailbox was created and no mail flow was changed.")
+        }
         $mailboxJustCreated = $true
         if (-not $OUforMBX -and $WhatIfPreference) {
             $ouDn = 'selected when it is created'
@@ -513,6 +523,7 @@ try {
         # admin FullAccess (no automapping)
         if ($PSCmdlet.ShouldProcess(("Mailbox '{0}'" -f $TargetMailboxName),"Grant FullAccess to current admin")) {
             Add-MailboxPermission -Identity $TargetMailboxName -User $adminSam -AccessRights FullAccess -AutoMapping:$false -WarningAction SilentlyContinue | Out-Null
+            $adminFullAccessAdded = $true   # nur dieser Lauf hat es gesetzt; am Ende wieder abbauen
         }
     } else {
         Write-Verbose "Using existing mailbox [$TargetMailboxName]"
@@ -708,7 +719,9 @@ try {
             Write-Verbose ("Folder [{0}] has these mail addresses: [{1}]" -f $fullPath,$asStrings)
             foreach ($smtp in $mailpf.EmailAddresses) { [void]$pfAddresses.Add("$smtp") }
             if ($mailpf.LegacyExchangeDN) { [void]$pfAddresses.Add("X500:$($mailpf.LegacyExchangeDN)") }
-            $primarySmtp = $mailpf.WindowsEmailAddress.Address
+            # Die primaere Adresse der Zielmailbox bestimmt der erste (oberste) mailaktivierte Ordner,
+            # nicht der zuletzt verarbeitete. Spaetere Ordner geben ihre Adressen als sekundaere ab.
+            if (-not $primarySmtp) { $primarySmtp = $mailpf.WindowsEmailAddress.Address }
 
             # Send-As perms
             Write-Verbose "Reading and copying SendAs permissions..."
@@ -969,6 +982,17 @@ catch {
     throw
 }
 finally {
+    # Der nur für die Migration vergebene Admin-Vollzugriff auf ein NEU erstelltes Zielpostfach
+    # wird wieder entfernt - auch bei Abbruch. Der Kopiervorgang selbst laeuft ueber Impersonation,
+    # nicht ueber diesen Vollzugriff; uebertragene Benutzerrechte bleiben unberuehrt.
+    if ($adminFullAccessAdded) {
+        try {
+            Remove-MailboxPermission -Identity $TargetMailboxName -User $adminSam -AccessRights FullAccess -Confirm:$false -ErrorAction Stop | Out-Null
+            Write-Verbose ("Temporary admin FullAccess for [{0}] removed from '{1}'." -f $adminSam, $TargetMailboxName)
+        } catch {
+            Write-Warning ("Could not remove temporary admin FullAccess for [{0}] from '{1}': {2}. Remove it by hand." -f $adminSam, $TargetMailboxName, $_.Exception.Message)
+        }
+    }
     Restore-CertificateValidation
     Stop-Transcript | Out-Null
     Wait-RunEnd $runError

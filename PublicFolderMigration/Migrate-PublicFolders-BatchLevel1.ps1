@@ -27,6 +27,15 @@
 .PARAMETER MaxItemSize
     Items larger than this are skipped and listed. Default: 48MB, as in Migrate-PublicFolders.ps1.
 
+.PARAMETER CopyOnly
+    Passed through to Migrate-PublicFolders.ps1: copies folders and items, but transfers no permissions.
+
+.PARAMETER PermissionMode
+    Passed through to Migrate-PublicFolders.ps1: FullMailbox (default) or FolderACL.
+
+.PARAMETER AdditionalAdminSam
+    Passed through to Migrate-PublicFolders.ps1: account that additionally becomes Owner of the target folders.
+
 .EXAMPLE
     .\Migrate-PublicFolders-BatchLevel1.ps1
     Asks for the folders and shows the plan.
@@ -48,7 +57,10 @@ param(
     [switch]$SkipCertificateCheck,
     # Level-1 folders to migrate, e.g. '\Sales','\HR'. Without it all of them.
     [string[]]$PublicFolderPath,
-    [long]$MaxItemSize = 48MB
+    [long]$MaxItemSize = 48MB,
+    [switch]$CopyOnly,
+    [ValidateSet('FullMailbox','FolderACL')][string]$PermissionMode = 'FullMailbox',
+    [string]$AdditionalAdminSam
 )
 
 # Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
@@ -354,14 +366,17 @@ Write-Host "Checking mail-enabled status (including subfolders)..." -ForegroundC
 $mailEnabledCount = 0
 Write-Host ""
 Write-Host "Folder Hierarchy (mail-enabled status):" -ForegroundColor Cyan
+$cutoverCmds = @()
 foreach ($folder in $level1Folders) {
     $sourcePath = "\$($folder.Name)"
-    if ($folder.MailEnabled) { $mailEnabledCount++ }
+    $mbxForCutover = Get-TargetMailboxName -PublicFolderPath $sourcePath
+    if ($folder.MailEnabled) { $mailEnabledCount++; $cutoverCmds += "  .\Migrate-PublicFolders.ps1 -PublicFolderPath '$sourcePath' -TargetMailboxName '$mbxForCutover' -CutoverMailflow" }
     Write-Host ("  {0,-50} {1}" -f $sourcePath, $(if ($folder.MailEnabled) { "[✓]" } else { "[ ]" })) -ForegroundColor $(if ($folder.MailEnabled) { 'Green' } else { 'Gray' })
     try {
         foreach ($subfolder in (Get-PublicFolder -Identity $sourcePath -Recurse -ResultSize Unlimited -ErrorAction Stop | Where-Object { $_.ParentPath -and $_.ParentPath -ne '\' })) {
-            if ($subfolder.MailEnabled) { $mailEnabledCount++ }
-            Write-Host ("    ├─ {0,-46} {1}" -f ($subfolder.ParentPath + "\" + $subfolder.Name), $(if ($subfolder.MailEnabled) { "[✓]" } else { "[ ]" })) -ForegroundColor $(if ($subfolder.MailEnabled) { 'Yellow' } else { 'Gray' })
+            $subPath = $subfolder.ParentPath + "\" + $subfolder.Name
+            if ($subfolder.MailEnabled) { $mailEnabledCount++; $cutoverCmds += "  .\Migrate-PublicFolders.ps1 -PublicFolderPath '$subPath' -TargetMailboxName '$mbxForCutover' -CutoverMailflow" }
+            Write-Host ("    ├─ {0,-46} {1}" -f $subPath, $(if ($subfolder.MailEnabled) { "[✓]" } else { "[ ]" })) -ForegroundColor $(if ($subfolder.MailEnabled) { 'Yellow' } else { 'Gray' })
         }
     } catch {
         Write-Warning ("Subfolders of '{0}' cannot be read: {1}" -f $sourcePath, $_.Exception.Message)
@@ -370,7 +385,10 @@ foreach ($folder in $level1Folders) {
 Write-Host ""
 if ($mailEnabledCount -gt 0) {
     Write-Host "Mail-enabled folders detected: $mailEnabledCount" -ForegroundColor Green
-    Write-Host "This batch does not change their mail flow. To switch it, run Migrate-PublicFolders.ps1 -PublicFolderPath <folder> -CutoverMailflow for each folder.`n" -ForegroundColor Green
+    Write-Host "This batch does not change their mail flow. Switch each mail-enabled folder into the mailbox its top-level" -ForegroundColor Green
+    Write-Host "folder was migrated into - a subfolder goes into the mailbox of its top-level folder, not into its own:" -ForegroundColor Green
+    $cutoverCmds | ForEach-Object { Write-Host $_ -ForegroundColor Green }
+    Write-Host ""
 }
 Write-Host ""
 
@@ -400,6 +418,9 @@ foreach ($folder in $level1Folders) {
     if ($OUforMBX) { $params['OUforMBX'] = $OUforMBX }
     if ($PSBoundParameters.ContainsKey('MaxItemSize')) { $params['MaxItemSize'] = $MaxItemSize }
     if ($SkipCertificateCheck) { $params['SkipCertificateCheck'] = $true }
+    if ($CopyOnly) { $params['CopyOnly'] = $true }
+    if ($PSBoundParameters.ContainsKey('PermissionMode')) { $params['PermissionMode'] = $PermissionMode }
+    if ($AdditionalAdminSam) { $params['AdditionalAdminSam'] = $AdditionalAdminSam }
     if ($PSCmdlet.ShouldProcess($sourcePath, "Migrate to mailbox '$targetMailbox'")) {
         $params['Confirm'] = $false
     } elseif ($WhatIfPreference) {

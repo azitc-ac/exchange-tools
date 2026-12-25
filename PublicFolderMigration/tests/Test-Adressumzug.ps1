@@ -84,6 +84,10 @@ function Set-Mailbox {
     if ($EmailAddresses -isnot [hashtable]) { $global:Welt.Postfach = @($EmailAddresses); return }
     if ($EmailAddresses.ContainsKey('Add')) {
         if ($global:Welt.Sperre -gt 0) { $global:Welt.Sperre--; Write-Error 'Adresse wird bereits verwendet'; return }
+        # Exchange lehnt eine zweite primäre (großes SMTP:) neben einer bestehenden ab und wendet dann nichts an.
+        if (@($EmailAddresses.Add | Where-Object { $_ -clike 'SMTP:*' }).Count -and @($p | Where-Object { $_ -clike 'SMTP:*' }).Count) {
+            Write-Error 'There are multiple primary SMTP addresses. Please ensure there is only one primary address for each address type.'; return
+        }
         if (Test-Vergeben $EmailAddresses.Add $p) { Write-Error 'Adresse wird bereits verwendet'; return }
         $p += $EmailAddresses.Add
     }
@@ -124,6 +128,7 @@ try {
     Check 'X500-Adresse behält ihren Typ' ($global:Welt.Postfach -contains 'X500:/o=Org/cn=info')
     Check 'vorhandene Adressen bleiben' (($global:Welt.Postfach -ccontains 'SMTP:alt@example.test') -and ($global:Welt.Postfach -contains 'smtp:zweit@example.test'))
     Check 'genau eine primäre Adresse' (@($global:Welt.Postfach | Where-Object { $_ -clike 'SMTP:*' }).Count -eq 1)
+    Check 'primäre Ordner-Adresse kommt als sekundär klein an (kein multiple-primary-Fehler)' ($script:fehler -eq '' -and ($global:Welt.Postfach -ccontains 'smtp:info@example.test'))
     Check 'gesichert, bevor deaktiviert wird' $global:Welt.SicherungVorher
     $zeilen = @(if (Test-Path $sicherung) { Import-Csv $sicherung })
     Check 'Sicherung enthält alle Adressen mit Typ' ((($zeilen | ForEach-Object { $_.Address }) -join '|') -ceq (($info + 'X500:/o=Org/cn=alt') -join '|'))

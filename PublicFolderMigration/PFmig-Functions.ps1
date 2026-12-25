@@ -707,7 +707,7 @@ function Test-EwsMailboxAccess {
             if ($isAuth) {
                 throw ("EWS access to {0} [{1}] denied (authentication/impersonation). " -f $Context, $MailboxSmtp) +
                       "Please verify: Is ApplicationImpersonation role assigned to the running account? " +
-                      "(New-ManagementRoleAssignment -Role ApplicationImpersonation -User <admin>) " +
+                      "(New-ManagementRoleAssignment -Name 'PFMig-Impersonation' -Role ApplicationImpersonation -User <admin>) " +
                       "RBAC cache may take ~15 minutes to propagate. Original error: $msg"
             }
             # Transient (mailbox not yet provisioned / store temporarily unavailable).
