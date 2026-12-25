@@ -41,6 +41,11 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
+# Gemeinsamer ZIP-Helfer (auch build/New-ReleaseBundle.ps1 nutzt ihn): ein Weg fuer die
+# Eintragsnamen, damit sie nicht auseinanderlaufen.
+$hierBuild = if ($PSScriptRoot) { $PSScriptRoot } elseif ($MyInvocation.MyCommand.Path) { Split-Path $MyInvocation.MyCommand.Path -Parent } else { (Get-Location).Path }
+. (Join-Path $hierBuild 'New-RelativeZip.ps1')
+
 function Stop-RunningInstance {
     # Eine laufende EXE lässt sich nicht überschreiben - vorher beenden. Aber nur genau die
     # Datei, die gebaut wird: Der Name allein reicht nicht, "Setup" heißt auch das Setup von
@@ -58,23 +63,11 @@ function Stop-RunningInstance {
 }
 
 function New-ExePackage {
-    # Packt die Dateien für die EXE in ein ZIP. Feste Reihenfolge und '/' als Trenner. Eine fehlende
-    # Datei bricht den Bau ab, sonst fällt sie erst beim Anwender auf.
+    # Packt die in release.psd1 genannten Dateien fuer die EXE in ein ZIP. Derselbe
+    # Helfer wie beim Release-Bundle: feste Reihenfolge, '/' als Trenner, Eintragsnamen
+    # stage-relativ und 8.3-fest; eine fehlende Datei bricht den Bau ab.
     param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string[]]$Files, [Parameter(Mandatory)][string]$Path)
-    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
-    $root = (Resolve-Path -LiteralPath $Source).ProviderPath.TrimEnd('\') + '\'
-    $liste = foreach ($f in $Files) {
-        $voll = Join-Path $root $f
-        if (-not (Test-Path -LiteralPath $voll)) { throw "Für das Paket fehlt: $voll" }
-        Get-ChildItem -LiteralPath $voll -Recurse -File -Force
-    }
-    if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Force }
-    $zip = [IO.Compression.ZipFile]::Open($Path, 'Create')
-    try {
-        foreach ($d in @($liste | Sort-Object FullName)) {
-            $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $d.FullName, $d.FullName.Substring($root.Length).Replace('\', '/'), 'Optimal')
-        }
-    } finally { $zip.Dispose() }
+    $null = New-RelativeZip -Source $Source -Include $Files -Path $Path
 }
 
 # $PSScriptRoot kommt beim Start ueber -File in manchen Shells leer an; dann den

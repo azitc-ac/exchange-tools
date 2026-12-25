@@ -25,6 +25,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
+$hier = if ($PSScriptRoot) { $PSScriptRoot } elseif ($MyInvocation.MyCommand.Path) { Split-Path $MyInvocation.MyCommand.Path -Parent } else { (Get-Location).Path }
+. (Join-Path $hier 'New-RelativeZip.ps1')
+
 $src = Join-Path $Repo $Tool
 $meta = Import-PowerShellDataFile (Join-Path $src 'release.psd1')
 
@@ -39,21 +42,6 @@ Get-ChildItem "$stage\*" -Include $exclude -Recurse -Force | Remove-Item -Force
 
 if (-not (Test-Path $OutDir)) { New-Item -ItemType Directory -Force -Path $OutDir | Out-Null }
 $zip = Join-Path (Resolve-Path $OutDir) "$Tool-$Version.zip"
-if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
-# Nicht Compress-Archive: das schreibt unter Windows '\' als Trenner in die ZIP-Eintraege.
-# Das ist nicht ZIP-konform (die Spec verlangt '/') und laesst Entpacker unter Linux/macOS
-# die Pfade als flache Namen mit Backslash lesen. Darum derselbe Weg wie build/Build-ToolExe.ps1.
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-# Eintragsnamen relativ zum Stage ueber -Name holen, NICHT per Substring auf $d.FullName:
-# Resolve-Path und FullName koennen 8.3-Kurznamen unterschiedlich darstellen (auf GitHub-
-# Runnern steckt im TEMP-Pfad ein Kurzname wie RUNNER~1), dann schneidet Substring falsch ab.
-# -Name liefert den Pfad relativ zum Stage und ist davon unabhaengig.
-$archive = [IO.Compression.ZipFile]::Open($zip, 'Create')
-try {
-    foreach ($rel in @(Get-ChildItem -LiteralPath $stage -Recurse -File -Force -Name | Sort-Object)) {
-        $full  = Join-Path $stage $rel
-        $entry = $rel.Replace('\', '/')
-        $null  = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $full, $entry, 'Optimal')
-    }
-} finally { $archive.Dispose() }
-$zip
+# ZIP ueber den gemeinsamen Helfer bauen: stage-relative Eintragsnamen mit '/' als Trenner,
+# unabhaengig von 8.3-Kurznamen. Denselben Helfer nutzt build/Build-ToolExe.ps1.
+New-RelativeZip -Source $stage -Path $zip

@@ -18,6 +18,9 @@ param([string]$Skript)
 $ErrorActionPreference = 'Stop'
 $hier = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path $MyInvocation.MyCommand.Path -Parent }
 if (-not $Skript) { $Skript = Join-Path $hier 'Build-ToolExe.ps1' }
+# New-ExePackage ruft den gemeinsamen Helfer - der muss geladen sein, bevor die aus dem
+# Syntaxbaum geholte Funktion unten aufgerufen wird.
+. (Join-Path $hier 'New-RelativeZip.ps1')
 
 $script:pass = 0; $script:fail = 0
 function Check([string]$Name, $Ok) {
