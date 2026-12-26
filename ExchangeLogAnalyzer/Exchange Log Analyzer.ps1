@@ -1349,7 +1349,7 @@ function Invoke-SmtpReceiveHits {
         # Nur was noch nicht aufgeloest ist - beim zweiten Lauf bleibt meist nichts uebrig.
         $todo = @($ips | Where-Object { -not $script:DnsCache.ContainsKey($_) })
         if ($todo.Count -gt 0) {
-            Set-Progress $UI ($parseEndPct + 1) (Get-ToolText "Reverse-DNS fuer $($todo.Count) IPs..." "Reverse DNS for $($todo.Count) IPs...")
+            Set-Progress $UI ($parseEndPct + 1) (Get-ToolText "Reverse-DNS für $($todo.Count) IPs..." "Reverse DNS for $($todo.Count) IPs...")
 
             $dnsPool = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspacePool(
                 1, [Math]::Min($cpuN * 8, 64))
@@ -1377,7 +1377,7 @@ function Invoke-SmtpReceiveHits {
                     [void]$dnsWait.Remove($j)
                 }
                 $doneN = $todo.Count - $dnsWait.Count
-                Set-Progress $UI ($parseEndPct + 1 + [int]($doneN / $todo.Count * $dnsRange)) (Get-ToolText "rDNS: $doneN / $($todo.Count) aufgeloest..." "rDNS: $doneN / $($todo.Count) resolved...")
+                Set-Progress $UI ($parseEndPct + 1 + [int]($doneN / $todo.Count * $dnsRange)) (Get-ToolText "rDNS: $doneN / $($todo.Count) aufgelöst..." "rDNS: $doneN / $($todo.Count) resolved...")
                 if ($dnsWait.Count -gt 0) { Start-Sleep -Milliseconds 80 }
             }
             $dnsPool.Close(); $dnsPool.Dispose()
@@ -1528,7 +1528,7 @@ $script:Queries = @(
     @{ Name = 'SMTP-Receive Hits';      De = 'SMTP-Receive-Treffer';      Mode = 'SmtpReceive'; Family = 'Smtp'  }
     @{ Name = 'Server Statistics';      De = 'Server-Statistik';          Mode = 'Server';      Family = 'Track' }
     @{ Name = 'Mails per Day';          De = 'Mails pro Tag';             Mode = 'Day';         Family = 'Track' }
-    @{ Name = 'Top 20 Recipients';      De = 'Top-20-Empfaenger';         Mode = 'Recipient';   Family = 'Track' }
+    @{ Name = 'Top 20 Recipients';      De = 'Top-20-Empfänger';         Mode = 'Recipient';   Family = 'Track' }
     @{ Name = 'Top 20 Senders';         De = 'Top-20-Absender';           Mode = 'Sender';      Family = 'Track' }
     @{ Name = 'IIS Hits by IP';         De = 'IIS-Treffer nach IP';       Mode = 'IisIp';       Family = 'Iis'   }
     @{ Name = 'IIS Hits by User';       De = 'IIS-Treffer nach Konto';    Mode = 'IisUser';     Family = 'Iis'   }
@@ -1625,7 +1625,7 @@ function Set-GridColumns {
             @{ N='RecvVolMB';  H=(Get-ToolText 'Vol. Empf. (MB)' 'Vol. Recv (MB)');  W=24; R=$true  }
         )}
         'Recipient' { @(
-            @{ N='Recipient';  H=(Get-ToolText 'Empfaenger' 'Recipient');    W=78; R=$false }
+            @{ N='Recipient';  H=(Get-ToolText 'Empfänger' 'Recipient');    W=78; R=$false }
             @{ N='Count';      H=(Get-ToolText 'Anzahl' 'Count');            W=22; R=$true  }
         )}
         'Sender' { @(
@@ -1801,7 +1801,7 @@ function Get-NoFilesText {
     # Statuszeile, wenn keine Datei gefunden wurde: gesperrt, nicht vorhanden oder wirklich leer.
     param($Unreadable, [string]$Family)
     $denied = @($Unreadable | Where-Object { $_.Denied })
-    if ($denied.Count) { return Get-ToolText "Ordner nicht lesbar: $($denied[0].Path). Als Administrator ausfuehren." "Folder not readable: $($denied[0].Path). Run as administrator." }
+    if ($denied.Count) { return Get-ToolText "Ordner nicht lesbar: $($denied[0].Path). Als Administrator ausführen." "Folder not readable: $($denied[0].Path). Run as administrator." }
     if (@($Unreadable).Count) { return Get-ToolText "Ordner nicht erreichbar: $(@($Unreadable)[0].Path) - $(@($Unreadable)[0].Reason)" "Folder not accessible: $(@($Unreadable)[0].Path) - $(@($Unreadable)[0].Reason)" }
     if ($Family -eq 'Smtp') { return Get-ToolText 'Keine .log-Dateien gefunden. Ist die Protokollierung am Connector aktiviert?' 'No .log files found. Is protocol logging enabled on the connector?' }
     return Get-ToolText 'Keine .log-Dateien gefunden.' 'No .log files found.'
@@ -1841,7 +1841,7 @@ function Get-LogDateRange {
 function Update-LogRangeLabel {
     param($UI)
     if (-not $UI.RangeLabel) { return }
-    $leer = Get-ToolText 'Keine Logdateien in den gewaehlten Ordnern.' 'No log files in the selected folders.'
+    $leer = Get-ToolText 'Keine Logdateien in den gewählten Ordnern.' 'No log files in the selected folders.'
     try {
         $dirs = @($UI.DirList.Items)
         if ($dirs.Count -eq 0) { $UI.RangeLabel.Text = $leer; return }
@@ -1882,11 +1882,11 @@ $script:Periods = @(
 $script:HitColumns = @(
     @{ N='Time';       H=(Get-ToolText 'Zeit' 'Time');            W=158; T=[datetime]; F='yyyy-MM-dd HH:mm:ss.fff' }
     @{ N='Sender';     H=(Get-ToolText 'Absender' 'Sender');      W=180; T=[string]; S='Sender' }
-    @{ N='Recipients'; H=(Get-ToolText 'Empfaenger' 'Recipients'); W=220; T=[string]; S='Recipient' }
+    @{ N='Recipients'; H=(Get-ToolText 'Empfänger' 'Recipients'); W=220; T=[string]; S='Recipient' }
     @{ N='Subject';    H=(Get-ToolText 'Betreff' 'Subject');      W=230; T=[string]; S='Subject' }
     @{ N='Result';     H=(Get-ToolText 'Ergebnis' 'Result');      W=210; T=[string] }
     @{ N='Duration';   H=(Get-ToolText 'Dauer (s)' 'Duration (s)'); W=88;  T=[double]; F='N3'; R=$true }
-    @{ N='SizeKB';     H=(Get-ToolText 'Groesse (KB)' 'Size (KB)'); W=78;  T=[double]; F='N1'; R=$true }
+    @{ N='SizeKB';     H=(Get-ToolText 'Größe (KB)' 'Size (KB)'); W=78;  T=[double]; F='N1'; R=$true }
     @{ N='ClientIp';   H=(Get-ToolText 'Client-IP' 'Client IP');  W=105; T=[string]; S='Ip' }
     @{ N='Servers';    H=(Get-ToolText 'Server' 'Servers');       W=130; T=[string]; Off=$true }
     @{ N='Events';     H=(Get-ToolText 'Ereignisse' 'Events');    W=60;  T=[int]; R=$true; Off=$true }
@@ -1897,7 +1897,7 @@ $script:TraceColumns = @(
     @{ N='Time';       H=(Get-ToolText 'Zeit' 'Time');            W=158; T=[datetime]; F='yyyy-MM-dd HH:mm:ss.fff' }
     @{ N='Event';      H=(Get-ToolText 'Was geschah' 'What happened'); W=245; T=[string] }
     @{ N='Server';     H=(Get-ToolText 'Erfasst von' 'Logged by'); W=90;  T=[string] }
-    @{ N='Recipients'; H=(Get-ToolText 'Empfaenger' 'Recipients'); W=200; T=[string]; S='Recipient' }
+    @{ N='Recipients'; H=(Get-ToolText 'Empfänger' 'Recipients'); W=200; T=[string]; S='Recipient' }
     @{ N='Details';    H=(Get-ToolText 'Einzelheiten' 'Details'); W=285; T=[string] }
     @{ N='Note';       H=(Get-ToolText 'Hinweis' 'Note');         W=220; T=[string] }
     @{ N='Raw';        H=(Get-ToolText 'Rohereignis' 'Raw event'); W=150; T=[string] }
@@ -1963,7 +1963,7 @@ function Add-AllServerDirs {
     $missing = @($servers | Where-Object { -not (Get-TrackingShare $_) } | ForEach-Object { $_.Name })
     $known   = @($servers | Where-Object { Get-TrackingShare $_ })
     $dirs    = [string[]]@($known | ForEach-Object { Get-TrackingShare $_ })
-    Set-SearchStatus $UI (Get-ToolText "Pruefe $($dirs.Count) Server..." "Checking $($dirs.Count) servers...")
+    Set-SearchStatus $UI (Get-ToolText "Prüfe $($dirs.Count) Server..." "Checking $($dirs.Count) servers...")
     $there = [AnalyzerCore]::DirectoriesExist($dirs, 8000)
     $n = 0
     for ($i = 0; $i -lt $dirs.Count; $i++) {
@@ -1971,7 +1971,7 @@ function Add-AllServerDirs {
         $n++
         if ($UI.DirList.Items -notcontains $dirs[$i]) { [void]$UI.DirList.Items.Add($dirs[$i]) }
     }
-    $text = Get-ToolText "$n von $($servers.Count) Exchange-Servern verfuegbar." "$n of $($servers.Count) Exchange servers available."
+    $text = Get-ToolText "$n von $($servers.Count) Exchange-Servern verfügbar." "$n of $($servers.Count) Exchange servers available."
     if ($missing.Count) { $text += Get-ToolText " Nicht erreichbar oder kein Zugriff: $($missing -join ', ')." " Not reachable or no access: $($missing -join ', ')." }
     Set-SearchStatus $UI $text
 }
@@ -2072,7 +2072,7 @@ function Set-SearchBusy {
 function Start-MailSearch {
     param($UI)
     if ($script:Searching) { return }
-    if ($UI.DirList.Items.Count -eq 0) { Set-SearchStatus $UI (Get-ToolText 'Zuerst mindestens einen Protokollordner hinzufuegen.' 'Add at least one log folder first.') 0; return }
+    if ($UI.DirList.Items.Count -eq 0) { Set-SearchStatus $UI (Get-ToolText 'Zuerst mindestens einen Protokollordner hinzufügen.' 'Add at least one log folder first.') 0; return }
     $crit   = Get-SearchCriteria $UI
     $window = Get-SearchWindow $crit
     if ($window.From -and $window.To -and $window.From -gt $window.To) { Set-SearchStatus $UI (Get-ToolText '"Von" liegt nach "Bis".' '"From" is later than "To".') 0; return }
@@ -2092,7 +2092,7 @@ function Start-MailSearch {
         $set   = New-Object 'System.Collections.Generic.HashSet[string]' -ArgumentList ([System.StringComparer]::OrdinalIgnoreCase)
         $all   = [string[]]@(foreach ($f in $found.Files) { if ($set.Add($f)) { $f } })
         if ($all.Count -eq 0) {
-            $text = if ($away.Count) { Get-ToolText "Ordner nicht lesbar: $($away -join ', '). Pfad pruefen oder als Administrator ausfuehren." "Folder not readable: $($away -join ', '). Check the path, or run as administrator." } else { Get-ToolText 'Keine .log-Dateien gefunden.' 'No .log files found.' }
+            $text = if ($away.Count) { Get-ToolText "Ordner nicht lesbar: $($away -join ', '). Pfad prüfen oder als Administrator ausführen." "Folder not readable: $($away -join ', '). Check the path, or run as administrator." } else { Get-ToolText 'Keine .log-Dateien gefunden.' 'No .log files found.' }
             return
         }
 
@@ -2121,18 +2121,18 @@ function Start-MailSearch {
         }
 
         $entries = 0; foreach ($m in $mails) { $entries += $m.Events.Count }
-        $text = if ($hits.Found -gt $mails.Count) { Get-ToolText "Zeige die neuesten $($mails.Count) von $($hits.Found) Mails - Suche einschraenken, um den Rest zu sehen." "Showing the newest $($mails.Count) of $($hits.Found) mails - narrow the search to see the rest." }
+        $text = if ($hits.Found -gt $mails.Count) { Get-ToolText "Zeige die neuesten $($mails.Count) von $($hits.Found) Mails - Suche einschränken, um den Rest zu sehen." "Showing the newest $($mails.Count) of $($hits.Found) mails - narrow the search to see the rest." }
                 elseif ($mails.Count -eq 0) { Get-ToolText 'Keine Mail passt.' 'No mail matches.' }
-                elseif ($mails.Count -eq 1) { Get-ToolText "1 Mail, $entries Protokolleintraege." "1 mail, $entries log entries." }
-                else { Get-ToolText "$($mails.Count) Mails, $entries Protokolleintraege." "$($mails.Count) mails, $entries log entries." }
+                elseif ($mails.Count -eq 1) { Get-ToolText "1 Mail, $entries Protokolleinträge." "1 mail, $entries log entries." }
+                else { Get-ToolText "$($mails.Count) Mails, $entries Protokolleinträge." "$($mails.Count) mails, $entries log entries." }
         $text += Get-ToolText " $($files.Count) von $($all.Count) Dateien gelesen." " $($files.Count) of $($all.Count) files read."
         if ($mails.Count -eq 0) {
             $first = $all | ForEach-Object { if ([System.IO.Path]::GetFileName($_) -match '^\D*(20\d\d)(\d\d)(\d\d)') { "$($matches[1])-$($matches[2])-$($matches[3])" } } |
                      Sort-Object | Select-Object -First 1
             if ($first) { $text += Get-ToolText " Die Protokolle beginnen am $first." " The logs start on $first." }
         }
-        if ($failed.Count) { $text += Get-ToolText " Unvollstaendig: $($failed.Count) Datei(en) nicht lesbar ($([System.IO.Path]::GetFileName($failed[0]))$(if ($failed.Count -gt 1) { ', ...' }))." " Incomplete: $($failed.Count) file(s) not readable ($([System.IO.Path]::GetFileName($failed[0]))$(if ($failed.Count -gt 1) { ', ...' }))." }
-        if ($away.Count)   { $text += Get-ToolText " Unvollstaendig, Ordner nicht lesbar: $($away -join ', ')." " Incomplete, folder not readable: $($away -join ', ')." }
+        if ($failed.Count) { $text += Get-ToolText " Unvollständig: $($failed.Count) Datei(en) nicht lesbar ($([System.IO.Path]::GetFileName($failed[0]))$(if ($failed.Count -gt 1) { ', ...' }))." " Incomplete: $($failed.Count) file(s) not readable ($([System.IO.Path]::GetFileName($failed[0]))$(if ($failed.Count -gt 1) { ', ...' }))." }
+        if ($away.Count)   { $text += Get-ToolText " Unvollständig, Ordner nicht lesbar: $($away -join ', ')." " Incomplete, folder not readable: $($away -join ', ')." }
 
         if ($script:HistoryPos -lt $script:History.Count - 1) {
             $script:History.RemoveRange($script:HistoryPos + 1, $script:History.Count - $script:HistoryPos - 1)
@@ -2195,7 +2195,7 @@ function Show-MailTrace {
     $t = New-ResultTable $script:TraceColumns @()
     if ($mail) { foreach ($e in $mail.Events) { [void]$t.Rows.Add([AnalyzerCore]::EventRow($e, $mail.Events)) } }
     $UI.Trace.DataSource = $t.DefaultView
-    $UI.TraceTitle.Text = if ($mail) { Get-ToolText "Weg der markierten Mail: $($mail.Events.Count) Eintraege, $($mail.Result)" "Path of the selected mail: $($mail.Events.Count) entries, $($mail.Result)" } else { Get-ToolText 'Weg der markierten Mail' 'Path of the selected mail' }
+    $UI.TraceTitle.Text = if ($mail) { Get-ToolText "Weg der markierten Mail: $($mail.Events.Count) Einträge, $($mail.Result)" "Path of the selected mail: $($mail.Events.Count) entries, $($mail.Result)" } else { Get-ToolText 'Weg der markierten Mail' 'Path of the selected mail' }
     Show-EntryFields $UI
 }
 
@@ -2265,7 +2265,7 @@ function Add-FollowItems {
     param($Items, $Targets, [bool]$Clear)
     if ($Clear) { $Items.Clear() }
     $what = if ($script:ToolLanguage -eq 'en') { @{ Sender = 'sender'; Recipient = 'recipient'; Subject = 'subject'; MessageId = 'Message-ID'; Ip = 'client IP' }[$Targets.Field] }
-            else { @{ Sender = 'Absender'; Recipient = 'Empfaenger'; Subject = 'Betreff'; MessageId = 'Message-ID'; Ip = 'Client-IP' }[$Targets.Field] }
+            else { @{ Sender = 'Absender'; Recipient = 'Empfänger'; Subject = 'Betreff'; MessageId = 'Message-ID'; Ip = 'Client-IP' }[$Targets.Field] }
     foreach ($v in @($Targets.Values | Select-Object -First 25)) {
         $short = if ($v.Length -gt 70) { $v.Substring(0, 67) + '...' } else { $v }
         $it = New-Object System.Windows.Forms.ToolStripMenuItem((Get-ToolText "Suche nach $what $($short.Replace('&', '&&'))" "Search for $what $($short.Replace('&', '&&'))"))
@@ -2357,7 +2357,7 @@ function New-MainForm {
     $lstDir.SelectionMode = 'MultiExtended'
 
     $btnAdd          = New-Object System.Windows.Forms.Button
-    $btnAdd.Text     = Get-ToolText '+ Ordner hinzufuegen' '+ Add Directory'
+    $btnAdd.Text     = Get-ToolText '+ Ordner hinzufügen' '+ Add Directory'
     $btnAdd.Location = New-Object System.Drawing.Point(12, 122)
     $btnAdd.Size     = New-Object System.Drawing.Size(115, 28)
 
@@ -2436,7 +2436,7 @@ function New-MainForm {
     $txtConn.Enabled  = $false
 
     $lblConnHint           = New-Object System.Windows.Forms.Label
-    $lblConnHint.Text      = Get-ToolText '(Teilzeichenfolge, Gross-/Kleinschreibung egal)' '(substring, case-insensitive)'
+    $lblConnHint.Text      = Get-ToolText '(Teilzeichenfolge, Groß-/Kleinschreibung egal)' '(substring, case-insensitive)'
     $lblConnHint.Location  = New-Object System.Drawing.Point(310, 68)
     $lblConnHint.AutoSize  = $true
     $lblConnHint.ForeColor = $grayClr
@@ -2657,7 +2657,7 @@ function New-SearchTab {
     $btnSearch = & $button (Get-ToolText 'Suchen' 'Search') 90 134 100 30
     $btnSearch.BackColor = $blue; $btnSearch.ForeColor = [System.Drawing.Color]::White
     $btnSearch.FlatStyle = 'Flat'; $btnSearch.FlatAppearance.BorderSize = 0; $btnSearch.Font = $fntB
-    $btnBack    = & $button (Get-ToolText "$([char]0x25C4) Zurueck" "$([char]0x25C4) Back") 198 134 76 30
+    $btnBack    = & $button (Get-ToolText "$([char]0x25C4) Zurück" "$([char]0x25C4) Back") 198 134 76 30
     $btnForward = & $button (Get-ToolText "Vor $([char]0x25BA)" "Forward $([char]0x25BA)") 280 134 84 30
     $btnClear   = & $button (Get-ToolText 'Leeren' 'Clear') 370 134 64 30
     $btnExport  = & $button (Get-ToolText 'CSV-Export' 'CSV Export') 440 134 88 30
@@ -2672,12 +2672,12 @@ function New-SearchTab {
     $lstDir.IntegralHeight = $false; $lstDir.HorizontalScrollbar = $true
     $lblDir = & $label (Get-ToolText 'Protokollordner (Message Tracking):' 'Log folders (message tracking):') 670 10
     $lblDir.Font = $fntB
-    $btnAdd     = & $button (Get-ToolText '+ Ordner hinzufuegen' '+ Add Directory') 672 134 115 30
+    $btnAdd     = & $button (Get-ToolText '+ Ordner hinzufügen' '+ Add Directory') 672 134 115 30
     $btnRemove  = & $button (Get-ToolText "$([char]0x2212) Entfernen" "$([char]0x2212) Remove") 793 134 88 30
     $btnServers = & $button (Get-ToolText 'Alle Exchange-Server' 'All Exchange servers') 887 134 145 30
 
     $top.Controls.AddRange(@(
-        (& $label (Get-ToolText 'Absender:' 'Sender:') 10 13), $txtSender, (& $label (Get-ToolText 'Empfaenger:' 'Recipient:') 340 13), $txtRecipient,
+        (& $label (Get-ToolText 'Absender:' 'Sender:') 10 13), $txtSender, (& $label (Get-ToolText 'Empfänger:' 'Recipient:') 340 13), $txtRecipient,
         (& $label (Get-ToolText 'Betreff:' 'Subject:') 10 43), $txtSubject, (& $label (Get-ToolText 'Client-IP:' 'Client IP:') 340 43), $txtIp,
         (& $label 'Message-ID:' 10 73), $txtMid,
         (& $label (Get-ToolText 'Zeitraum:' 'Period:') 10 103), $cmbPeriod, (& $label (Get-ToolText 'Von' 'From') 232 103), $dtps[0], (& $label (Get-ToolText 'Bis' 'To') 440 103), $dtps[1],
@@ -2752,7 +2752,7 @@ function Show-PathInputDialog {
     $fnt = New-Object System.Drawing.Font('Segoe UI', 9)
 
     $dlg                  = New-Object System.Windows.Forms.Form
-    $dlg.Text             = Get-ToolText 'Protokollordner hinzufuegen' 'Add Log Directory'
+    $dlg.Text             = Get-ToolText 'Protokollordner hinzufügen' 'Add Log Directory'
     $dlg.Size             = New-Object System.Drawing.Size(580, 115)
     $dlg.StartPosition    = 'CenterParent'
     $dlg.FormBorderStyle  = 'FixedDialog'
@@ -2792,7 +2792,7 @@ function Show-PathInputDialog {
 
     $btnBrowse.Add_Click({
         $fbd                     = New-Object System.Windows.Forms.FolderBrowserDialog
-        $fbd.Description         = Get-ToolText 'Protokollordner auswaehlen' 'Select log directory'
+        $fbd.Description         = Get-ToolText 'Protokollordner auswählen' 'Select log directory'
         $fbd.ShowNewFolderButton = $false
         if ($txt.Text.Trim().Length -gt 0) {
             try { $fbd.SelectedPath = $txt.Text.Trim() } catch { }
@@ -2889,7 +2889,7 @@ $ui.ChkDate.Add_CheckedChanged({
 $ui.BtnStart.Add_Click({
     if ($ui.DirList.Items.Count -eq 0) {
         [System.Windows.Forms.MessageBox]::Show(
-            (Get-ToolText 'Bitte mindestens einen Ordner hinzufuegen.' 'Please add at least one directory.'),
+            (Get-ToolText 'Bitte mindestens einen Ordner hinzufügen.' 'Please add at least one directory.'),
             (Get-ToolText 'Kein Ordner' 'No Directory'), 'OK', 'Warning') | Out-Null
         return
     }
@@ -2942,7 +2942,7 @@ $ui.BtnStart.Add_Click({
             return $true
         })
         if ($files.Count -eq 0) {
-            Set-Progress $ui 0 (Get-ToolText 'Keine Dateien im gewaehlten Zeitraum.' 'No files match the selected date range.')
+            Set-Progress $ui 0 (Get-ToolText 'Keine Dateien im gewählten Zeitraum.' 'No files match the selected date range.')
             $ui.BtnStart.Enabled = $true
             return
         }
@@ -2988,8 +2988,8 @@ $ui.BtnStart.Add_Click({
     $ui.Grid.Refresh()
 
     $note = if ($mode -eq 'SmtpReceive' -and -not $ui.ChkDns.Checked) { Get-ToolText ' (ohne rDNS)' ' (no rDNS)' } else { '' }
-    if ($found.Unreadable.Count) { $note += Get-ToolText " - unvollstaendig, $($found.Unreadable.Count) Ordner nicht lesbar" " - incomplete, $($found.Unreadable.Count) folder(s) not readable" }
-    Set-Progress $ui 100 (Get-ToolText "Fertig - $($result.Count) Eintraege aus $($files.Count) Dateien$note" "Done — $($result.Count) entries from $($files.Count) files$note")
+    if ($found.Unreadable.Count) { $note += Get-ToolText " - unvollständig, $($found.Unreadable.Count) Ordner nicht lesbar" " - incomplete, $($found.Unreadable.Count) folder(s) not readable" }
+    Set-Progress $ui 100 (Get-ToolText "Fertig - $($result.Count) Einträge aus $($files.Count) Dateien$note" "Done — $($result.Count) entries from $($files.Count) files$note")
     $ui.BtnStart.Enabled  = $true
     $ui.BtnExport.Enabled = ($ui.Grid.Rows.Count -gt 0)
 })
