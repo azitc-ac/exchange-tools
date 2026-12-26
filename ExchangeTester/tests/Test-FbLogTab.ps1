@@ -23,6 +23,8 @@ $t = $t.Substring(0, $i) + "# Launcher im Test deaktiviert`r`n"
 
 $tmp = Join-Path $env:TEMP 'et-headless.ps1'
 [IO.File]::WriteAllText($tmp, $t, (New-Object Text.UTF8Encoding $true))
+# Sprache fest auf Englisch, damit die Prüfungen unabhängig von der Anzeigesprache des Rechners laufen.
+[System.Threading.Thread]::CurrentThread.CurrentUICulture = [System.Globalization.CultureInfo]'en-US'
 . $tmp
 
 $fehler = 0

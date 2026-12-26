@@ -8,13 +8,11 @@
     Bundle       = $true
     Notes        = 'Nimmt bewusst die Sicht des Clients ein und läuft deshalb auch auf einem Arbeitsplatzrechner ohne Exchange.'
     # Neu in dieser Version; erscheint in den Release-Notizen. Mit jeder Version neu schreiben.
-    ChangesVersion = '1.1.0'
+    ChangesVersion = '1.2.0'
     Changes      = @(
-        'Der Startbildschirm fragt nach dem Anliegen, Fehlschläge nennen den nächsten Schritt.'
-        'Free/Busy von Exchange Online nach on-premises läuft über Microsoft Graph statt EWS.'
-        'Ein Token für Exchange Online geht nur noch an Exchange Online. Vor einer Anmeldung an einem fremden Host fragt das Werkzeug nach. Zu tun: ältere Versionen durch diese ersetzen.'
-        'Verhaltensänderung: OK gibt es nur noch, wenn jeder Schritt bestätigt ist. AutoDiscover zählt nur mit echten Einstellungen, Umleitungen werden verfolgt.'
-        '„Verify from Exchange Online“ liefert ein Ergebnis.'
-        'Die eigene App-Registrierung liegt unter „Advanced“, „On-Prem Mailbox“ ist nicht mehr vorbelegt. „Register App“ fordert weniger Rechte an.'
+        'Die Oberfläche spricht jetzt Deutsch und Englisch: Fenstertitel, Schaltflächen, Beschriftungen, Spaltenköpfe, Kontextmenüs, QuickInfos, Dateidialoge und Meldungsfenster.'
+        'Die Blog-Adresse blog.zarenko.net steht in der Titelzeile des Startfensters.'
+        'Die diagnostischen Protokoll- und XML-Ausgaben, die Ergebniszeilen und die Prüfcodes (PASS, FAIL, WARN, INFO, SKIP) bleiben wie bisher englisch; die Anmelde- und Gerätecode-Dialoge ebenfalls.'
+        'Es ist nichts zu tun; die Sprache wird beim Start automatisch gewählt.'
     )
 }

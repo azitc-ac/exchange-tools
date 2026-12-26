@@ -21,6 +21,8 @@ function Pruefe([string]$Name, [scriptblock]$Bedingung) {
 $text = [IO.File]::ReadAllText($src)
 $kopie = Join-Path ([IO.Path]::GetTempPath()) ("urteile-{0}.ps1" -f [guid]::NewGuid())
 [IO.File]::WriteAllText($kopie, $text.Substring(0, $text.IndexOf('while ($true) {')), (New-Object Text.UTF8Encoding $true))
+# Sprache fest auf Englisch, damit die Prüfungen unabhängig von der Anzeigesprache des Rechners laufen.
+[System.Threading.Thread]::CurrentThread.CurrentUICulture = [System.Globalization.CultureInfo]'en-US'
 try { . $kopie } finally { Remove-Item $kopie -Force }
 $ErrorActionPreference = 'Continue'
 

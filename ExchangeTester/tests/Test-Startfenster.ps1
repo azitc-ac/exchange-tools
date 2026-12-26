@@ -24,6 +24,8 @@ $ordner = Join-Path ([IO.Path]::GetTempPath()) ("start-{0}" -f [guid]::NewGuid()
 $null = New-Item -ItemType Directory -Path $ordner
 Move-Item $kopie $ordner; $kopie = Join-Path $ordner (Split-Path $kopie -Leaf)
 $env:USERPRINCIPALNAME = 'eva@contoso.example'
+# Sprache fest auf Englisch, damit die Prüfungen unabhängig von der Anzeigesprache des Rechners laufen.
+[System.Threading.Thread]::CurrentThread.CurrentUICulture = [System.Globalization.CultureInfo]'en-US'
 . $kopie
 $ErrorActionPreference = 'Continue'
 
@@ -35,7 +37,13 @@ function Zeige($f) { $f.StartPosition = 'Manual'; $f.Location = New-Object Syste
 
 '--- Startbildschirm ---'
 Zeige $lForm
-Pruefe 'Titel nennt die Version' { $lForm.Text -eq "Exchange Tester $script:Version" }
+Pruefe 'Titel nennt Version und Blog-Adresse' { $lForm.Text -eq "Exchange Tester $script:Version  -  $script:BlogUrl" }
+Pruefe 'Sprache: englische Beschriftung unter en-US, Get-ToolText schaltet um' {
+    $script:ToolLanguage -eq 'en' -and
+    $lLbl.Text -eq 'What does not work?' -and
+    (Get-ToolText 'Was funktioniert nicht?' 'What does not work?') -eq 'What does not work?' -and
+    (& { $script:ToolLanguage = 'de'; $r = Get-ToolText 'Was funktioniert nicht?' 'What does not work?'; $script:ToolLanguage = 'en'; $r }) -eq 'Was funktioniert nicht?'
+}
 $knoepfe = @($lForm.Controls | Where-Object { $_ -is [System.Windows.Forms.Button] } | Sort-Object Top)
 Pruefe 'Reihenfolge nach Anliegen, Sammeltest zuletzt' { ($knoepfe | ForEach-Object { ($_.Text -split "`n")[0] }) -join '|' -eq 'Outlook cannot find Exchange|Mailbox migration to or from Exchange Online fails|Free/busy is missing|Not sure? Check all endpoints' }
 Pruefe 'Tabulator folgt der Reihenfolge' { ($knoepfe | ForEach-Object TabIndex) -join ',' -eq '0,1,2,3' }

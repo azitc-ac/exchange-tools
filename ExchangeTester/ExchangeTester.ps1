@@ -16,7 +16,12 @@
 #>
 
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.1.0'
+$script:Version = '1.2.0'
+
+# Sprache automatisch nach der Windows-Anzeigesprache (de sonst en)
+$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'de') { 'de' } else { 'en' })
+function Get-ToolText([string]$De, [string]$En) { if ($script:ToolLanguage -eq 'en') { $En } else { $De } }
+$script:BlogUrl = 'https://blog.zarenko.net'
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -35,7 +40,7 @@ try { [System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($fal
 #==============================================================================
 
 $form = New-Object System.Windows.Forms.Form
-$form.Text            = "Test E-Mail AutoConfiguration"
+$form.Text            = Get-ToolText 'E-Mail-AutoKonfiguration testen' 'Test E-Mail AutoConfiguration'
 $form.ClientSize      = New-Object System.Drawing.Size(775, 595)
 $form.StartPosition   = [System.Windows.Forms.FormStartPosition]::CenterScreen
 $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
@@ -44,7 +49,7 @@ $form.MinimizeBox     = $true
 
 #region --- Row 1: E-Mail Address ---
 $lblEmail = New-Object System.Windows.Forms.Label
-$lblEmail.Text      = "E-Mail Address"
+$lblEmail.Text      = Get-ToolText 'E-Mail-Adresse' 'E-Mail Address'
 $lblEmail.Location  = New-Object System.Drawing.Point(8, 14)
 $lblEmail.Size      = New-Object System.Drawing.Size(100, 20)
 $lblEmail.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
@@ -59,7 +64,7 @@ $form.Controls.Add($txtEmail)
 
 #region --- Row 2: Password ---
 $lblPass = New-Object System.Windows.Forms.Label
-$lblPass.Text      = "Password"
+$lblPass.Text      = Get-ToolText 'Kennwort' 'Password'
 $lblPass.Location  = New-Object System.Drawing.Point(8, 42)
 $lblPass.Size      = New-Object System.Drawing.Size(100, 20)
 $lblPass.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
@@ -85,7 +90,7 @@ $radModernAuth.TabIndex = 2
 $form.Controls.Add($radModernAuth)
 
 $radWIA = New-Object System.Windows.Forms.RadioButton
-$radWIA.Text     = "Windows Integrated Auth"
+$radWIA.Text     = "Windows Integrated Auth"   # muss zur Beschriftung passen, auf die der englische Protokolltext verweist
 $radWIA.Location = New-Object System.Drawing.Point(390, 65)
 $radWIA.Size     = New-Object System.Drawing.Size(205, 20)
 $radWIA.Checked  = $false
@@ -103,7 +108,7 @@ $form.Controls.Add($btnTest)
 $form.AcceptButton = $btnTest
 
 $btnCancel = New-Object System.Windows.Forms.Button
-$btnCancel.Text     = "Cancel"
+$btnCancel.Text     = Get-ToolText 'Abbrechen' 'Cancel'
 $btnCancel.Location = New-Object System.Drawing.Point(696, 62)
 $btnCancel.Size     = New-Object System.Drawing.Size(68, 26)
 $btnCancel.Enabled  = $false
@@ -111,7 +116,7 @@ $btnCancel.TabIndex = 10
 $form.Controls.Add($btnCancel)
 
 $btnAddTests = New-Object System.Windows.Forms.Button
-$btnAddTests.Text     = "Additional Tests"
+$btnAddTests.Text     = Get-ToolText 'Weitere Tests' 'Additional Tests'
 $btnAddTests.Location = New-Object System.Drawing.Point(620, 92)
 $btnAddTests.Size     = New-Object System.Drawing.Size(144, 26)
 $btnAddTests.Enabled  = $false
@@ -126,7 +131,7 @@ $pnlModernSub.Size     = New-Object System.Drawing.Size(358, 42)
 $form.Controls.Add($pnlModernSub)
 
 $radDCF = New-Object System.Windows.Forms.RadioButton
-$radDCF.Text     = "Public Office app and Device Code Flow"
+$radDCF.Text     = Get-ToolText 'Oeffentliche Office-App und Geraetecode-Fluss' 'Public Office app and Device Code Flow'
 $radDCF.Location = New-Object System.Drawing.Point(2, 1)
 $radDCF.Size     = New-Object System.Drawing.Size(354, 18)
 $radDCF.Checked  = $true
@@ -134,7 +139,7 @@ $radDCF.TabIndex = 0
 $pnlModernSub.Controls.Add($radDCF)
 
 $radACF = New-Object System.Windows.Forms.RadioButton
-$radACF.Text     = "Own 'Exchange Tester' app and Auth Code Flow"
+$radACF.Text     = Get-ToolText "Eigene 'Exchange Tester'-App und Auth-Code-Fluss" "Own 'Exchange Tester' app and Auth Code Flow"
 $radACF.Location = New-Object System.Drawing.Point(2, 44)
 $radACF.Size     = New-Object System.Drawing.Size(354, 18)
 $radACF.Checked  = $false
@@ -156,7 +161,7 @@ $script:AdvancedOpen = $false
 
 #region --- WIA sub-option ---
 $chkUseCurrentUser = New-Object System.Windows.Forms.CheckBox
-$chkUseCurrentUser.Text     = "Use logged-in user"
+$chkUseCurrentUser.Text     = Get-ToolText 'Angemeldeten Benutzer verwenden' 'Use logged-in user'
 $chkUseCurrentUser.Location = New-Object System.Drawing.Point(408, 91)
 $chkUseCurrentUser.Size     = New-Object System.Drawing.Size(175, 20)
 $chkUseCurrentUser.Checked  = $true
@@ -167,7 +172,7 @@ $form.Controls.Add($chkUseCurrentUser)
 
 #region --- Standalone options ---
 $chkIgnoreCert = New-Object System.Windows.Forms.CheckBox
-$chkIgnoreCert.Text     = "Ignore certificate errors"
+$chkIgnoreCert.Text     = Get-ToolText 'Zertifikatfehler ignorieren' 'Ignore certificate errors'
 $chkIgnoreCert.Location = New-Object System.Drawing.Point(8, 133)
 $chkIgnoreCert.Size     = New-Object System.Drawing.Size(200, 20)
 $chkIgnoreCert.Checked  = $false
@@ -175,7 +180,7 @@ $chkIgnoreCert.TabIndex = 5
 $form.Controls.Add($chkIgnoreCert)
 
 $chkUseSCP = New-Object System.Windows.Forms.CheckBox
-$chkUseSCP.Text     = "Use SCP (domain-joined)"
+$chkUseSCP.Text     = Get-ToolText 'SCP verwenden (Domaenenmitglied)' 'Use SCP (domain-joined)'
 $chkUseSCP.Location = New-Object System.Drawing.Point(390, 133)
 $chkUseSCP.Size     = New-Object System.Drawing.Size(200, 20)
 $chkUseSCP.Checked  = $false
@@ -185,7 +190,7 @@ $form.Controls.Add($chkUseSCP)
 
 #region --- ACF fields: Client ID + Tenant ID (shown only when ACF selected) ---
 $lblClientId = New-Object System.Windows.Forms.Label
-$lblClientId.Text      = "Client ID:"
+$lblClientId.Text      = Get-ToolText 'Client-ID:' 'Client ID:'
 $lblClientId.Location  = New-Object System.Drawing.Point(22, 135)
 $lblClientId.Size      = New-Object System.Drawing.Size(100, 20)
 $lblClientId.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
@@ -202,7 +207,7 @@ $txtClientId.Font      = New-Object System.Drawing.Font("Consolas", 8.5)
 $form.Controls.Add($txtClientId)
 
 $btnCreateApp = New-Object System.Windows.Forms.Button
-$btnCreateApp.Text     = "Register App"
+$btnCreateApp.Text     = Get-ToolText 'App registrieren' 'Register App'
 $btnCreateApp.Location = New-Object System.Drawing.Point(486, 133)
 $btnCreateApp.Size     = New-Object System.Drawing.Size(100, 22)
 $btnCreateApp.Visible  = $false
@@ -210,7 +215,7 @@ $btnCreateApp.TabIndex = 99
 $form.Controls.Add($btnCreateApp)
 
 $lblTenantId = New-Object System.Windows.Forms.Label
-$lblTenantId.Text      = "Tenant ID:"
+$lblTenantId.Text      = Get-ToolText 'Mandant-ID:' 'Tenant ID:'
 $lblTenantId.Location  = New-Object System.Drawing.Point(22, 159)
 $lblTenantId.Size      = New-Object System.Drawing.Size(100, 20)
 $lblTenantId.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
@@ -227,11 +232,13 @@ $txtTenantId.Font      = New-Object System.Drawing.Font("Consolas", 8.5)
 $form.Controls.Add($txtTenantId)
 
 $toolTip = New-Object System.Windows.Forms.ToolTip
-$toolTip.SetToolTip($lblClientId, "Application (client) ID of your 'Exchange Tester' app registration in Entra ID.")
-$toolTip.SetToolTip($txtClientId, "Application (client) ID of your 'Exchange Tester' app registration in Entra ID.")
-$toolTip.SetToolTip($lblTenantId, "Directory (tenant) ID — GUID or domain, e.g. contoso.onmicrosoft.com.")
-$toolTip.SetToolTip($txtTenantId, "Directory (tenant) ID — GUID or domain, e.g. contoso.onmicrosoft.com.")
-$ignoreCertTip = "Accept untrusted / self-signed certificates on the probed servers and also allow TLS 1.0/1.1 for very old Exchange servers. Unchecked: TLS 1.2 only, certificates validated."
+$clientIdTip = Get-ToolText "Anwendungs-(Client-)ID deiner 'Exchange Tester'-App-Registrierung in Entra ID." "Application (client) ID of your 'Exchange Tester' app registration in Entra ID."
+$tenantIdTip = Get-ToolText 'Verzeichnis-(Mandant-)ID - GUID oder Domaene, z. B. contoso.onmicrosoft.com.' 'Directory (tenant) ID — GUID or domain, e.g. contoso.onmicrosoft.com.'
+$toolTip.SetToolTip($lblClientId, $clientIdTip)
+$toolTip.SetToolTip($txtClientId, $clientIdTip)
+$toolTip.SetToolTip($lblTenantId, $tenantIdTip)
+$toolTip.SetToolTip($txtTenantId, $tenantIdTip)
+$ignoreCertTip = Get-ToolText 'Nicht vertrauenswuerdige / selbstsignierte Zertifikate der geprueften Server annehmen und zusaetzlich TLS 1.0/1.1 fuer sehr alte Exchange-Server erlauben. Ohne Haken: nur TLS 1.2, Zertifikate werden geprueft.' "Accept untrusted / self-signed certificates on the probed servers and also allow TLS 1.0/1.1 for very old Exchange servers. Unchecked: TLS 1.2 only, certificates validated."
 $toolTip.SetToolTip($chkIgnoreCert, $ignoreCertTip)
 #endregion
 
@@ -259,7 +266,7 @@ $form.Controls.Add($tabCtrl)
 
 # Tab: Results
 $tabResults = New-Object System.Windows.Forms.TabPage
-$tabResults.Text = "Results"
+$tabResults.Text = Get-ToolText 'Ergebnisse' 'Results'
 $tabCtrl.Controls.Add($tabResults)
 
 $lvwResults = New-Object System.Windows.Forms.ListView
@@ -269,13 +276,13 @@ $lvwResults.FullRowSelect = $true
 $lvwResults.GridLines     = $true
 $lvwResults.ShowGroups    = $true
 $lvwResults.HeaderStyle   = [System.Windows.Forms.ColumnHeaderStyle]::Nonclickable
-[void]$lvwResults.Columns.Add("Setting", 220)
-[void]$lvwResults.Columns.Add("Value",   510)
+[void]$lvwResults.Columns.Add((Get-ToolText 'Einstellung' 'Setting'), 220)
+[void]$lvwResults.Columns.Add((Get-ToolText 'Wert' 'Value'),   510)
 $tabResults.Controls.Add($lvwResults)
 
 # Tab: Log
 $tabLog = New-Object System.Windows.Forms.TabPage
-$tabLog.Text = "Log"
+$tabLog.Text = Get-ToolText 'Protokoll' 'Log'
 $tabCtrl.Controls.Add($tabLog)
 
 $rtbLog = New-Object System.Windows.Forms.RichTextBox
@@ -306,11 +313,11 @@ $tabXml.Controls.Add($rtbXml)
 
 # Shared items: Copy selection / Select All
 $ctxLog = New-Object System.Windows.Forms.ContextMenuStrip
-$miLogCopy = New-Object System.Windows.Forms.ToolStripMenuItem("Copy")
+$miLogCopy = New-Object System.Windows.Forms.ToolStripMenuItem((Get-ToolText 'Kopieren' 'Copy'))
 $miLogCopy.ShortcutKeyDisplayString = "Ctrl+C"
-$miLogSelAll = New-Object System.Windows.Forms.ToolStripMenuItem("Select All")
+$miLogSelAll = New-Object System.Windows.Forms.ToolStripMenuItem((Get-ToolText 'Alles auswaehlen' 'Select All'))
 $miLogSelAll.ShortcutKeyDisplayString = "Ctrl+A"
-$miLogClear = New-Object System.Windows.Forms.ToolStripMenuItem("Clear Log")
+$miLogClear = New-Object System.Windows.Forms.ToolStripMenuItem((Get-ToolText 'Protokoll leeren' 'Clear Log'))
 [void]$ctxLog.Items.Add($miLogCopy)
 [void]$ctxLog.Items.Add($miLogSelAll)
 [void]$ctxLog.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
@@ -326,11 +333,11 @@ $miLogSelAll.Add_Click({ $rtbLog.SelectAll() })
 $miLogClear.Add_Click({ $rtbLog.Clear() })
 
 $ctxXml = New-Object System.Windows.Forms.ContextMenuStrip
-$miXmlCopy   = New-Object System.Windows.Forms.ToolStripMenuItem("Copy")
+$miXmlCopy   = New-Object System.Windows.Forms.ToolStripMenuItem((Get-ToolText 'Kopieren' 'Copy'))
 $miXmlCopy.ShortcutKeyDisplayString = "Ctrl+C"
-$miXmlSelAll = New-Object System.Windows.Forms.ToolStripMenuItem("Select All")
+$miXmlSelAll = New-Object System.Windows.Forms.ToolStripMenuItem((Get-ToolText 'Alles auswaehlen' 'Select All'))
 $miXmlSelAll.ShortcutKeyDisplayString = "Ctrl+A"
-$miXmlSave   = New-Object System.Windows.Forms.ToolStripMenuItem("Save XML As...")
+$miXmlSave   = New-Object System.Windows.Forms.ToolStripMenuItem((Get-ToolText 'XML speichern unter...' 'Save XML As...'))
 [void]$ctxXml.Items.Add($miXmlCopy)
 [void]$ctxXml.Items.Add($miXmlSelAll)
 [void]$ctxXml.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
@@ -346,12 +353,12 @@ $miXmlSelAll.Add_Click({ $rtbXml.SelectAll() })
 $miXmlSave.Add_Click({
     if (-not $rtbXml.Text) { return }
     $sfd = New-Object System.Windows.Forms.SaveFileDialog
-    $sfd.Filter   = "XML Files (*.xml)|*.xml|All Files (*.*)|*.*"
+    $sfd.Filter   = Get-ToolText 'XML-Dateien (*.xml)|*.xml|Alle Dateien (*.*)|*.*' 'XML Files (*.xml)|*.xml|All Files (*.*)|*.*'
     $sfd.FileName = "autodiscover.xml"
     if ($sfd.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
         [System.IO.File]::WriteAllText($sfd.FileName, $rtbXml.Text, [System.Text.Encoding]::UTF8)
         [System.Windows.Forms.MessageBox]::Show(
-            "Saved to:`n$($sfd.FileName)", "Saved",
+            (Get-ToolText "Gespeichert unter:`n$($sfd.FileName)" "Saved to:`n$($sfd.FileName)"), (Get-ToolText 'Gespeichert' 'Saved'),
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Information
         ) | Out-Null
@@ -855,16 +862,16 @@ function Show-EndpointTestDialog {
     $lv.FullRowSelect = $true
     $lv.GridLines     = $true
     $lv.HeaderStyle   = [System.Windows.Forms.ColumnHeaderStyle]::Nonclickable
-    [void]$lv.Columns.Add("Protocol",  68)
-    [void]$lv.Columns.Add("Field",    130)
-    [void]$lv.Columns.Add("Status",    48)
-    [void]$lv.Columns.Add("Result",   150)
+    [void]$lv.Columns.Add((Get-ToolText 'Protokoll' 'Protocol'),  68)
+    [void]$lv.Columns.Add((Get-ToolText 'Feld' 'Field'),    130)
+    [void]$lv.Columns.Add((Get-ToolText 'Status' 'Status'),    48)
+    [void]$lv.Columns.Add((Get-ToolText 'Ergebnis' 'Result'),   150)
     [void]$lv.Columns.Add("URL",      370)
-    [void]$lv.Columns.Add("Auth / Info", 170)
+    [void]$lv.Columns.Add((Get-ToolText 'Anmeldung / Info' 'Auth / Info'), 170)
 
     # Right-click context menu: copy URL / copy all as CSV
     $ctxLv     = New-Object System.Windows.Forms.ContextMenuStrip
-    $miCopyUrl = New-Object System.Windows.Forms.ToolStripMenuItem("Copy URL")
+    $miCopyUrl = New-Object System.Windows.Forms.ToolStripMenuItem((Get-ToolText 'URL kopieren' 'Copy URL'))
     [void]$ctxLv.Items.Add($miCopyUrl)
     $miCopyUrl.Add_Click({
         if ($lv.SelectedItems.Count -gt 0) {
@@ -872,7 +879,7 @@ function Show-EndpointTestDialog {
         }
     })
     [void]$ctxLv.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
-    $miCsvCtx = New-Object System.Windows.Forms.ToolStripMenuItem("Copy all as CSV")
+    $miCsvCtx = New-Object System.Windows.Forms.ToolStripMenuItem((Get-ToolText 'Alles als CSV kopieren' 'Copy all as CSV'))
     [void]$ctxLv.Items.Add($miCsvCtx)
     $lv.ContextMenuStrip = $ctxLv
 
@@ -896,21 +903,21 @@ function Show-EndpointTestDialog {
     }
 
     $lblProg = New-Object System.Windows.Forms.Label
-    $lblProg.Text      = "Connecting…"
+    $lblProg.Text      = Get-ToolText 'Verbinde…' 'Connecting…'
     $lblProg.Location  = New-Object System.Drawing.Point(8, 457)
     $lblProg.Size      = New-Object System.Drawing.Size(590, 18)
     $lblProg.Anchor    = ([System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Bottom)
     $lblProg.ForeColor = [System.Drawing.Color]::Gray
 
     $btnSaveCsv = New-Object System.Windows.Forms.Button
-    $btnSaveCsv.Text     = "Save CSV…"
+    $btnSaveCsv.Text     = Get-ToolText 'CSV speichern…' 'Save CSV…'
     $btnSaveCsv.Location = New-Object System.Drawing.Point(688, 453)
     $btnSaveCsv.Size     = New-Object System.Drawing.Size(80, 26)
     $btnSaveCsv.Anchor   = ([System.Windows.Forms.AnchorStyles]::Right -bor [System.Windows.Forms.AnchorStyles]::Bottom)
     $btnSaveCsv.Add_Click({
         $csv = & $makeCsv
         $sfd = New-Object System.Windows.Forms.SaveFileDialog
-        $sfd.Filter   = "CSV Files (*.csv)|*.csv|All Files (*.*)|*.*"
+        $sfd.Filter   = Get-ToolText 'CSV-Dateien (*.csv)|*.csv|Alle Dateien (*.*)|*.*' 'CSV Files (*.csv)|*.csv|All Files (*.*)|*.*'
         $sfd.FileName = $CsvName
         if ($sfd.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
             [System.IO.File]::WriteAllText($sfd.FileName, $csv, [System.Text.Encoding]::UTF8)
@@ -918,7 +925,7 @@ function Show-EndpointTestDialog {
     })
 
     $btnCopyCsv = New-Object System.Windows.Forms.Button
-    $btnCopyCsv.Text     = "Copy CSV"
+    $btnCopyCsv.Text     = Get-ToolText 'CSV kopieren' 'Copy CSV'
     $btnCopyCsv.Location = New-Object System.Drawing.Point(776, 453)
     $btnCopyCsv.Size     = New-Object System.Drawing.Size(80, 26)
     $btnCopyCsv.Anchor   = ([System.Windows.Forms.AnchorStyles]::Right -bor [System.Windows.Forms.AnchorStyles]::Bottom)
@@ -930,7 +937,7 @@ function Show-EndpointTestDialog {
     $miCsvCtx.Add_Click({ $btnCopyCsv.PerformClick() })
 
     $btnDlgClose = New-Object System.Windows.Forms.Button
-    $btnDlgClose.Text     = "Close"
+    $btnDlgClose.Text     = Get-ToolText 'Schliessen' 'Close'
     $btnDlgClose.Location = New-Object System.Drawing.Point(864, 453)
     $btnDlgClose.Size     = New-Object System.Drawing.Size(80, 26)
     $btnDlgClose.Anchor   = ([System.Windows.Forms.AnchorStyles]::Right -bor [System.Windows.Forms.AnchorStyles]::Bottom)
@@ -1078,11 +1085,11 @@ function Show-EndpointTestDialog {
                 $item.ForeColor = $col
             }
         }
-        $lblProg.Text = "Tested $($uSync.Tested) of $($uSync.Total)…"
+        $lblProg.Text = Get-ToolText "$($uSync.Tested) von $($uSync.Total) geprueft…" "Tested $($uSync.Tested) of $($uSync.Total)…"
         Complete-AbortedRun $uPs $uSync
         if ($uSync.Done) {
             $uTimer.Stop()
-            $lblProg.Text      = if ($uSync.RunError) { "Aborted after $($uSync.Tested) of $($uSync.Total): $($uSync.RunError)" } else { "Done  —  $($uSync.Total) URL(s) tested." }
+            $lblProg.Text      = if ($uSync.RunError) { Get-ToolText "Abgebrochen nach $($uSync.Tested) von $($uSync.Total): $($uSync.RunError)" "Aborted after $($uSync.Tested) of $($uSync.Total): $($uSync.RunError)" } else { Get-ToolText "Fertig  —  $($uSync.Total) URL(s) geprueft." "Done  —  $($uSync.Total) URL(s) tested." }
             $lblProg.ForeColor = if ($uSync.RunError) { [System.Drawing.Color]::DarkRed } else { [System.Drawing.Color]::Black }
             try { $uPs.Dispose() } catch {}
             try { $uRs.Close(); $uRs.Dispose() } catch {}
@@ -1757,10 +1764,10 @@ function Complete-Test {
     $btnAddTests.Enabled = $script:LastXml -ne $null
 
     if ($script:CurrentSync.Cancel) {
-        $form.Text = "Test E-Mail AutoConfiguration"
+        $form.Text = Get-ToolText 'E-Mail-AutoKonfiguration testen' 'Test E-Mail AutoConfiguration'
         $rtbLog.AppendText("`r`nTest cancelled.`r`n")
     } elseif ($script:CurrentSync.RunError) {
-        $form.Text = "Test E-Mail AutoConfiguration  —  Aborted"
+        $form.Text = (Get-ToolText 'E-Mail-AutoKonfiguration testen' 'Test E-Mail AutoConfiguration') + '  —  ' + (Get-ToolText 'Abgebrochen' 'Aborted')
         $rtbLog.AppendText("`r`nThe test stopped with an error: $($script:CurrentSync.RunError)`r`n")
         $tabCtrl.SelectedTab = $tabLog
     } elseif ($script:CurrentSync.Xml) {
@@ -1807,16 +1814,16 @@ function Complete-Test {
 
         $redirectAddr = $script:CurrentSync.RedirectAddr
         if ($redirectAddr) {
-            $form.Text = "Test E-Mail AutoConfiguration  —  Redirected to $redirectAddr"
+            $form.Text = (Get-ToolText 'E-Mail-AutoKonfiguration testen' 'Test E-Mail AutoConfiguration') + '  —  ' + (Get-ToolText "Weitergeleitet an $redirectAddr" "Redirected to $redirectAddr")
             $rtbLog.AppendText("`r`nNo settings yet: the server redirects this mailbox to $redirectAddr. Enter that address and test again.`r`n")
         } else {
-            $form.Text = "Test E-Mail AutoConfiguration  —  OK"
+            $form.Text = (Get-ToolText 'E-Mail-AutoKonfiguration testen' 'Test E-Mail AutoConfiguration') + '  —  OK'
             $rtbLog.AppendText("`r`nAutoDiscover completed successfully.`r`n")
         }
         if ($rows.Count -gt 0) { $tabCtrl.SelectedTab = $tabResults }
         else                    { $tabCtrl.SelectedTab = $tabXml }
     } else {
-        $form.Text = "Test E-Mail AutoConfiguration  —  No configuration found"
+        $form.Text = (Get-ToolText 'E-Mail-AutoKonfiguration testen' 'Test E-Mail AutoConfiguration') + '  —  ' + (Get-ToolText 'Keine Konfiguration gefunden' 'No configuration found')
         $rtbLog.AppendText("`r`nAutoDiscover failed for all tested methods.`r`n")
         if ($script:CurrentSync.ModernAuth) {
             $rtbLog.AppendText("Mailbox on-premises? Select 'Windows Integrated Auth' and test again.`r`n")
@@ -1856,7 +1863,7 @@ function Update-Layout {
     # A selected own app never hides behind a closed section.
     if ($radACF.Checked) { $script:AdvancedOpen = $true }
     $btnAdvanced.Enabled = -not $radACF.Checked
-    $btnAdvanced.Text    = "$(if ($script:AdvancedOpen) { [char]0x25BE } else { [char]0x25B8 }) Advanced: use your own app registration"
+    $btnAdvanced.Text    = "$(if ($script:AdvancedOpen) { [char]0x25BE } else { [char]0x25B8 }) " + (Get-ToolText 'Erweitert: eigene App-Registrierung verwenden' 'Advanced: use your own app registration')
     $radACF.Visible      = $script:AdvancedOpen
     $extra               = if ($script:AdvancedOpen) { 22 } else { 0 }
     $pnlModernSub.Height = 42 + $extra
@@ -1890,7 +1897,7 @@ function Resolve-TenantId {
     $domain = $Matches[1]
     # An ID typed by hand stays. Only an empty field or an ID found here is replaced.
     if ($txtTenantId.Text.Trim() -and $txtTenantId.Text.Trim() -ne $script:DetectedTenantId) { return }
-    $txtTenantId.Text    = "Detecting…"
+    $txtTenantId.Text    = Get-ToolText 'Wird ermittelt…' 'Detecting…'
     $txtTenantId.Enabled = $false
     $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
     [System.Windows.Forms.Application]::DoEvents()
@@ -1941,8 +1948,8 @@ $btnCreateApp.Add_Click({
     $tenantId = $txtTenantId.Text.Trim()
     if (-not $tenantId) {
         [System.Windows.Forms.MessageBox]::Show(
-            "Please detect or enter the Tenant ID first.",
-            "Tenant ID Required",
+            (Get-ToolText 'Bitte zuerst die Mandant-ID ermitteln oder eingeben.' 'Please detect or enter the Tenant ID first.'),
+            (Get-ToolText 'Mandant-ID erforderlich' 'Tenant ID Required'),
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
         return
@@ -2091,7 +2098,7 @@ $btnCreateApp.Add_Click({
 
     if ($lsync.Cancel -or (-not $lsync.Code -and -not $lsync.Err)) { return }
     if ($lsync.Err) {
-        [System.Windows.Forms.MessageBox]::Show("Sign-in error: $($lsync.Err)", "Auth Error",
+        [System.Windows.Forms.MessageBox]::Show((Get-ToolText "Anmeldefehler: $($lsync.Err)" "Sign-in error: $($lsync.Err)"), (Get-ToolText 'Anmeldefehler' 'Auth Error'),
             [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
         return
     }
@@ -2119,16 +2126,16 @@ $btnCreateApp.Add_Click({
         $msg = if ($exT.Response) {
             try { $ej=(New-Object System.IO.StreamReader($exT.Response.GetResponseStream())).ReadToEnd()|ConvertFrom-Json; $exT.Response.Close(); "$($ej.error): $($ej.error_description)" } catch { $exT.Message }
         } else { $exT.Message }
-        [System.Windows.Forms.MessageBox]::Show("Token exchange failed: $msg", "Auth Error",
+        [System.Windows.Forms.MessageBox]::Show((Get-ToolText "Tokenaustausch fehlgeschlagen: $msg" "Token exchange failed: $msg"), (Get-ToolText 'Anmeldefehler' 'Auth Error'),
             [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
         return
     } catch {
-        [System.Windows.Forms.MessageBox]::Show("Token exchange failed: $($_.Exception.Message)", "Auth Error",
+        [System.Windows.Forms.MessageBox]::Show((Get-ToolText "Tokenaustausch fehlgeschlagen: $($_.Exception.Message)" "Token exchange failed: $($_.Exception.Message)"), (Get-ToolText 'Anmeldefehler' 'Auth Error'),
             [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
         return
     }
     if (-not $adminToken) {
-        [System.Windows.Forms.MessageBox]::Show("Token exchange returned no access token.", "Auth Error",
+        [System.Windows.Forms.MessageBox]::Show((Get-ToolText 'Beim Tokenaustausch kam kein Zugriffstoken zurueck.' 'Token exchange returned no access token.'), (Get-ToolText 'Anmeldefehler' 'Auth Error'),
             [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
         return
     }
@@ -2166,12 +2173,12 @@ $btnCreateApp.Add_Click({
         $m3 = if ($exT3.Response) {
             try { $e3=(New-Object System.IO.StreamReader($exT3.Response.GetResponseStream())).ReadToEnd()|ConvertFrom-Json; $exT3.Response.Close(); "$($e3.error.code): $($e3.error.message)" } catch { $exT3.Message }
         } else { $exT3.Message }
-        [System.Windows.Forms.MessageBox]::Show($m3, "App Registration Error",
+        [System.Windows.Forms.MessageBox]::Show($m3, (Get-ToolText 'Fehler bei der App-Registrierung' 'App Registration Error'),
             [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
         return
     } catch {
         $form.Cursor = [System.Windows.Forms.Cursors]::Default
-        [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, "Error",
+        [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, (Get-ToolText 'Fehler' 'Error'),
             [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
         return
     }
@@ -2256,26 +2263,26 @@ $btnCreateApp.Add_Click({
             [System.Text.Encoding]::UTF8)
     } catch {
         [System.Windows.Forms.MessageBox]::Show(
-            "App created but config could not be saved:`n$($_.Exception.Message)",
-            "Warning", [System.Windows.Forms.MessageBoxButtons]::OK,
+            (Get-ToolText "App erstellt, aber die Konfiguration konnte nicht gespeichert werden:`n$($_.Exception.Message)" "App created but config could not be saved:`n$($_.Exception.Message)"),
+            (Get-ToolText 'Warnung' 'Warning'), [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
     }
 
     $txtClientId.Text = $newId
 
     $summaryMsg = if ($consentOk) {
-        "App registration 'Exchange Tester' created successfully.`n`nClient ID:`n$newId`n`n" +
-        "API permissions granted with tenant-wide admin consent:`n" +
+        (Get-ToolText "Die App-Registrierung 'Exchange Tester' wurde erstellt.`n`nClient-ID:`n$newId`n`n" "App registration 'Exchange Tester' created successfully.`n`nClient ID:`n$newId`n`n") +
+        (Get-ToolText "API-Berechtigungen mit mandantenweiter Administratorzustimmung erteilt:`n" "API permissions granted with tenant-wide admin consent:`n") +
         "  • EWS.AccessAsUser.All`n  • User.Read`n  • offline_access`n`n" +
-        "Saved to ExchangeTester.config."
+        (Get-ToolText 'In ExchangeTester.config gespeichert.' 'Saved to ExchangeTester.config.')
     } else {
-        "App registration 'Exchange Tester' created successfully.`n`nClient ID:`n$newId`n`n" +
-        "Saved to ExchangeTester.config.`n`n" +
-        "Note: admin consent could not be granted automatically:`n$consentErr`n`n" +
-        "Please grant consent manually in the Entra admin center."
+        (Get-ToolText "Die App-Registrierung 'Exchange Tester' wurde erstellt.`n`nClient-ID:`n$newId`n`n" "App registration 'Exchange Tester' created successfully.`n`nClient ID:`n$newId`n`n") +
+        (Get-ToolText "In ExchangeTester.config gespeichert.`n`n" "Saved to ExchangeTester.config.`n`n") +
+        (Get-ToolText "Hinweis: Die Administratorzustimmung konnte nicht automatisch erteilt werden:`n$consentErr`n`n" "Note: admin consent could not be granted automatically:`n$consentErr`n`n") +
+        (Get-ToolText 'Bitte die Zustimmung manuell im Entra Admin Center erteilen.' 'Please grant consent manually in the Entra admin center.')
     }
     [System.Windows.Forms.MessageBox]::Show(
-        $summaryMsg, "App Registration Created",
+        $summaryMsg, (Get-ToolText 'App-Registrierung erstellt' 'App Registration Created'),
         [System.Windows.Forms.MessageBoxButtons]::OK,
         [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
 })
@@ -2284,8 +2291,8 @@ $btnTest.Add_Click({
     $email = $txtEmail.Text.Trim()
     if ($email -notmatch '^[^@\s]+@[^@\s]+\.[^@\s]+$') {
         [System.Windows.Forms.MessageBox]::Show(
-            "Please enter a valid e-mail address.",
-            "Input Error",
+            (Get-ToolText 'Bitte eine gueltige E-Mail-Adresse eingeben.' 'Please enter a valid e-mail address.'),
+            (Get-ToolText 'Eingabefehler' 'Input Error'),
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Warning
         ) | Out-Null
@@ -2295,16 +2302,16 @@ $btnTest.Add_Click({
     if ($radModernAuth.Checked -and $radACF.Checked) {
         if (-not $txtClientId.Text.Trim()) {
             [System.Windows.Forms.MessageBox]::Show(
-                "Please enter or register a Client ID first.`nUse the 'Register App' button to create an app registration automatically.",
-                "Client ID Required",
+                (Get-ToolText "Bitte zuerst eine Client-ID eingeben oder registrieren.`nMit 'App registrieren' wird eine App-Registrierung automatisch angelegt." "Please enter or register a Client ID first.`nUse the 'Register App' button to create an app registration automatically."),
+                (Get-ToolText 'Client-ID erforderlich' 'Client ID Required'),
                 [System.Windows.Forms.MessageBoxButtons]::OK,
                 [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
             return
         }
         if (-not $txtTenantId.Text.Trim()) {
             [System.Windows.Forms.MessageBox]::Show(
-                "Please enter or detect the Tenant ID first.",
-                "Tenant ID Required",
+                (Get-ToolText 'Bitte zuerst die Mandant-ID eingeben oder ermitteln.' 'Please enter or detect the Tenant ID first.'),
+                (Get-ToolText 'Mandant-ID erforderlich' 'Tenant ID Required'),
                 [System.Windows.Forms.MessageBoxButtons]::OK,
                 [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
             return
@@ -2313,7 +2320,7 @@ $btnTest.Add_Click({
 
 
     # Reset UI
-    $form.Text = "Test E-Mail AutoConfiguration  —  $email"
+    $form.Text = (Get-ToolText 'E-Mail-AutoKonfiguration testen' 'Test E-Mail AutoConfiguration') + "  —  $email"
     $rtbLog.Clear()
     $rtbXml.Clear()
     $lvwResults.Groups.Clear()
@@ -2396,8 +2403,8 @@ $btnAddTests.Add_Click({
     $urlList = Get-AutodiscoverUrls -RawXml $script:LastXml
     if ($urlList.Count -eq 0) {
         [System.Windows.Forms.MessageBox]::Show(
-            "No testable URLs found in the AutoDiscover response.",
-            "Additional Tests",
+            (Get-ToolText 'In der AutoDiscover-Antwort wurden keine pruefbaren URLs gefunden.' 'No testable URLs found in the AutoDiscover response.'),
+            (Get-ToolText 'Weitere Tests' 'Additional Tests'),
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
         return
@@ -2422,7 +2429,7 @@ $btnAddTests.Add_Click({
                 # ── Device Code Flow ─────────────────────────────────────────
                 $signIn = Invoke-DeviceCodeSignIn -ClientId 'd3590ed6-52b3-4102-aeff-aad2292ab01c' -Scope $maScope -Tenant (Get-MailTenant $txtEmail.Text.Trim()) -Title 'Sign in to Microsoft  —  Additional Tests'
                 if ($signIn.Error) {
-                    [System.Windows.Forms.MessageBox]::Show("Sign-in error: $($signIn.Error)", "Auth Error",
+                    [System.Windows.Forms.MessageBox]::Show((Get-ToolText "Anmeldefehler: $($signIn.Error)" "Sign-in error: $($signIn.Error)"), (Get-ToolText 'Anmeldefehler' 'Auth Error'),
                         [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
                 }
                 if (-not $signIn.Token) { return }
@@ -2436,8 +2443,8 @@ $btnAddTests.Add_Click({
                 $acfTid = $txtTenantId.Text.Trim()
                 if (-not $acfCid -or -not $acfTid) {
                     [System.Windows.Forms.MessageBox]::Show(
-                        "Client ID and Tenant ID are required for Auth Code Flow.",
-                        "Config Required", [System.Windows.Forms.MessageBoxButtons]::OK,
+                        (Get-ToolText 'Fuer den Auth-Code-Fluss sind Client-ID und Mandant-ID erforderlich.' 'Client ID and Tenant ID are required for Auth Code Flow.'),
+                        (Get-ToolText 'Konfiguration erforderlich' 'Config Required'), [System.Windows.Forms.MessageBoxButtons]::OK,
                         [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
                     return
                 }
@@ -2516,7 +2523,7 @@ $btnAddTests.Add_Click({
 
                 if ($a3Sync.Cancel -or (-not $a3Sync.Code -and -not $a3Sync.Err)) { return }
                 if ($a3Sync.Err) {
-                    [System.Windows.Forms.MessageBox]::Show("Sign-in error: $($a3Sync.Err)", "Auth Error",
+                    [System.Windows.Forms.MessageBox]::Show((Get-ToolText "Anmeldefehler: $($a3Sync.Err)" "Sign-in error: $($a3Sync.Err)"), (Get-ToolText 'Anmeldefehler' 'Auth Error'),
                         [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
                     return
                 }
@@ -2534,12 +2541,12 @@ $btnAddTests.Add_Click({
                     $a3TJ = (New-Object System.IO.StreamReader($a3Rp.GetResponseStream())).ReadToEnd() | ConvertFrom-Json
                     $a3Rp.Close(); $a3Tok = $a3TJ.access_token
                 } catch {
-                    [System.Windows.Forms.MessageBox]::Show("Token exchange failed: $($_.Exception.Message)", "Auth Error",
+                    [System.Windows.Forms.MessageBox]::Show((Get-ToolText "Tokenaustausch fehlgeschlagen: $($_.Exception.Message)" "Token exchange failed: $($_.Exception.Message)"), (Get-ToolText 'Anmeldefehler' 'Auth Error'),
                         [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
                     return
                 }
                 if (-not $a3Tok) {
-                    [System.Windows.Forms.MessageBox]::Show("Token exchange returned no access token.", "Auth Error",
+                    [System.Windows.Forms.MessageBox]::Show((Get-ToolText 'Beim Tokenaustausch kam kein Zugriffstoken zurueck.' 'Token exchange returned no access token.'), (Get-ToolText 'Anmeldefehler' 'Auth Error'),
                         [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
                     return
                 }
@@ -2556,7 +2563,7 @@ $btnAddTests.Add_Click({
         }
     }
 
-    Show-EndpointTestDialog -Title "Additional Tests  —  URL Connectivity" -Entries $urlList -AuthHeader $authHeader -UseWinAuth $useWinAuth -NetCred $netCred -IgnoreCert $ignoreCert -Owner $form -CsvName 'additional-tests.csv'
+    Show-EndpointTestDialog -Title ((Get-ToolText 'Weitere Tests' 'Additional Tests') + '  —  ' + (Get-ToolText 'URL-Erreichbarkeit' 'URL Connectivity')) -Entries $urlList -AuthHeader $authHeader -UseWinAuth $useWinAuth -NetCred $netCred -IgnoreCert $ignoreCert -Owner $form -CsvName 'additional-tests.csv'
 })
 
 $form.Add_FormClosing({
@@ -2575,7 +2582,8 @@ $form.Add_FormClosing({
 #==============================================================================
 
 $hybForm = New-Object System.Windows.Forms.Form
-$hybForm.Text            = "Hybrid Deployment  —  Migration Endpoint (MRS Proxy)"
+$script:HybBase = Get-ToolText 'Hybridbereitstellung  —  Migrationsendpunkt (MRS-Proxy)' 'Hybrid Deployment  —  Migration Endpoint (MRS Proxy)'
+$hybForm.Text            = $script:HybBase
 $hybForm.ClientSize      = New-Object System.Drawing.Size(775, 595)
 $hybForm.StartPosition   = [System.Windows.Forms.FormStartPosition]::CenterScreen
 $hybForm.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::Sizable
@@ -2585,7 +2593,7 @@ $hybForm.MinimumSize     = New-Object System.Drawing.Size(640, 420)
 
 #region --- Row 1: On-prem mailbox ---
 $hybLblEmail = New-Object System.Windows.Forms.Label
-$hybLblEmail.Text      = "On-Prem Mailbox"
+$hybLblEmail.Text      = Get-ToolText 'On-Prem-Postfach' 'On-Prem Mailbox'
 $hybLblEmail.Location  = New-Object System.Drawing.Point(8, 14)
 $hybLblEmail.Size      = New-Object System.Drawing.Size(128, 20)
 $hybLblEmail.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
@@ -2599,7 +2607,7 @@ $hybTxtEmail.Anchor   = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.W
 $hybForm.Controls.Add($hybTxtEmail)
 
 $hybLblEmailHint = New-Object System.Windows.Forms.Label
-$hybLblEmailHint.Text         = "(on-prem user)"
+$hybLblEmailHint.Text         = Get-ToolText '(On-Prem-Benutzer)' '(on-prem user)'
 $hybLblEmailHint.Location     = New-Object System.Drawing.Point(486, 14)
 $hybLblEmailHint.Size         = New-Object System.Drawing.Size(276, 20)
 $hybLblEmailHint.TextAlign    = [System.Drawing.ContentAlignment]::MiddleLeft
@@ -2611,7 +2619,7 @@ $hybForm.Controls.Add($hybLblEmailHint)
 
 #region --- Row 2: MRS endpoint FQDN ---
 $hybLblFqdn = New-Object System.Windows.Forms.Label
-$hybLblFqdn.Text      = "MRS Endpoint (FQDN)"
+$hybLblFqdn.Text      = Get-ToolText 'MRS-Endpunkt (FQDN)' 'MRS Endpoint (FQDN)'
 $hybLblFqdn.Location  = New-Object System.Drawing.Point(8, 42)
 $hybLblFqdn.Size      = New-Object System.Drawing.Size(128, 20)
 $hybLblFqdn.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
@@ -2624,7 +2632,7 @@ $hybTxtFqdn.TabIndex = 1
 $hybForm.Controls.Add($hybTxtFqdn)
 
 $hybLblFqdnHint = New-Object System.Windows.Forms.Label
-$hybLblFqdnHint.Text      = "(leave empty to discover via AutoDiscover)"
+$hybLblFqdnHint.Text      = Get-ToolText '(leer lassen, um per AutoDiscover zu ermitteln)' '(leave empty to discover via AutoDiscover)'
 $hybLblFqdnHint.Location  = New-Object System.Drawing.Point(486, 42)
 $hybLblFqdnHint.Size      = New-Object System.Drawing.Size(276, 20)
 $hybLblFqdnHint.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
@@ -2635,7 +2643,7 @@ $hybForm.Controls.Add($hybLblFqdnHint)
 
 #region --- Row 3: On-prem credentials ---
 $hybLblUser = New-Object System.Windows.Forms.Label
-$hybLblUser.Text      = "On-Prem User"
+$hybLblUser.Text      = Get-ToolText 'On-Prem-Benutzer' 'On-Prem User'
 $hybLblUser.Location  = New-Object System.Drawing.Point(8, 70)
 $hybLblUser.Size      = New-Object System.Drawing.Size(128, 20)
 $hybLblUser.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
@@ -2648,7 +2656,7 @@ $hybTxtUser.TabIndex = 2
 $hybForm.Controls.Add($hybTxtUser)
 
 $hybLblPass = New-Object System.Windows.Forms.Label
-$hybLblPass.Text      = "Password"
+$hybLblPass.Text      = Get-ToolText 'Kennwort' 'Password'
 $hybLblPass.Location  = New-Object System.Drawing.Point(390, 70)
 $hybLblPass.Size      = New-Object System.Drawing.Size(70, 20)
 $hybLblPass.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
@@ -2664,7 +2672,7 @@ $hybForm.Controls.Add($hybTxtPass)
 
 #region --- Row 4: options + buttons ---
 $hybChkIgnoreCert = New-Object System.Windows.Forms.CheckBox
-$hybChkIgnoreCert.Text     = "Ignore certificate errors"
+$hybChkIgnoreCert.Text     = Get-ToolText 'Zertifikatfehler ignorieren' 'Ignore certificate errors'
 $hybChkIgnoreCert.Location = New-Object System.Drawing.Point(8, 96)
 $hybChkIgnoreCert.Size     = New-Object System.Drawing.Size(200, 20)
 $hybChkIgnoreCert.Checked  = $false
@@ -2672,7 +2680,7 @@ $hybChkIgnoreCert.TabIndex = 4
 $hybForm.Controls.Add($hybChkIgnoreCert)
 
 $hybChkExo = New-Object System.Windows.Forms.CheckBox
-$hybChkExo.Text     = "Verify from Exchange Online"
+$hybChkExo.Text     = "Verify from Exchange Online"   # muss zur Beschriftung passen, auf die der englische Protokolltext verweist
 $hybChkExo.Location = New-Object System.Drawing.Point(240, 96)
 $hybChkExo.Size     = New-Object System.Drawing.Size(370, 20)
 $hybChkExo.Checked  = $false
@@ -2689,7 +2697,7 @@ $hybForm.Controls.Add($hybBtnTest)
 $hybForm.AcceptButton = $hybBtnTest
 
 $hybBtnCancel = New-Object System.Windows.Forms.Button
-$hybBtnCancel.Text     = "Cancel"
+$hybBtnCancel.Text     = Get-ToolText 'Abbrechen' 'Cancel'
 $hybBtnCancel.Location = New-Object System.Drawing.Point(696, 92)
 $hybBtnCancel.Size     = New-Object System.Drawing.Size(68, 26)
 $hybBtnCancel.Enabled  = $false
@@ -2697,11 +2705,11 @@ $hybBtnCancel.TabIndex = 7
 $hybBtnCancel.Anchor   = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right)
 $hybForm.Controls.Add($hybBtnCancel)
 
-$toolTip.SetToolTip($hybTxtEmail, "Primary SMTP address of an on-premises mailbox. Used for AutoDiscover-based endpoint discovery when the FQDN field is empty.")
-$toolTip.SetToolTip($hybTxtFqdn,  "External FQDN of the on-prem MRS endpoint, e.g. mail.contoso.com (the host serving /EWS/mrsproxy.svc). Leave empty to discover it via AutoDiscover.")
-$toolTip.SetToolTip($hybTxtUser,  "On-premises account, DOMAIN\user or UPN. Leave empty to use the logged-in Windows user (local probes only).")
+$toolTip.SetToolTip($hybTxtEmail, (Get-ToolText 'Primaere SMTP-Adresse eines On-Prem-Postfachs. Dient der Endpunkt-Ermittlung per AutoDiscover, wenn das FQDN-Feld leer ist.' 'Primary SMTP address of an on-premises mailbox. Used for AutoDiscover-based endpoint discovery when the FQDN field is empty.'))
+$toolTip.SetToolTip($hybTxtFqdn,  (Get-ToolText 'Externer FQDN des On-Prem-MRS-Endpunkts, z. B. mail.contoso.com (der Host mit /EWS/mrsproxy.svc). Leer lassen, um ihn per AutoDiscover zu ermitteln.' 'External FQDN of the on-prem MRS endpoint, e.g. mail.contoso.com (the host serving /EWS/mrsproxy.svc). Leave empty to discover it via AutoDiscover.'))
+$toolTip.SetToolTip($hybTxtUser,  (Get-ToolText 'On-Prem-Konto, DOMAENE\Benutzer oder UPN. Leer lassen, um den angemeldeten Windows-Benutzer zu verwenden (nur lokale Pruefungen).' 'On-premises account, DOMAIN\user or UPN. Leave empty to use the logged-in Windows user (local probes only).'))
 $toolTip.SetToolTip($hybChkIgnoreCert, $ignoreCertTip)
-$toolTip.SetToolTip($hybChkExo,   "Additionally run Test-MigrationServerAvailability inside Exchange Online (AdminAPI, device code sign-in as an Exchange admin). This is the only check that proves Microsoft's datacenter can reach the endpoint.")
+$toolTip.SetToolTip($hybChkExo,   (Get-ToolText "Zusaetzlich Test-MigrationServerAvailability in Exchange Online ausfuehren (AdminAPI, Geraetecode-Anmeldung als Exchange-Administrator). Dies ist die einzige Pruefung, die belegt, dass das Rechenzentrum von Microsoft den Endpunkt erreicht." "Additionally run Test-MigrationServerAvailability inside Exchange Online (AdminAPI, device code sign-in as an Exchange admin). This is the only check that proves Microsoft's datacenter can reach the endpoint."))
 #endregion
 
 #region --- Separator + progress bar + tabs ---
@@ -2727,7 +2735,7 @@ $hybTabCtrl.Anchor   = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Wi
 $hybForm.Controls.Add($hybTabCtrl)
 
 $hybTabResults = New-Object System.Windows.Forms.TabPage
-$hybTabResults.Text = "Results"
+$hybTabResults.Text = Get-ToolText 'Ergebnisse' 'Results'
 $hybTabCtrl.Controls.Add($hybTabResults)
 
 $hybLvwResults = New-Object System.Windows.Forms.ListView
@@ -2737,9 +2745,9 @@ $hybLvwResults.FullRowSelect   = $true
 $hybLvwResults.GridLines       = $true
 $hybLvwResults.ShowItemToolTips = $true
 $hybLvwResults.HeaderStyle     = [System.Windows.Forms.ColumnHeaderStyle]::Nonclickable
-[void]$hybLvwResults.Columns.Add("Step",    200)
-[void]$hybLvwResults.Columns.Add("Result",   60)
-[void]$hybLvwResults.Columns.Add("Details", 900)
+[void]$hybLvwResults.Columns.Add((Get-ToolText 'Schritt' 'Step'),    200)
+[void]$hybLvwResults.Columns.Add((Get-ToolText 'Ergebnis' 'Result'),   60)
+[void]$hybLvwResults.Columns.Add((Get-ToolText 'Details' 'Details'), 900)
 $hybTabResults.Controls.Add($hybLvwResults)
 
 # Double-click a row to read the full details (also copies them to clipboard)
@@ -2748,14 +2756,14 @@ $hybLvwResults.Add_DoubleClick({
         $it  = $hybLvwResults.SelectedItems[0]
         $txt = "$($it.Text)  —  $($it.SubItems[1].Text)`r`n`r`n$($it.SubItems[2].Text)"
         try { [System.Windows.Forms.Clipboard]::SetText($txt) } catch {}
-        [System.Windows.Forms.MessageBox]::Show($txt, "Step detail (copied to clipboard)",
+        [System.Windows.Forms.MessageBox]::Show($txt, (Get-ToolText 'Schritt-Details (in die Zwischenablage kopiert)' 'Step detail (copied to clipboard)'),
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
     }
 })
 
 $hybTabLog = New-Object System.Windows.Forms.TabPage
-$hybTabLog.Text = "Log"
+$hybTabLog.Text = Get-ToolText 'Protokoll' 'Log'
 $hybTabCtrl.Controls.Add($hybTabLog)
 
 $hybRtbLog = New-Object System.Windows.Forms.RichTextBox
@@ -2768,11 +2776,11 @@ $hybRtbLog.WordWrap   = $true
 $hybTabLog.Controls.Add($hybRtbLog)
 
 $ctxHybLog = New-Object System.Windows.Forms.ContextMenuStrip
-$miHybCopy = New-Object System.Windows.Forms.ToolStripMenuItem("Copy")
+$miHybCopy = New-Object System.Windows.Forms.ToolStripMenuItem((Get-ToolText 'Kopieren' 'Copy'))
 $miHybCopy.ShortcutKeyDisplayString = "Ctrl+C"
-$miHybSelAll = New-Object System.Windows.Forms.ToolStripMenuItem("Select All")
+$miHybSelAll = New-Object System.Windows.Forms.ToolStripMenuItem((Get-ToolText 'Alles auswaehlen' 'Select All'))
 $miHybSelAll.ShortcutKeyDisplayString = "Ctrl+A"
-$miHybClear = New-Object System.Windows.Forms.ToolStripMenuItem("Clear Log")
+$miHybClear = New-Object System.Windows.Forms.ToolStripMenuItem((Get-ToolText 'Protokoll leeren' 'Clear Log'))
 [void]$ctxHybLog.Items.Add($miHybCopy)
 [void]$ctxHybLog.Items.Add($miHybSelAll)
 [void]$ctxHybLog.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
@@ -3422,19 +3430,19 @@ function Complete-HybridTest {
     $hybBtnCancel.Enabled = $false
 
     if ($script:HybSync.Cancel) {
-        $hybForm.Text = "Hybrid Deployment  —  Migration Endpoint (MRS Proxy)"
+        $hybForm.Text = $script:HybBase
         $hybRtbLog.AppendText("`r`nTest cancelled.`r`n")
     } elseif ($script:HybSync.RunError) {
-        $hybForm.Text = "Hybrid Deployment  —  Migration Endpoint (MRS Proxy)  —  Aborted"
+        $hybForm.Text = $script:HybBase + '  —  ' + (Get-ToolText 'Abgebrochen' 'Aborted')
         $hybRtbLog.AppendText("`r`nThe test stopped with an error: $($script:HybSync.RunError)`r`n")
     } elseif ($script:HybSync.Failed) {
-        $hybForm.Text = "Hybrid Deployment  —  Migration Endpoint (MRS Proxy)  —  Issues found"
+        $hybForm.Text = $script:HybBase + '  —  ' + (Get-ToolText 'Probleme gefunden' 'Issues found')
         $hybRtbLog.AppendText("`r`nMigration endpoint test finished with issues.`r`n")
     } elseif ($script:HybSync.Open) {
-        $hybForm.Text = "Hybrid Deployment  —  Migration Endpoint (MRS Proxy)  —  Not fully confirmed"
+        $hybForm.Text = $script:HybBase + '  —  ' + (Get-ToolText 'Nicht vollstaendig bestaetigt' 'Not fully confirmed')
         $hybRtbLog.AppendText("`r`nNo step failed, but not everything could be confirmed: see the rows WARN, INFO and SKIP.`r`n")
     } else {
-        $hybForm.Text = "Hybrid Deployment  —  Migration Endpoint (MRS Proxy)  —  OK"
+        $hybForm.Text = $script:HybBase + '  —  OK'
         $hybRtbLog.AppendText("`r`nMigration endpoint test completed successfully.`r`n")
     }
     if ($hybLvwResults.Items.Count -gt 0 -and -not $script:HybSync.RunError) { $hybTabCtrl.SelectedTab = $hybTabResults }
@@ -3454,24 +3462,25 @@ $hybBtnTest.Add_Click({
 
     if (-not $fqdn -and $email -notmatch '^[^@\s]+@[^@\s]+\.[^@\s]+$') {
         [System.Windows.Forms.MessageBox]::Show(
-            "Enter the MRS endpoint FQDN, or a valid on-prem e-mail address for AutoDiscover-based discovery.",
-            "Input Error",
+            (Get-ToolText 'Den FQDN des MRS-Endpunkts eingeben oder eine gueltige On-Prem-E-Mail-Adresse fuer die Ermittlung per AutoDiscover.' 'Enter the MRS endpoint FQDN, or a valid on-prem e-mail address for AutoDiscover-based discovery.'),
+            (Get-ToolText 'Eingabefehler' 'Input Error'),
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
         return
     }
     if ($hybChkExo.Checked -and (-not $user -or -not $pass)) {
         [System.Windows.Forms.MessageBox]::Show(
-            "Explicit on-prem credentials (user + password) are required for the Exchange Online verification" +
-            " — Test-MigrationServerAvailability passes them to the on-prem endpoint.",
-            "Credentials Required",
+            (Get-ToolText ('Fuer die Pruefung aus Exchange Online sind ausdrueckliche On-Prem-Anmeldedaten (Benutzer + Kennwort) erforderlich' +
+            ' — Test-MigrationServerAvailability reicht sie an den On-Prem-Endpunkt weiter.') ('Explicit on-prem credentials (user + password) are required for the Exchange Online verification' +
+            ' — Test-MigrationServerAvailability passes them to the on-prem endpoint.')),
+            (Get-ToolText 'Anmeldedaten erforderlich' 'Credentials Required'),
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
         return
     }
 
     # Reset UI
-    $hybForm.Text = "Hybrid Deployment  —  Migration Endpoint (MRS Proxy)"
+    $hybForm.Text = $script:HybBase
     $hybRtbLog.Clear()
     $hybLvwResults.Items.Clear()
     $hybPrgBar.Value      = 0
@@ -3618,7 +3627,7 @@ if ($upn) {
 }
 # The on-prem mailbox fields stay empty: the admin account often has no on-prem mailbox, and testing with it
 # misleads. The hint names the domain instead.
-$onPremHint = if ($upn -match '@([^@\s]+)$') { "(on-prem user, e.g. name@$($Matches[1]))" } else { '(on-prem user)' }
+$onPremHint = if ($upn -match '@([^@\s]+)$') { Get-ToolText "(On-Prem-Benutzer, z. B. name@$($Matches[1]))" "(on-prem user, e.g. name@$($Matches[1]))" } else { Get-ToolText '(On-Prem-Benutzer)' '(on-prem user)' }
 $hybLblEmailHint.Text = $onPremHint
 
 #region ======================================================================
@@ -3626,7 +3635,7 @@ $hybLblEmailHint.Text = $onPremHint
 #==============================================================================
 
 $hcForm = New-Object System.Windows.Forms.Form
-$hcForm.Text            = "Hybrid Connectivity  —  AutoDiscover · OAuth · Free/Busy · Health"
+$hcForm.Text            = Get-ToolText 'Hybrid-Konnektivitaet  —  AutoDiscover · OAuth · Frei/Gebucht · Health' 'Hybrid Connectivity  —  AutoDiscover · OAuth · Free/Busy · Health'
 $hcForm.ClientSize      = New-Object System.Drawing.Size(620, 150)
 $hcForm.StartPosition   = [System.Windows.Forms.FormStartPosition]::CenterScreen
 $hcForm.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
@@ -3634,7 +3643,7 @@ $hcForm.MaximizeBox     = $false
 $hcForm.MinimizeBox     = $true
 
 $hcLblEmail = New-Object System.Windows.Forms.Label
-$hcLblEmail.Text      = "E-Mail Address"
+$hcLblEmail.Text      = Get-ToolText 'E-Mail-Adresse' 'E-Mail Address'
 $hcLblEmail.Location  = New-Object System.Drawing.Point(8, 14)
 $hcLblEmail.Size      = New-Object System.Drawing.Size(120, 20)
 $hcLblEmail.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
@@ -3647,7 +3656,7 @@ $hcTxtEmail.TabIndex = 0
 $hcForm.Controls.Add($hcTxtEmail)
 
 $hcLblHost = New-Object System.Windows.Forms.Label
-$hcLblHost.Text      = "On-Prem Host"
+$hcLblHost.Text      = Get-ToolText 'On-Prem-Host' 'On-Prem Host'
 $hcLblHost.Location  = New-Object System.Drawing.Point(8, 42)
 $hcLblHost.Size      = New-Object System.Drawing.Size(120, 20)
 $hcLblHost.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
@@ -3660,7 +3669,7 @@ $hcTxtHost.TabIndex = 1
 $hcForm.Controls.Add($hcTxtHost)
 
 $hcLblHostHint = New-Object System.Windows.Forms.Label
-$hcLblHostHint.Text      = "(optional; defaults to autodiscover.<domain>)"
+$hcLblHostHint.Text      = Get-ToolText '(optional; Vorgabe autodiscover.<Domaene>)' '(optional; defaults to autodiscover.<domain>)'
 $hcLblHostHint.Location  = New-Object System.Drawing.Point(420, 42)
 $hcLblHostHint.Size      = New-Object System.Drawing.Size(192, 20)
 $hcLblHostHint.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
@@ -3668,7 +3677,7 @@ $hcLblHostHint.ForeColor = [System.Drawing.Color]::Gray
 $hcForm.Controls.Add($hcLblHostHint)
 
 $hcChkIgnore = New-Object System.Windows.Forms.CheckBox
-$hcChkIgnore.Text     = "Ignore certificate errors"
+$hcChkIgnore.Text     = Get-ToolText 'Zertifikatfehler ignorieren' 'Ignore certificate errors'
 $hcChkIgnore.Location = New-Object System.Drawing.Point(134, 68)
 $hcChkIgnore.Size     = New-Object System.Drawing.Size(220, 20)
 $hcChkIgnore.TabIndex = 2
@@ -3676,7 +3685,7 @@ $hcForm.Controls.Add($hcChkIgnore)
 $toolTip.SetToolTip($hcChkIgnore, $ignoreCertTip)
 
 $hcLblInfo = New-Object System.Windows.Forms.Label
-$hcLblInfo.Text      = "Probes on-prem + Exchange Online endpoints with the current Windows user."
+$hcLblInfo.Text      = Get-ToolText 'Prueft On-Prem- und Exchange-Online-Endpunkte mit dem aktuellen Windows-Benutzer.' 'Probes on-prem + Exchange Online endpoints with the current Windows user.'
 $hcLblInfo.Location  = New-Object System.Drawing.Point(8, 100)
 $hcLblInfo.Size      = New-Object System.Drawing.Size(430, 34)
 $hcLblInfo.ForeColor = [System.Drawing.Color]::Gray
@@ -3691,7 +3700,7 @@ $hcForm.Controls.Add($hcBtnTest)
 $hcForm.AcceptButton = $hcBtnTest
 
 $hcBtnClose = New-Object System.Windows.Forms.Button
-$hcBtnClose.Text     = "Close"
+$hcBtnClose.Text     = Get-ToolText 'Schliessen' 'Close'
 $hcBtnClose.Location = New-Object System.Drawing.Point(536, 112)
 $hcBtnClose.Size     = New-Object System.Drawing.Size(76, 26)
 $hcBtnClose.TabIndex = 4
@@ -3699,14 +3708,14 @@ $hcBtnClose.Add_Click({ $hcForm.Close() })
 $hcForm.Controls.Add($hcBtnClose)
 $hcForm.CancelButton = $hcBtnClose
 
-$toolTip.SetToolTip($hcTxtEmail, "Primary SMTP / UPN. Its domain drives on-prem AutoDiscover, OAuth metadata and the tenant OpenID lookup.")
-$toolTip.SetToolTip($hcTxtHost,  "External FQDN of the on-prem Exchange host (e.g. mail.contoso.com). Leave empty to use autodiscover.<domain>.")
+$toolTip.SetToolTip($hcTxtEmail, (Get-ToolText 'Primaere SMTP-Adresse / UPN. Ihre Domaene steuert On-Prem-AutoDiscover, OAuth-Metadaten und die OpenID-Abfrage des Mandanten.' 'Primary SMTP / UPN. Its domain drives on-prem AutoDiscover, OAuth metadata and the tenant OpenID lookup.'))
+$toolTip.SetToolTip($hcTxtHost,  (Get-ToolText 'Externer FQDN des On-Prem-Exchange-Hosts (z. B. mail.contoso.com). Leer lassen fuer autodiscover.<Domaene>.' 'External FQDN of the on-prem Exchange host (e.g. mail.contoso.com). Leave empty to use autodiscover.<domain>.'))
 
 $hcBtnTest.Add_Click({
     $e = $hcTxtEmail.Text.Trim()
     if ($e -notmatch '^[^@\s]+@[^@\s]+\.[^@\s]+$') {
         [System.Windows.Forms.MessageBox]::Show(
-            "Please enter a valid e-mail address.", "Input Error",
+            (Get-ToolText 'Bitte eine gueltige E-Mail-Adresse eingeben.' 'Please enter a valid e-mail address.'), (Get-ToolText 'Eingabefehler' 'Input Error'),
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
         return
@@ -3714,12 +3723,12 @@ $hcBtnTest.Add_Click({
     $entries = Get-HybridConnectivityEndpoints -Email $e -OnPremHost $hcTxtHost.Text.Trim()
     if ($entries.Count -eq 0) {
         [System.Windows.Forms.MessageBox]::Show(
-            "No endpoints could be derived.", "Hybrid Connectivity",
+            (Get-ToolText 'Es konnten keine Endpunkte abgeleitet werden.' 'No endpoints could be derived.'), (Get-ToolText 'Hybrid-Konnektivitaet' 'Hybrid Connectivity'),
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
         return
     }
-    Show-EndpointTestDialog -Title "Hybrid Connectivity  —  $e" -Entries $entries `
+    Show-EndpointTestDialog -Title ((Get-ToolText 'Hybrid-Konnektivitaet' 'Hybrid Connectivity') + "  —  $e") -Entries $entries `
         -AuthHeader $null -UseWinAuth $true -NetCred $null `
         -IgnoreCert $hcChkIgnore.Checked -Owner $hcForm -CsvName 'hybrid-connectivity.csv'
 })
@@ -4140,13 +4149,13 @@ function Get-FbGraphToken {
         -Tenant 'organizations' -Title 'Sign in to Exchange Online (Microsoft Graph)' -As 'any account with an Exchange Online mailbox, e.g. your own' -Log { param($t) Add-FbLog "  $t" 'dim' }
     if ($signIn.Error) {
         Add-FbLog "  Sign-in failed." 'fail'
-        [System.Windows.Forms.MessageBox]::Show("Sign-in error: $($signIn.Error)", "Auth Error", 0, 16) | Out-Null
+        [System.Windows.Forms.MessageBox]::Show((Get-ToolText "Anmeldefehler: $($signIn.Error)" "Sign-in error: $($signIn.Error)"), (Get-ToolText 'Anmeldefehler' 'Auth Error'), 0, 16) | Out-Null
     }
     return $signIn.Token
 }
 
 $fbForm = New-Object System.Windows.Forms.Form
-$fbForm.Text            = "Free/Busy  —  Cross-Premises Availability"
+$fbForm.Text            = Get-ToolText 'Frei/Gebucht  —  uebergreifende Verfuegbarkeit' 'Free/Busy  —  Cross-Premises Availability'
 $fbForm.ClientSize      = New-Object System.Drawing.Size(860, 520)
 $fbForm.StartPosition   = [System.Windows.Forms.FormStartPosition]::CenterScreen
 $fbForm.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::Sizable
@@ -4158,35 +4167,35 @@ $fbAnchLR = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms
 $fbAnchTR = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right)
 
 $fbLblOnp = New-Object System.Windows.Forms.Label
-$fbLblOnp.Text = "On-Prem Mailbox"; $fbLblOnp.Location = New-Object System.Drawing.Point(8, 14); $fbLblOnp.Size = New-Object System.Drawing.Size(140, 20)
+$fbLblOnp.Text = Get-ToolText 'On-Prem-Postfach' 'On-Prem Mailbox'; $fbLblOnp.Location = New-Object System.Drawing.Point(8, 14); $fbLblOnp.Size = New-Object System.Drawing.Size(140, 20)
 $fbForm.Controls.Add($fbLblOnp)
 $fbTxtOnp = New-Object System.Windows.Forms.TextBox
 $fbTxtOnp.Location = New-Object System.Drawing.Point(152, 11); $fbTxtOnp.Size = New-Object System.Drawing.Size(392, 22); $fbTxtOnp.Anchor = $fbAnchLR; $fbTxtOnp.TabIndex = 0
 $fbForm.Controls.Add($fbTxtOnp)
 $fbLblOnpHint = New-Object System.Windows.Forms.Label
-$fbLblOnpHint.Text = "(on-prem user)"; $fbLblOnpHint.Location = New-Object System.Drawing.Point(552, 14); $fbLblOnpHint.Size = New-Object System.Drawing.Size(300, 20); $fbLblOnpHint.AutoEllipsis = $true; $fbLblOnpHint.ForeColor = [System.Drawing.Color]::Gray; $fbLblOnpHint.Anchor = $fbAnchTR
+$fbLblOnpHint.Text = Get-ToolText '(On-Prem-Benutzer)' '(on-prem user)'; $fbLblOnpHint.Location = New-Object System.Drawing.Point(552, 14); $fbLblOnpHint.Size = New-Object System.Drawing.Size(300, 20); $fbLblOnpHint.AutoEllipsis = $true; $fbLblOnpHint.ForeColor = [System.Drawing.Color]::Gray; $fbLblOnpHint.Anchor = $fbAnchTR
 $fbForm.Controls.Add($fbLblOnpHint)
 
 $fbLblExo = New-Object System.Windows.Forms.Label
-$fbLblExo.Text = "EXO Mailbox"; $fbLblExo.Location = New-Object System.Drawing.Point(8, 42); $fbLblExo.Size = New-Object System.Drawing.Size(140, 20)
+$fbLblExo.Text = Get-ToolText 'EXO-Postfach' 'EXO Mailbox'; $fbLblExo.Location = New-Object System.Drawing.Point(8, 42); $fbLblExo.Size = New-Object System.Drawing.Size(140, 20)
 $fbForm.Controls.Add($fbLblExo)
 $fbTxtExo = New-Object System.Windows.Forms.TextBox
 $fbTxtExo.Location = New-Object System.Drawing.Point(152, 39); $fbTxtExo.Size = New-Object System.Drawing.Size(392, 22); $fbTxtExo.Anchor = $fbAnchLR; $fbTxtExo.TabIndex = 1
 $fbForm.Controls.Add($fbTxtExo)
 $fbLblExoHint = New-Object System.Windows.Forms.Label
-$fbLblExoHint.Text = "(Exchange Online user)"; $fbLblExoHint.Location = New-Object System.Drawing.Point(552, 42); $fbLblExoHint.Size = New-Object System.Drawing.Size(300, 20); $fbLblExoHint.ForeColor = [System.Drawing.Color]::Gray; $fbLblExoHint.Anchor = $fbAnchTR
+$fbLblExoHint.Text = Get-ToolText '(Exchange-Online-Benutzer)' '(Exchange Online user)'; $fbLblExoHint.Location = New-Object System.Drawing.Point(552, 42); $fbLblExoHint.Size = New-Object System.Drawing.Size(300, 20); $fbLblExoHint.ForeColor = [System.Drawing.Color]::Gray; $fbLblExoHint.Anchor = $fbAnchTR
 $fbForm.Controls.Add($fbLblExoHint)
 
 $fbChkIgnore = New-Object System.Windows.Forms.CheckBox
-$fbChkIgnore.Text = "Ignore certificate errors"; $fbChkIgnore.Location = New-Object System.Drawing.Point(152, 68); $fbChkIgnore.Size = New-Object System.Drawing.Size(220, 20); $fbChkIgnore.TabIndex = 2
+$fbChkIgnore.Text = Get-ToolText 'Zertifikatfehler ignorieren' 'Ignore certificate errors'; $fbChkIgnore.Location = New-Object System.Drawing.Point(152, 68); $fbChkIgnore.Size = New-Object System.Drawing.Size(220, 20); $fbChkIgnore.TabIndex = 2
 $fbForm.Controls.Add($fbChkIgnore)
-$toolTip.SetToolTip($fbChkIgnore, "Accept untrusted / self-signed certificates on the probed EWS endpoints (WinHTTP; TLS versions follow the Windows settings).")
+$toolTip.SetToolTip($fbChkIgnore, (Get-ToolText 'Nicht vertrauenswuerdige / selbstsignierte Zertifikate der geprueften EWS-Endpunkte annehmen (WinHTTP; TLS-Versionen folgen den Windows-Einstellungen).' 'Accept untrusted / self-signed certificates on the probed EWS endpoints (WinHTTP; TLS versions follow the Windows settings).'))
 
 $fbBtnTest = New-Object System.Windows.Forms.Button
 $fbBtnTest.Text = "Test"; $fbBtnTest.Location = New-Object System.Drawing.Point(692, 64); $fbBtnTest.Size = New-Object System.Drawing.Size(76, 26); $fbBtnTest.Anchor = $fbAnchTR; $fbBtnTest.TabIndex = 3
 $fbForm.Controls.Add($fbBtnTest); $fbForm.AcceptButton = $fbBtnTest
 $fbBtnClose = New-Object System.Windows.Forms.Button
-$fbBtnClose.Text = "Close"; $fbBtnClose.Location = New-Object System.Drawing.Point(776, 64); $fbBtnClose.Size = New-Object System.Drawing.Size(76, 26); $fbBtnClose.Anchor = $fbAnchTR; $fbBtnClose.TabIndex = 4
+$fbBtnClose.Text = Get-ToolText 'Schliessen' 'Close'; $fbBtnClose.Location = New-Object System.Drawing.Point(776, 64); $fbBtnClose.Size = New-Object System.Drawing.Size(76, 26); $fbBtnClose.Anchor = $fbAnchTR; $fbBtnClose.TabIndex = 4
 $fbBtnClose.Add_Click({ $fbForm.Close() }); $fbForm.CancelButton = $fbBtnClose
 $fbForm.Controls.Add($fbBtnClose)
 
@@ -4199,11 +4208,11 @@ $fbTabCtrl.Anchor = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windo
 $fbForm.Controls.Add($fbTabCtrl)
 
 $fbTabResults = New-Object System.Windows.Forms.TabPage
-$fbTabResults.Text = "Results"
+$fbTabResults.Text = Get-ToolText 'Ergebnisse' 'Results'
 $fbTabCtrl.Controls.Add($fbTabResults)
 
 $fbTabLog = New-Object System.Windows.Forms.TabPage
-$fbTabLog.Text = "Log"
+$fbTabLog.Text = Get-ToolText 'Protokoll' 'Log'
 $fbTabCtrl.Controls.Add($fbTabLog)
 
 $fbRtbLog = New-Object System.Windows.Forms.RichTextBox
@@ -4217,15 +4226,15 @@ $fbTabLog.Controls.Add($fbRtbLog)
 
 # Right-click: copy selection (or everything) / select all / clear
 $fbCtxLog = New-Object System.Windows.Forms.ContextMenuStrip
-$fbMiCopy = $fbCtxLog.Items.Add("Copy")
+$fbMiCopy = $fbCtxLog.Items.Add((Get-ToolText 'Kopieren' 'Copy'))
 $fbMiCopy.Add_Click({
     $t = $fbRtbLog.SelectedText
     if (-not $t) { $t = $fbRtbLog.Text }
     if ($t) { try { [System.Windows.Forms.Clipboard]::SetText($t) } catch {} }
 })
-$fbMiSel = $fbCtxLog.Items.Add("Select All")
+$fbMiSel = $fbCtxLog.Items.Add((Get-ToolText 'Alles auswaehlen' 'Select All'))
 $fbMiSel.Add_Click({ $fbRtbLog.SelectAll() })
-$fbMiClr = $fbCtxLog.Items.Add("Clear")
+$fbMiClr = $fbCtxLog.Items.Add((Get-ToolText 'Leeren' 'Clear'))
 $fbMiClr.Add_Click({ $fbRtbLog.Clear() })
 $fbRtbLog.ContextMenuStrip = $fbCtxLog
 
@@ -4233,21 +4242,21 @@ $fbLvw = New-Object System.Windows.Forms.ListView
 $fbLvw.Dock = [System.Windows.Forms.DockStyle]::Fill
 $fbLvw.View = [System.Windows.Forms.View]::Details; $fbLvw.FullRowSelect = $true; $fbLvw.GridLines = $true; $fbLvw.ShowItemToolTips = $true
 $fbLvw.HeaderStyle = [System.Windows.Forms.ColumnHeaderStyle]::Nonclickable
-[void]$fbLvw.Columns.Add("Direction", 150)
-[void]$fbLvw.Columns.Add("Result", 70)
-[void]$fbLvw.Columns.Add("Details", 608)
+[void]$fbLvw.Columns.Add((Get-ToolText 'Richtung' 'Direction'), 150)
+[void]$fbLvw.Columns.Add((Get-ToolText 'Ergebnis' 'Result'), 70)
+[void]$fbLvw.Columns.Add((Get-ToolText 'Details' 'Details'), 608)
 $fbLvw.Add_DoubleClick({
     if ($fbLvw.SelectedItems.Count -gt 0) {
         $it = $fbLvw.SelectedItems[0]
         $txt = "$($it.Text) — $($it.SubItems[1].Text)`r`n`r`n$($it.SubItems[2].Text)`r`n`r`n$($it.ToolTipText)"
         try { [System.Windows.Forms.Clipboard]::SetText($txt) } catch {}
-        [System.Windows.Forms.MessageBox]::Show($txt, "Free/Busy detail (copied to clipboard)", 0, 64) | Out-Null
+        [System.Windows.Forms.MessageBox]::Show($txt, (Get-ToolText 'Frei/Gebucht-Details (in die Zwischenablage kopiert)' 'Free/Busy detail (copied to clipboard)'), 0, 64) | Out-Null
     }
 })
 $fbTabResults.Controls.Add($fbLvw)
 
-$toolTip.SetToolTip($fbTxtOnp, "An on-premises mailbox SMTP address. Target for EXO → On-Prem, and its domain is used to auto-discover the on-prem EWS endpoint.")
-$toolTip.SetToolTip($fbTxtExo, "An Exchange Online mailbox SMTP address. Target for On-Prem → EXO.")
+$toolTip.SetToolTip($fbTxtOnp, (Get-ToolText 'SMTP-Adresse eines On-Prem-Postfachs. Ziel fuer EXO → On-Prem; ihre Domaene dient zur Ermittlung des On-Prem-EWS-Endpunkts.' 'An on-premises mailbox SMTP address. Target for EXO → On-Prem, and its domain is used to auto-discover the on-prem EWS endpoint.'))
+$toolTip.SetToolTip($fbTxtExo, (Get-ToolText 'SMTP-Adresse eines Exchange-Online-Postfachs. Ziel fuer On-Prem → EXO.' 'An Exchange Online mailbox SMTP address. Target for On-Prem → EXO.'))
 
 # Add one result row (interpreting a probe result)
 function Add-FbRow {
@@ -4324,7 +4333,7 @@ $fbBtnTest.Add_Click({
     $exoMbx = $fbTxtExo.Text.Trim()
     $ign    = $fbChkIgnore.Checked
     if (-not $onpMbx -or -not $exoMbx) {
-        [System.Windows.Forms.MessageBox]::Show("Enter both mailboxes — one on-premises and one Exchange Online.", "Input Required", 0, 48) | Out-Null
+        [System.Windows.Forms.MessageBox]::Show((Get-ToolText 'Beide Postfaecher eingeben — eines On-Prem und eines in Exchange Online.' 'Enter both mailboxes — one on-premises and one Exchange Online.'), (Get-ToolText 'Eingabe erforderlich' 'Input Required'), 0, 48) | Out-Null
         return
     }
     $fbLvw.Items.Clear()
@@ -4346,8 +4355,8 @@ $fbBtnTest.Add_Click({
             $fbForm.Cursor = [System.Windows.Forms.Cursors]::Default
             $dom = ''; if ($onpMbx -match '@([^@\s]+)$') { $dom = $Matches[1] }
             $ans = [Microsoft.VisualBasic.Interaction]::InputBox(
-                "AutoDiscover could not determine the on-prem EWS host for $onpMbx.`r`nEnter the on-prem Exchange host (e.g. mail.contoso.com):",
-                "On-Prem EWS Host", "mail.$dom")
+                (Get-ToolText "AutoDiscover konnte den On-Prem-EWS-Host fuer $onpMbx nicht ermitteln.`r`nDen On-Prem-Exchange-Host eingeben (z. B. mail.contoso.com):" "AutoDiscover could not determine the on-prem EWS host for $onpMbx.`r`nEnter the on-prem Exchange host (e.g. mail.contoso.com):"),
+                (Get-ToolText 'On-Prem-EWS-Host' 'On-Prem EWS Host'), "mail.$dom")
             $fbForm.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
             $ans = ($ans -replace '^https?://', '') -replace '/.*$', ''
             if ($ans) {
@@ -4403,7 +4412,7 @@ $fbLblOnpHint.Text = $onPremHint
 #==============================================================================
 
 $lForm = New-Object System.Windows.Forms.Form
-$lForm.Text            = "Exchange Tester $script:Version"
+$lForm.Text            = "Exchange Tester $script:Version  -  $script:BlogUrl"
 $lForm.ClientSize      = New-Object System.Drawing.Size(408, 318)
 $lForm.StartPosition   = [System.Windows.Forms.FormStartPosition]::CenterScreen
 $lForm.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
@@ -4411,35 +4420,35 @@ $lForm.MaximizeBox     = $false
 $lForm.MinimizeBox     = $false
 
 $lLbl = New-Object System.Windows.Forms.Label
-$lLbl.Text     = "What does not work?"
+$lLbl.Text     = Get-ToolText 'Was funktioniert nicht?' 'What does not work?'
 $lLbl.Location = New-Object System.Drawing.Point(12, 12)
 $lLbl.AutoSize = $true
 $lLbl.Font     = New-Object System.Drawing.Font($lForm.Font, [System.Drawing.FontStyle]::Bold)
 $lForm.Controls.Add($lLbl)
 
 $lBtnAuto = New-Object System.Windows.Forms.Button
-$lBtnAuto.Text     = "Outlook cannot find Exchange`nAutoDiscover, step by step like Outlook does it"
+$lBtnAuto.Text     = Get-ToolText "Outlook findet Exchange nicht`nAutoDiscover, Schritt fuer Schritt wie Outlook" "Outlook cannot find Exchange`nAutoDiscover, step by step like Outlook does it"
 $lBtnAuto.Location = New-Object System.Drawing.Point(12, 40)
 $lBtnAuto.Size     = New-Object System.Drawing.Size(384, 58)
 $lBtnAuto.TabIndex = 0
 $lForm.Controls.Add($lBtnAuto)
 
 $lBtnHyb = New-Object System.Windows.Forms.Button
-$lBtnHyb.Text     = "Mailbox migration to or from Exchange Online fails`nMigration endpoint of the on-prem server (MRS proxy)"
+$lBtnHyb.Text     = Get-ToolText "Postfachmigration zu oder von Exchange Online schlaegt fehl`nMigrationsendpunkt des On-Prem-Servers (MRS-Proxy)" "Mailbox migration to or from Exchange Online fails`nMigration endpoint of the on-prem server (MRS proxy)"
 $lBtnHyb.Location = New-Object System.Drawing.Point(12, 104)
 $lBtnHyb.Size     = New-Object System.Drawing.Size(384, 58)
 $lBtnHyb.TabIndex = 1
 $lForm.Controls.Add($lBtnHyb)
 
 $lBtnHcon = New-Object System.Windows.Forms.Button
-$lBtnHcon.Text     = "Not sure? Check all endpoints`nOn-prem and Exchange Online: AutoDiscover, OAuth, EWS, health pages"
+$lBtnHcon.Text     = Get-ToolText "Nicht sicher? Alle Endpunkte pruefen`nOn-Prem und Exchange Online: AutoDiscover, OAuth, EWS, Health-Seiten" "Not sure? Check all endpoints`nOn-prem and Exchange Online: AutoDiscover, OAuth, EWS, health pages"
 $lBtnHcon.Location = New-Object System.Drawing.Point(12, 248)
 $lBtnHcon.Size     = New-Object System.Drawing.Size(384, 58)
 $lBtnHcon.TabIndex = 3
 $lForm.Controls.Add($lBtnHcon)
 
 $lBtnFb = New-Object System.Windows.Forms.Button
-$lBtnFb.Text     = "Free/busy is missing`nBetween on-premises and Exchange Online, in both directions"
+$lBtnFb.Text     = Get-ToolText "Frei/Gebucht fehlt`nZwischen On-Prem und Exchange Online, in beide Richtungen" "Free/busy is missing`nBetween on-premises and Exchange Online, in both directions"
 $lBtnFb.Location = New-Object System.Drawing.Point(12, 168)
 $lBtnFb.Size     = New-Object System.Drawing.Size(384, 58)
 $lBtnFb.TabIndex = 2
