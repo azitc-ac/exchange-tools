@@ -6,6 +6,8 @@
     Zeigt vor dem Import Name, Ablauf und Fingerabdruck und fragt nach. Danach steht der Befehl für
     die Zuweisung an die Dienste bereit. Dienste weist das Skript nicht selbst zu.
 
+    Die Dialoge erscheinen auf Deutsch oder Englisch, je nach Windows-Anzeigesprache.
+
 .PARAMETER PfxPath
     Pfad der PFX-Datei. Ohne Angabe erscheint ein Dateidialog.
 
