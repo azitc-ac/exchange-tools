@@ -45,14 +45,15 @@ param(
     [switch]$PassThru
 )
 
-$script:Version = '1.1.0'
+$script:Version = '1.2.0'
 $ErrorActionPreference = 'Stop'
 
 # Voraussetzungen. Der Block zwischen den Markern stammt aus build/Prolog.OnPrem.ps1
 # und wird von build/Sync-Prolog.ps1 gepflegt - nicht von Hand aendern.
 $script:RequiredCmdlets = @('Get-Mailbox', 'Get-MailboxDatabase', 'Get-MailboxStatistics', 'Set-ADServerSettings')
 $script:ToolIsGui       = $false
-$script:ToolLanguage = 'de'
+# Sprache automatisch nach der Windows-Anzeigesprache (de sonst en)
+$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'de') { 'de' } else { 'en' })
 # <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
 #                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
 # Erwartet davor gesetzt:
@@ -360,46 +361,49 @@ trap { Write-Host "`n$($_.Exception.Message)" -ForegroundColor Red; Wait-ToolWin
 # Ablauf
 # ------------------------------------------------------------------------------------------
 
+$script:BlogUrl = 'https://blog.zarenko.net'
+try { $Host.UI.RawUI.WindowTitle = (Get-ToolText 'Postfachdatenbank prüfen' 'Mailbox database check') + "  -  $script:BlogUrl" } catch { }
+
 # Bei mehreren Domänen sonst nur die eigene - Postfächer anderer Domänen fehlten in der Liste.
 try {
     Set-ADServerSettings -ViewEntireForest $true -ErrorAction Stop
     $alleDbs = @(Get-MailboxDatabase -Status -ErrorAction Stop)
 } catch {
-    Write-Warning "Nicht prüfbar, die Datenbanken lassen sich nicht abfragen: $($_.Exception.Message)"
+    Write-Warning (Get-ToolText "Nicht prüfbar, die Datenbanken lassen sich nicht abfragen: $($_.Exception.Message)" "Not verifiable, the databases cannot be queried: $($_.Exception.Message)")
     Exit-Tool 3
 }
 if ($Database) {
     $unbekannt = @($Database | Where-Object { $_ -notin @($alleDbs.Name) })
     if ($unbekannt) {
-        Write-Warning ("Unbekannte Datenbank: {0}. Vorhanden: {1}" -f ($unbekannt -join ', '), (@($alleDbs.Name) -join ', '))
+        Write-Warning ((Get-ToolText "Unbekannte Datenbank: {0}. Vorhanden: {1}" "Unknown database: {0}. Available: {1}") -f ($unbekannt -join ', '), (@($alleDbs.Name) -join ', '))
         Exit-Tool 2
     }
     $wahl = @($alleDbs | Where-Object { $_.Name -in $Database })
 } else {
     if (-not (Test-ToolInteractive)) {
-        Write-Warning 'Keine Datenbank angegeben - nichts geprüft. Ohne Rückfrage bitte -Database übergeben.'
+        Write-Warning (Get-ToolText 'Keine Datenbank angegeben - nichts geprüft. Ohne Rückfrage bitte -Database übergeben.' 'No database specified - nothing checked. Without a prompt, please pass -Database.')
         exit 2
     }
-    if (-not $alleDbs) { Write-Warning 'Es gibt keine Postfachdatenbank - nichts geprüft.'; Exit-Tool 2 }
+    if (-not $alleDbs) { Write-Warning (Get-ToolText 'Es gibt keine Postfachdatenbank - nichts geprüft.' 'There is no mailbox database - nothing checked.'); Exit-Tool 2 }
     $namen = if (Get-Command Out-GridView -ErrorAction SilentlyContinue) {
         @($alleDbs | Select-Object Name, Server, Mounted |
-          Out-GridView -PassThru -Title 'Datenbank(en) zum Prüfen wählen (Mehrfachauswahl mit Strg)' | ForEach-Object { $_.Name })
+          Out-GridView -PassThru -Title (Get-ToolText 'Datenbank(en) zum Prüfen wählen (Mehrfachauswahl mit Strg)' 'Choose database(s) to check (multi-select with Ctrl)') | ForEach-Object { $_.Name })
     } else {
         # Server Core hat kein Out-GridView.
-        Write-Host 'Postfachdatenbanken:' -ForegroundColor Cyan
+        Write-Host (Get-ToolText 'Postfachdatenbanken:' 'Mailbox databases:') -ForegroundColor Cyan
         for ($i = 0; $i -lt $alleDbs.Count; $i++) { Write-Host ('  {0}  {1}  ({2})' -f ($i + 1), $alleDbs[$i].Name, $alleDbs[$i].Server) }
-        $antwort = Read-ToolValue -Prompt 'Welche prüfen? (Nummern mit Komma)' -Default 'alle' -ParameterName 'Database' -Check {
+        $antwort = Read-ToolValue -Prompt (Get-ToolText 'Welche prüfen? (Nummern mit Komma, oder leer = alle)' 'Which to check? (numbers separated by commas, or empty = all)') -Default 'alle' -ParameterName 'Database' -Check {
             param($v)
-            if ($v -ne 'alle' -and @($v -split ',' | Where-Object { $_.Trim() -notmatch '^[1-9]\d{0,3}$' -or [int]$_ -gt $alleDbs.Count }).Count) { "Bitte 'alle' oder Nummern von 1 bis $($alleDbs.Count) eingeben." }
+            if ($v -ne 'alle' -and @($v -split ',' | Where-Object { $_.Trim() -notmatch '^[1-9]\d{0,3}$' -or [int]$_ -gt $alleDbs.Count }).Count) { (Get-ToolText "Bitte leer lassen (= alle) oder Nummern von 1 bis $($alleDbs.Count) eingeben." "Please leave empty (= all) or enter numbers from 1 to $($alleDbs.Count).") }
         }
         if ($antwort -eq 'alle') { @($alleDbs.Name) } else { @($antwort -split ',' | ForEach-Object { $alleDbs[[int]$_ - 1].Name } | Select-Object -Unique) }
     }
     if (-not $namen) {
-        Write-Warning 'Keine Datenbank gewählt - nichts geprüft.'
+        Write-Warning (Get-ToolText 'Keine Datenbank gewählt - nichts geprüft.' 'No database selected - nothing checked.')
         Exit-Tool 2
     }
     $wahl = @($alleDbs | Where-Object { $_.Name -in $namen })
-    Write-Host ('Beim nächsten Mal direkt: .\{0} -Database {1}' -f (Split-Path $PSCommandPath -Leaf), (@($wahl | ForEach-Object { ConvertTo-PsLiteral $_.Name }) -join ', '))
+    Write-Host ((Get-ToolText 'Beim nächsten Mal direkt: .\{0} -Database {1}' 'Next time directly: .\{0} -Database {1}') -f (Split-Path $PSCommandPath -Leaf), (@($wahl | ForEach-Object { ConvertTo-PsLiteral $_.Name }) -join ', '))
 }
 
 # Ziel für Umzugsvorschläge: eine eingehängte Datenbank, die nicht selbst geleert werden soll.
@@ -408,7 +412,7 @@ $umzugsziel = @($alleDbs | Where-Object { $_.Mounted -and -not $_.Recovery -and 
 # Einmal für alle Datenbanken: Archive, deren Hauptpostfach woanders liegt.
 try { $alleMbx = @(Get-Mailbox -ResultSize Unlimited -ErrorAction Stop | Where-Object { $_.ArchiveDatabase }) }
 catch {
-    Write-Warning "Nicht prüfbar, die Postfächer der Organisation lassen sich nicht abfragen: $($_.Exception.Message)"
+    Write-Warning (Get-ToolText "Nicht prüfbar, die Postfächer der Organisation lassen sich nicht abfragen: $($_.Exception.Message)" "Not verifiable, the organization's mailboxes cannot be queried: $($_.Exception.Message)")
     Exit-Tool 3
 }
 
@@ -416,17 +420,17 @@ $ergebnis = @()
 $nichtPruefbar = @()
 foreach ($db in $wahl) {
     Write-Host ''
-    Write-Host "Prüfe Datenbank: $($db.Name)" -ForegroundColor Cyan
+    Write-Host (Get-ToolText "Prüfe Datenbank: $($db.Name)" "Checking database: $($db.Name)") -ForegroundColor Cyan
     $mounted = [bool]$db.Mounted
     if (-not $mounted) {
-        Write-Warning "$($db.Name) ist nicht eingehängt: getrennte Postfächer (soft-deleted, disabled) lassen sich nicht prüfen."
+        Write-Warning (Get-ToolText "$($db.Name) ist nicht eingehängt: getrennte Postfächer (soft-deleted, disabled) lassen sich nicht prüfen." "$($db.Name) is not mounted: disconnected mailboxes (soft-deleted, disabled) cannot be checked.")
     }
 
     try { $funde = @(Get-DatabaseOccupant -Database $db.Name -AllMailboxes $alleMbx -Mounted $mounted -MoveTarget $umzugsziel) }
     catch {
         $nichtPruefbar += $db.Name
-        Write-Host "  NICHT PRÜFBAR: $($_.Exception.Message)" -ForegroundColor Red
-        Write-Host '  Ob die Datenbank leer ist, steht nicht fest. Nicht entfernen, bevor die Abfrage gelingt.' -ForegroundColor Red
+        Write-Host (Get-ToolText "  NICHT PRÜFBAR: $($_.Exception.Message)" "  NOT VERIFIABLE: $($_.Exception.Message)") -ForegroundColor Red
+        Write-Host (Get-ToolText '  Ob die Datenbank leer ist, steht nicht fest. Nicht entfernen, bevor die Abfrage gelingt.' '  Whether the database is empty is not certain. Do not remove it before the query succeeds.') -ForegroundColor Red
         continue
     }
     $ergebnis += $funde
@@ -434,25 +438,31 @@ foreach ($db in $wahl) {
     $unklar = @($funde | Where-Object { $_.Blockiert -eq 'unklar' })
 
     if (-not $funde -and -not $mounted) {
-        Write-Host '  Keine blockierenden Postfächer. Ob getrennte Postfächer darin liegen, ist nicht prüfbar, solange die Datenbank nicht eingehängt ist.' -ForegroundColor Yellow
+        Write-Host (Get-ToolText '  Keine blockierenden Postfächer. Ob getrennte Postfächer darin liegen, ist nicht prüfbar, solange die Datenbank nicht eingehängt ist.' '  No blocking mailboxes. Whether disconnected mailboxes remain cannot be checked while the database is not mounted.') -ForegroundColor Yellow
         continue
     }
     if (-not $funde) {
-        Write-Host '  Leer. Die Datenbank kann entfernt werden.' -ForegroundColor Green
+        Write-Host (Get-ToolText '  Leer. Die Datenbank kann entfernt werden.' '  Empty. The database can be removed.') -ForegroundColor Green
         continue
     }
     if ($block) {
-        Write-Host ("  {0} blockierend, {1} unklar." -f $block.Count, $unklar.Count) -ForegroundColor Yellow
+        Write-Host ((Get-ToolText "  {0} blockierend, {1} unklar." "  {0} blocking, {1} unclear.") -f $block.Count, $unklar.Count) -ForegroundColor Yellow
     } elseif ($unklar) {
-        Write-Host ("  0 blockierend, {0} unklar (Health-Postfächer). Sie stehen nicht in Microsofts Liste der Hindernisse;" -f $unklar.Count) -ForegroundColor Yellow
-        Write-Host '  ob sie stören, ist offen. Remove-MailboxDatabase bricht ab, falls doch.' -ForegroundColor Yellow
+        Write-Host ((Get-ToolText "  0 blockierend, {0} unklar (Health-Postfächer). Sie stehen nicht in Microsofts Liste der Hindernisse;" "  0 blocking, {0} unclear (health mailboxes). They are not on Microsoft's list of blockers;") -f $unklar.Count) -ForegroundColor Yellow
+        Write-Host (Get-ToolText '  ob sie stören, ist offen. Remove-MailboxDatabase bricht ab, falls doch.' '  whether they interfere is open. Remove-MailboxDatabase aborts if they do.') -ForegroundColor Yellow
     } else {
-        Write-Host '  Keine blockierenden Postfächer. Nur getrennte Postfächer, deren Inhalt mit der Datenbank verloren geht:' -ForegroundColor Green
+        Write-Host (Get-ToolText '  Keine blockierenden Postfächer. Nur getrennte Postfächer, deren Inhalt mit der Datenbank verloren geht:' '  No blocking mailboxes. Only disconnected mailboxes whose content is lost with the database:') -ForegroundColor Green
     }
-    $funde | Sort-Object Blockiert, Typ, Name | Format-Table Typ, Detail, Name, Blockiert -AutoSize | Out-Host
+    $spalten = @(
+        @{ Label = (Get-ToolText 'Typ' 'Type');          Expression = { $_.Typ } }
+        @{ Label = 'Detail';                             Expression = { $_.Detail } }
+        @{ Label = 'Name';                               Expression = { $_.Name } }
+        @{ Label = (Get-ToolText 'Blockiert' 'Blocked'); Expression = { $_.Blockiert } }
+    )
+    $funde | Sort-Object Blockiert, Typ, Name | Format-Table $spalten -AutoSize | Out-Host
     if ($block -or $unklar) {
-        Write-Host '  Vorschläge (nichts wurde ausgeführt). Zeilen mit # sind Hinweise:'
-        if ($umzugsziel -and $block) { Write-Host "    # Ziel $umzugsziel ist ein Vorschlag. Beim letzten Exchange-Server stattdessen entfernen oder migrieren." }
+        Write-Host (Get-ToolText '  Vorschläge (nichts wurde ausgeführt). Zeilen mit # sind Hinweise:' '  Suggestions (nothing was executed). Lines with # are notes:')
+        if ($umzugsziel -and $block) { Write-Host (Get-ToolText "    # Ziel $umzugsziel ist ein Vorschlag. Beim letzten Exchange-Server stattdessen entfernen oder migrieren." "    # Target $umzugsziel is a suggestion. On the last Exchange server, remove or migrate instead.") }
         foreach ($f in @($block) + @($unklar)) {
             if ($f.Hinweis) { Write-Host "    # $($f.Name): $($f.Hinweis)" }
             if ($f.Befehl)  { Write-Host "    $($f.Befehl)" }
@@ -462,5 +472,5 @@ foreach ($db in $wahl) {
 
 if ($PassThru) { $ergebnis }
 if (@($ergebnis | Where-Object { $_.Blockiert -ne 'nein' }).Count -gt 0) { Exit-Tool 1 }
-if ($nichtPruefbar) { Write-Warning ("Nicht prüfbar: {0}" -f ($nichtPruefbar -join ', ')); Exit-Tool 3 }
+if ($nichtPruefbar) { Write-Warning ((Get-ToolText "Nicht prüfbar: {0}" "Not verifiable: {0}") -f ($nichtPruefbar -join ', ')); Exit-Tool 3 }
 Exit-Tool 0

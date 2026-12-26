@@ -43,6 +43,9 @@ $modul = New-Module -Name MdbAttrappe {
 Import-Module $modul -Global -Force
 # Wie in der Exchange-Verwaltungsshell: global gilt Continue, die Cmdlets im Modul sehen nur das.
 $global:ErrorActionPreference = 'Continue'
+# Anzeigesprache fest auf Deutsch, damit die deutschen Erwartungen unten unabhängig von der
+# Anzeigesprache des Rechners greifen (das Skript wählt die Sprache sonst automatisch).
+[Threading.Thread]::CurrentThread.CurrentUICulture = [Globalization.CultureInfo]'de-DE'
 function Lauf($Kaputt, [string[]]$Db = 'DB1', $Voll = $false, $Mounted = $true) {
     $global:Mdb = @{ Kaputt = $Kaputt; Voll = $Voll; Mounted = $Mounted }
     $global:LASTEXITCODE = 0

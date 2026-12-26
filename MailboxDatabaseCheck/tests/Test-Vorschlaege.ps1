@@ -20,6 +20,9 @@ $script:pass = 0; $script:fail = 0
 function Check([string]$Name, $Ok) {
     if ($Ok) { $script:pass++; Write-Output "  OK   $Name" } else { $script:fail++; Write-Output "  FEHL $Name" }
 }
+# Anzeigesprache fest auf Deutsch; die deutschen Erwartungen unten greifen so unabhängig von der
+# Anzeigesprache des Rechners (ein EN-Prüfpunkt am Ende schaltet kurz auf Englisch).
+[Threading.Thread]::CurrentThread.CurrentUICulture = [Globalization.CultureInfo]'de-DE'
 # Ob jemand antworten kann und ob es Out-GridView gibt, bestimmt der Test.
 $text = [IO.File]::ReadAllText((Join-Path $Quelle 'Test-MailboxDatabaseEmpty.ps1'))
 $text = $text.Replace('# </prolog:start>', "# </prolog:start>`nfunction Test-ToolInteractive { -not `$global:Mdb.OhneBediener }`nfunction Wait-ToolWindow { }")
@@ -74,6 +77,11 @@ try {
     Check 'ohne Parameter: Auswahl per Nummer' ($aus -match 'Prüfe Datenbank: DB2' -and $aus -notmatch 'Prüfe Datenbank: DB1')
     Lauf @{ OhneBediener = $true } @()
     Check 'ohne Bediener: keine Frage, Exitcode 2, Parameter genannt' ($Mdb.Fragen.Count -eq 0 -and $code -eq 2 -and $aus -match '-Database')
+    # Sprachwahl: unter englischer Anzeigesprache erscheinen die Statuszeilen englisch.
+    [Threading.Thread]::CurrentThread.CurrentUICulture = [Globalization.CultureInfo]'en-US'
+    Lauf @{ Arten = @() } 'DB1'
+    Check 'Sprachwahl Englisch: leere Datenbank englisch gemeldet' ($aus -match 'can be removed' -and $aus -notmatch 'kann entfernt werden')
+    [Threading.Thread]::CurrentThread.CurrentUICulture = [Globalization.CultureInfo]'de-DE'
 } finally { Remove-Module MdbVorschlag; Remove-Item $kopie -Force }
 
 Write-Output ("  {0} bestanden, {1} fehlgeschlagen" -f $script:pass, $script:fail)
