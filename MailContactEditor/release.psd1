@@ -9,11 +9,10 @@
     Bundle       = $true
     Notes        = 'Benötigt das Modul ExchangeOnlineManagement ab 3.6.0 auf dem Zielrechner.'
     # Neu in dieser Version; erscheint in den Release-Notizen. Mit jeder Version neu schreiben.
-    ChangesVersion = '1.2.0'
+    ChangesVersion = '1.3.0'
     Changes      = @(
-        'Neu: Vor dem Speichern zeigt ein Fenster Vorher und Nachher. Die bisherigen Adressen werden in eine CSV-Datei unter Dokumente\MailContactEditor gesichert, ohne Sicherung wird nicht gespeichert.'
-        'Neu: Aus dem lokalen Active Directory synchronisierte Kontakte sind gekennzeichnet und nur lesbar.'
-        'Behoben: Wurde ein Kontakt nach dem Laden der Liste an anderer Stelle geändert, schreibt der Dialog die alte externe Adresse nicht mehr zurück.'
-        'Enter übernimmt die Eingabe, beim Start erscheint ein Ladehinweis.'
+        'Neu: Die Oberfläche ist jetzt zweisprachig, Deutsch und Englisch. Die Sprache richtet sich automatisch nach der Windows-Anzeigesprache (Deutsch auf deutschem Windows, sonst Englisch).'
+        'Neu: Die Blog-Adresse blog.zarenko.net steht in der Titelzeile des Hauptfensters.'
+        'Es ist nichts zu tun; die Sprache wird beim Start automatisch gewählt.'
     )
 }

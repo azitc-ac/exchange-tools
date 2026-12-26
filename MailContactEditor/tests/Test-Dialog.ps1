@@ -26,6 +26,11 @@ $anmeldung = 'if ($global:AnmeldeFehler) { & $global:AnmeldeFehler }; $script:Ex
 $text = $text.Substring(0, $i) + $anmeldung + $text.Substring($j)
 $text = $text.Replace('[System.Windows.Forms.MessageBox]::Show(', '$global:Meldung.Show(')
 $text = [regex]::Replace($text, "StartPosition\s*= 'Center\w+'", "StartPosition = 'Manual'; Location = (New-Object System.Drawing.Point(-3000, 100))")
+# Die Anzeigesprache sonst nach der Windows-Kultur bestimmt; für den Test deterministisch
+# über $global:TestSprache steuern, damit er auf jedem System gleich läuft.
+$sprachZeile = '$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq ''de'') { ''de'' } else { ''en'' })'
+if (-not $text.Contains($sprachZeile)) { throw 'Sprachzeile nicht gefunden' }
+$text = $text.Replace($sprachZeile, '$script:ToolLanguage = $global:TestSprache')
 # Die Sicherung geht in einen Wegwerfordner, nicht in die Dokumente.
 $ablage = Join-Path ([IO.Path]::GetTempPath()) ('mce-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $ort = "[Environment]::GetFolderPath('MyDocuments')"
@@ -34,6 +39,7 @@ $text = $text.Replace($ort, "'$ablage'")
 $kopie = Join-Path ([IO.Path]::GetTempPath()) ('mce-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.ps1')
 [IO.File]::WriteAllText($kopie, $text, (New-Object Text.UTF8Encoding $true))
 
+$global:TestSprache = 'de'
 $global:Meldungen = @()
 $global:Meldung = New-Object psobject
 $global:Meldung | Add-Member ScriptMethod Show { $global:Meldungen += "$($args[0])"; 'OK' }
@@ -53,7 +59,7 @@ function Lauf([string]$Primaer, [string]$Extern, [switch]$Verwerfen) {
     $uhr.Add_Tick({
         $offen = @([System.Windows.Forms.Application]::OpenForms)
         $dialog = $offen | Where-Object { $_.Text -match '^Kontakt (bearbeiten|ansehen)' } | Select-Object -First 1
-        $liste  = $offen | Where-Object { $_.CancelButton -and $_.Text -like 'E-Mail-Kontakte*' } | Select-Object -First 1
+        $liste  = $offen | Where-Object { $_.CancelButton -and ($_.Text -like 'E-Mail-Kontakte*' -or $_.Text -like 'Mail contacts*') } | Select-Object -First 1
         $s = $global:Stand; $s.Schritt++
         $vorschau = $offen | Where-Object { $_.Text -like 'Änderungen speichern*' } | Select-Object -First 1
         if ($s.Schritt -gt 40) { $offen | ForEach-Object { $_.Close() }; return }
@@ -80,7 +86,8 @@ function Lauf([string]$Primaer, [string]$Extern, [switch]$Verwerfen) {
             $global:Bild.Fenster = $offen.Count
             $gitter = $liste.Controls | Where-Object { $_ -is [System.Windows.Forms.DataGridView] }
             $global:Bild.Herkunft = $gitter.Rows[0].Cells['Herkunft'].Value
-            ($liste.Controls | ForEach-Object { $_.Controls } | Where-Object { $_.Text -in 'Bearbeiten...', 'OK' } | Select-Object -First 1).PerformClick()
+            $knopf = $liste.Controls | ForEach-Object { $_.Controls } | Where-Object { $_.Text -in 'Bearbeiten...', 'OK' } | Select-Object -First 1
+            if ($knopf) { $knopf.PerformClick() }
         } elseif ($liste -and $s.Gefuellt) { $liste.Close() }
     })
     $uhr.Start()
@@ -155,7 +162,17 @@ try {
     $abbruch = try { & $kopie; $false } catch { $true }
     Pruefe 'vom Prolog gemeldeter Fehler erscheint nicht doppelt' ($abbruch -and $global:Meldungen.Count -eq 0)
     Pruefe 'kein Fenster bleibt stehen'                     ([System.Windows.Forms.Application]::OpenForms.Count -eq 0)
+
+    '--- englische Anzeigesprache ---'
+    $global:AnmeldeFehler = $null
+    $global:TestSprache = 'en'
+    Lauf '' ''
+    Pruefe 'Englisch: Titel und Knöpfe der Liste wechseln mit der Anzeigesprache' (
+        $global:Bild.Titel -match 'Mail contact' -and $global:Bild.Titel -notmatch 'E-Mail-Kontakte' -and
+        ($global:Bild.Knoepfe -join ',') -match 'Close' -and ($global:Bild.Knoepfe -join ',') -notmatch 'Schließen')
+    $global:TestSprache = 'de'
 } finally {
+    $global:TestSprache = 'de'
     $global:AnmeldeFehler = $null; $global:Synchron = $false; $global:Inzwischen = $null
     Remove-Item -LiteralPath $ablage -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $kopie -Force

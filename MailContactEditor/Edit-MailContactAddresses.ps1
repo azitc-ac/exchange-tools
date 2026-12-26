@@ -21,14 +21,15 @@ param(
 )
 
 # Einzige Stelle für die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.2.0'
+$script:Version = '1.3.0'
 
 # Voraussetzungen und Anmeldung. Der Block zwischen den Markern stammt aus
 # build/Prolog.Exo.ps1 und wird von build/Sync-Prolog.ps1 gepflegt - nicht von Hand ändern.
 $script:RequiredModuleVersion = '3.6.0'
 $script:RequiredCmdlets       = @('Get-MailContact', 'Set-MailContact')
 $script:ToolIsGui             = $true
-$script:ToolLanguage = 'de'
+# Sprache automatisch nach der Windows-Anzeigesprache (de sonst en)
+$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'de') { 'de' } else { 'en' })
 # <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
 #                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
 # Erwartet davor gesetzt:
@@ -166,11 +167,14 @@ function Wait-ToolWindow {
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
+# Blog-Adresse für die Titelzeile des Hauptfensters.
+$script:BlogUrl = 'https://blog.zarenko.net'
+
 # Hinweisfenster für Installation, Anmeldung und Laden. Es steht oben am Bildschirm, damit das
 # Anmeldefenster in der Mitte frei bleibt, und wird nach jeder Textänderung sofort gezeichnet.
 function New-LoadingForm {
     $f = New-Object System.Windows.Forms.Form -Property @{
-        Text = 'E-Mail-Kontakte'; ClientSize = New-Object System.Drawing.Size(420, 70)
+        Text = (Get-ToolText 'E-Mail-Kontakte' 'Mail contacts'); ClientSize = New-Object System.Drawing.Size(420, 70)
         FormBorderStyle = 'FixedDialog'; ControlBox = $false; StartPosition = 'Manual'
         Font = New-Object System.Drawing.Font('Segoe UI', 9)
     }
@@ -187,7 +191,8 @@ function Set-LoadingText($Form, [string]$Text) {
 }
 
 $ladeFenster = New-LoadingForm
-Set-LoadingText $ladeFenster "Anmeldung an Exchange Online...`nFehlt das Modul, wird es zuerst installiert (etwa eine Minute)."
+Set-LoadingText $ladeFenster (Get-ToolText "Anmeldung an Exchange Online...`nFehlt das Modul, wird es zuerst installiert (etwa eine Minute)." `
+                                           "Signing in to Exchange Online...`nIf the module is missing, it is installed first (about a minute).")
 try {
 # <prolog:exo v2 - Quelle: build/Prolog.Exo.ps1, eingefügt von build/Sync-Prolog.ps1.
 #                  NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
@@ -280,7 +285,7 @@ catch {
     # Fehlende Voraussetzungen zeigt der Prolog selbst an, andere Fehler (etwa eine abgebrochene
     # Anmeldung) blieben in der EXE ohne dieses Fenster unsichtbar.
     if ("$($_.TargetObject)" -ne $_.Exception.Message) {
-        [void][System.Windows.Forms.MessageBox]::Show("Die Anmeldung an Exchange Online ist gescheitert:`n`n$($_.Exception.Message)", 'Fehler', 'OK', 'Error')
+        [void][System.Windows.Forms.MessageBox]::Show((Get-ToolText "Die Anmeldung an Exchange Online ist gescheitert:`n`n$($_.Exception.Message)" "Signing in to Exchange Online failed:`n`n$($_.Exception.Message)"), (Get-ToolText 'Fehler' 'Error'), 'OK', 'Error')
     }
     throw
 }
@@ -332,7 +337,7 @@ function Test-SmtpAddress([string]$Address) {
 # befördert statt doppelt angelegt. Gibt bei einer unbrauchbaren Adresse den Hinweistext zurück.
 function Set-PrimaryEntry([System.Collections.ArrayList]$Entries, [string]$Address) {
     $wert = $Address.Trim()
-    if (-not (Test-SmtpAddress $wert)) { return "Ungültige primäre Adresse: '$wert'" }
+    if (-not (Test-SmtpAddress $wert)) { return (Get-ToolText "Ungültige primäre Adresse: '$wert'" "Invalid primary address: '$wert'") }
     $prim = @($Entries | Where-Object { $_.IsPrimary }) | Select-Object -First 1
     if ($prim -and $prim.Address -ieq $wert) { return }
     $treffer = @($Entries | Where-Object { $_.IsSmtp -and $_.Address -ieq $wert }) | Select-Object -First 1
@@ -413,7 +418,7 @@ function Show-AddressPrompt {
         AutoScaleMode   = 'Font'
     }
     $dlg.Controls.Add((New-Object System.Windows.Forms.Label -Property @{
-                Text = 'SMTP-Adresse:'; Location = New-Object System.Drawing.Point(12, 18); AutoSize = $true }))
+                Text = (Get-ToolText 'SMTP-Adresse:' 'SMTP address:'); Location = New-Object System.Drawing.Point(12, 18); AutoSize = $true }))
     $tb = New-Object System.Windows.Forms.TextBox -Property @{
         Text = $Value; Location = New-Object System.Drawing.Point(110, 15); Width = 308 }
     $dlg.Controls.Add($tb)
@@ -426,7 +431,7 @@ function Show-AddressPrompt {
     $ok = New-Object System.Windows.Forms.Button -Property @{
         Text = 'OK'; Location = New-Object System.Drawing.Point(243, 70); Width = 85 }
     $ab = New-Object System.Windows.Forms.Button -Property @{
-        Text = 'Abbrechen'; Location = New-Object System.Drawing.Point(333, 70); Width = 85; DialogResult = 'Cancel' }
+        Text = (Get-ToolText 'Abbrechen' 'Cancel'); Location = New-Object System.Drawing.Point(333, 70); Width = 85; DialogResult = 'Cancel' }
     $dlg.Controls.AddRange(@($ok, $ab))
     $dlg.AcceptButton = $ok
     $dlg.CancelButton = $ab
@@ -434,9 +439,9 @@ function Show-AddressPrompt {
     $ergebnis = $null
     $ok.Add_Click({
             $wert = $tb.Text.Trim()
-            if (-not (Test-SmtpAddress $wert)) { $lblHint.Text = 'Keine gültige SMTP-Adresse.'; return }
+            if (-not (Test-SmtpAddress $wert)) { $lblHint.Text = (Get-ToolText 'Keine gültige SMTP-Adresse.' 'Not a valid SMTP address.'); return }
             # Gross-/Kleinschreibung ist bei Adressen unerheblich - Dubletten lehnt Exchange ab.
-            if ($Vorhanden -contains $wert.ToLowerInvariant()) { $lblHint.Text = 'Diese Adresse ist bereits eingetragen.'; return }
+            if ($Vorhanden -contains $wert.ToLowerInvariant()) { $lblHint.Text = (Get-ToolText 'Diese Adresse ist bereits eingetragen.' 'This address is already present.'); return }
             $script:promptErgebnis = $wert
             $dlg.DialogResult = 'OK'
         })
@@ -459,7 +464,7 @@ function Show-AddressPrompt {
 # Zeigt die Änderungen und den Ort der Sicherung. Liefert $true nur nach "Speichern".
 function Show-ChangePreview([string]$Name, [object[]]$Changes) {
     $dlg = New-Object System.Windows.Forms.Form -Property @{
-        Text            = "Änderungen speichern - $Name"
+        Text            = (Get-ToolText 'Änderungen speichern' 'Save changes') + " - $Name"
         ClientSize      = New-Object System.Drawing.Size(860, 300)
         StartPosition   = 'CenterParent'
         FormBorderStyle = 'FixedDialog'
@@ -469,7 +474,7 @@ function Show-ChangePreview([string]$Name, [object[]]$Changes) {
         AutoScaleMode   = 'Font'
     }
     $dlg.Controls.Add((New-Object System.Windows.Forms.Label -Property @{
-                Text = "Das ändert sich am Kontakt '$Name':"; UseMnemonic = $false
+                Text = (Get-ToolText "Das ändert sich am Kontakt '$Name':" "These changes will be made to contact '$Name':"); UseMnemonic = $false
                 Location = New-Object System.Drawing.Point(12, 12); AutoSize = $true }))
 
     $liste = New-Object System.Windows.Forms.ListView -Property @{
@@ -480,9 +485,9 @@ function Show-ChangePreview([string]$Name, [object[]]$Changes) {
         GridLines        = $true
         ShowItemToolTips = $true
     }
-    [void]$liste.Columns.Add('Feld', 150)
-    [void]$liste.Columns.Add('Vorher', 330)
-    [void]$liste.Columns.Add('Nachher', 330)
+    [void]$liste.Columns.Add((Get-ToolText 'Feld' 'Field'), 150)
+    [void]$liste.Columns.Add((Get-ToolText 'Vorher' 'Before'), 330)
+    [void]$liste.Columns.Add((Get-ToolText 'Nachher' 'After'), 330)
     foreach ($c in $Changes) {
         $it = New-Object System.Windows.Forms.ListViewItem($c.Feld)
         [void]$it.SubItems.Add($c.Vorher)
@@ -493,7 +498,7 @@ function Show-ChangePreview([string]$Name, [object[]]$Changes) {
     $dlg.Controls.Add($liste)
 
     $dlg.Controls.Add((New-Object System.Windows.Forms.Label -Property @{
-                Text = 'Die bisherigen Werte werden vorher gesichert in:'
+                Text = (Get-ToolText 'Die bisherigen Werte werden vorher gesichert in:' 'The previous values are backed up first to:')
                 Location = New-Object System.Drawing.Point(12, 208); AutoSize = $true }))
     # Textfeld statt Label: Der Pfad lässt sich markieren und kopieren.
     $dlg.Controls.Add((New-Object System.Windows.Forms.TextBox -Property @{
@@ -501,9 +506,9 @@ function Show-ChangePreview([string]$Name, [object[]]$Changes) {
                 Location = New-Object System.Drawing.Point(12, 230); Width = 836 }))
 
     $ja   = New-Object System.Windows.Forms.Button -Property @{
-        Text = 'Speichern'; Location = New-Object System.Drawing.Point(670, 264); Width = 85; DialogResult = 'OK' }
+        Text = (Get-ToolText 'Speichern' 'Save'); Location = New-Object System.Drawing.Point(670, 264); Width = 85; DialogResult = 'OK' }
     $nein = New-Object System.Windows.Forms.Button -Property @{
-        Text = 'Abbrechen'; Location = New-Object System.Drawing.Point(763, 264); Width = 85; DialogResult = 'Cancel' }
+        Text = (Get-ToolText 'Abbrechen' 'Cancel'); Location = New-Object System.Drawing.Point(763, 264); Width = 85; DialogResult = 'Cancel' }
     $dlg.Controls.AddRange(@($ja, $nein))
     $dlg.AcceptButton  = $ja
     $dlg.CancelButton  = $nein
@@ -526,8 +531,8 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
     # geändert haben, und sie ist hier die Arbeitsgrundlage.
     try { $kontakt = Get-MailContact -Identity $Row['Guid'] -ErrorAction Stop }
     catch {
-        [System.Windows.Forms.MessageBox]::Show("Kontakt konnte nicht gelesen werden:`n`n$($_.Exception.Message)",
-            'Fehler', 'OK', 'Error') | Out-Null
+        [System.Windows.Forms.MessageBox]::Show((Get-ToolText "Kontakt konnte nicht gelesen werden:`n`n$($_.Exception.Message)" "The contact could not be read:`n`n$($_.Exception.Message)"),
+            (Get-ToolText 'Fehler' 'Error'), 'OK', 'Error') | Out-Null
         return $false
     }
     # Die Felder unten zeigen die Zeile; sie soll denselben Stand haben wie $kontakt.
@@ -539,7 +544,7 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
     foreach ($p in $kontakt.EmailAddresses) { [void]$adressen.Add((ConvertFrom-ProxyAddress "$p")) }
 
     $form = New-Object System.Windows.Forms.Form -Property @{
-        Text            = "Kontakt $(if ($nurLesen) { 'ansehen' } else { 'bearbeiten' }) - $($Row['Name'])"
+        Text            = "$(if ($nurLesen) { Get-ToolText 'Kontakt ansehen' 'View contact' } else { Get-ToolText 'Kontakt bearbeiten' 'Edit contact' }) - $($Row['Name'])"
         ClientSize      = New-Object System.Drawing.Size(620, 466)
         StartPosition   = 'CenterParent'
         FormBorderStyle = 'FixedDialog'
@@ -552,9 +557,12 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
     $y = 15
     if ($nurLesen) {
         $lblSync = New-Object System.Windows.Forms.Label -Property @{
-            Text        = "Nur lesbar: Dieser Kontakt wird aus dem lokalen Active Directory synchronisiert. Ändere ihn dort, " +
+            Text        = Get-ToolText ("Nur lesbar: Dieser Kontakt wird aus dem lokalen Active Directory synchronisiert. Ändere ihn dort, " +
                           "am besten auf dem lokalen Exchange-Server mit Set-MailContact oder im Exchange Admin Center. " +
-                          "Die nächste Synchronisierung überträgt die Änderung nach Exchange Online."
+                          "Die nächste Synchronisierung überträgt die Änderung nach Exchange Online.") `
+                          ("Read-only: This contact is synchronized from the local Active Directory. Change it there, " +
+                          "preferably on the local Exchange server with Set-MailContact or in the Exchange admin center. " +
+                          "The next synchronization transfers the change to Exchange Online.")
             Location    = New-Object System.Drawing.Point(12, 12)
             MaximumSize = New-Object System.Drawing.Size(596, 0)
             AutoSize    = $true
@@ -582,7 +590,7 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
     }
 
     $chkAddProxy = New-Object System.Windows.Forms.CheckBox -Property @{
-        Text     = 'Neue externe Adresse auch in EmailAddresses eintragen'
+        Text     = (Get-ToolText 'Neue externe Adresse auch in EmailAddresses eintragen' 'Also add the new external address to EmailAddresses')
         Checked  = -not $nurLesen
         Enabled  = -not $nurLesen
         Location = New-Object System.Drawing.Point(160, $y)
@@ -604,15 +612,15 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
         HideSelection = $false
         GridLines     = $true
     }
-    [void]$lv.Columns.Add('Typ', 70)
-    [void]$lv.Columns.Add('Adresse', 500)
+    [void]$lv.Columns.Add((Get-ToolText 'Typ' 'Type'), 70)
+    [void]$lv.Columns.Add((Get-ToolText 'Adresse' 'Address'), 500)
     $form.Controls.Add($lv)
     $y += 204
 
-    $btnAdd     = New-Object System.Windows.Forms.Button -Property @{ Text = 'Hinzufügen'; Location = New-Object System.Drawing.Point(12, $y);  Width = 95 }
-    $btnEdit    = New-Object System.Windows.Forms.Button -Property @{ Text = 'Ändern';     Location = New-Object System.Drawing.Point(113, $y); Width = 95 }
-    $btnDel     = New-Object System.Windows.Forms.Button -Property @{ Text = 'Entfernen';  Location = New-Object System.Drawing.Point(214, $y); Width = 95 }
-    $btnPrimary = New-Object System.Windows.Forms.Button -Property @{ Text = 'Als primär'; Location = New-Object System.Drawing.Point(315, $y); Width = 105 }
+    $btnAdd     = New-Object System.Windows.Forms.Button -Property @{ Text = (Get-ToolText 'Hinzufügen' 'Add');         Location = New-Object System.Drawing.Point(12, $y);  Width = 95 }
+    $btnEdit    = New-Object System.Windows.Forms.Button -Property @{ Text = (Get-ToolText 'Ändern' 'Change');         Location = New-Object System.Drawing.Point(113, $y); Width = 95 }
+    $btnDel     = New-Object System.Windows.Forms.Button -Property @{ Text = (Get-ToolText 'Entfernen' 'Remove');      Location = New-Object System.Drawing.Point(214, $y); Width = 95 }
+    $btnPrimary = New-Object System.Windows.Forms.Button -Property @{ Text = (Get-ToolText 'Als primär' 'Set primary'); Location = New-Object System.Drawing.Point(315, $y); Width = 105 }
     $form.Controls.AddRange(@($btnAdd, $btnEdit, $btnDel, $btnPrimary))
     $y += 34
 
@@ -624,15 +632,15 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
     $form.Controls.Add($lblInfo)
 
     $btnSave = New-Object System.Windows.Forms.Button -Property @{
-        Text = 'Speichern...'; Location = New-Object System.Drawing.Point(430, $y); Width = 85 }
+        Text = (Get-ToolText 'Speichern...' 'Save...'); Location = New-Object System.Drawing.Point(430, $y); Width = 85 }
     $btnCancel = New-Object System.Windows.Forms.Button -Property @{
-        Text = 'Abbrechen'; Location = New-Object System.Drawing.Point(523, $y); Width = 85; DialogResult = 'Cancel' }
+        Text = (Get-ToolText 'Abbrechen' 'Cancel'); Location = New-Object System.Drawing.Point(523, $y); Width = 85; DialogResult = 'Cancel' }
     $form.Controls.AddRange(@($btnSave, $btnCancel))
     $form.AcceptButton = $btnSave
     $form.CancelButton = $btnCancel
     if ($nurLesen) {
         $btnSave.Visible   = $false
-        $btnCancel.Text    = 'Schließen'
+        $btnCancel.Text    = (Get-ToolText 'Schließen' 'Close')
         $form.AcceptButton = $btnCancel
     }
 
@@ -655,7 +663,8 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
         if ($prim -and -not $KeepPrimaryField) { $fields['PrimarySmtpAddress'].Text = $prim.Address }
 
         $andere = @($adressen | Where-Object { -not $_.IsSmtp }).Count
-        $lblInfo.Text = "$($adressen.Count) Adressen" + $(if ($andere) { ", davon $andere nicht bearbeitbar (X500/SIP)" } else { '' })
+        $lblInfo.Text = (Get-ToolText "$($adressen.Count) Adressen" "$($adressen.Count) addresses") +
+            $(if ($andere) { Get-ToolText ", davon $andere nicht bearbeitbar (X500/SIP)" ", $andere of them not editable (X500/SIP)" } else { '' })
     }
 
     function Get-SelectedEntry {
@@ -676,7 +685,7 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
 
     $btnAdd.Add_Click({
             $vorhanden = @($adressen | ForEach-Object { $_.Address.ToLowerInvariant() })
-            $neu = Show-AddressPrompt -Title 'Adresse hinzufügen' -Vorhanden $vorhanden
+            $neu = Show-AddressPrompt -Title (Get-ToolText 'Adresse hinzufügen' 'Add address') -Vorhanden $vorhanden
             if (-not $neu) { return }
             [void]$adressen.Add([pscustomobject]@{ Prefix = 'smtp'; Address = $neu; IsPrimary = $false; IsSmtp = $true })
             Update-AddressList; Update-ButtonState
@@ -686,7 +695,7 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
             $e = Get-SelectedEntry
             if (-not $e -or -not $e.IsSmtp) { return }
             $vorhanden = @($adressen | Where-Object { $_ -ne $e } | ForEach-Object { $_.Address.ToLowerInvariant() })
-            $neu = Show-AddressPrompt -Title 'Adresse ändern' -Value $e.Address -Vorhanden $vorhanden
+            $neu = Show-AddressPrompt -Title (Get-ToolText 'Adresse ändern' 'Change address') -Value $e.Address -Vorhanden $vorhanden
             if (-not $neu) { return }
             $e.Address = $neu
             Update-AddressList; Update-ButtonState
@@ -725,13 +734,13 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
     $btnSave.Add_Click({
             $newExternal = $fields['ExternalEmailAddress'].Text.Trim()
             if (-not (Test-SmtpAddress $newExternal)) {
-                [System.Windows.Forms.MessageBox]::Show("Ungültige Adresse: '$newExternal'", 'Fehler', 'OK', 'Warning') | Out-Null
+                [System.Windows.Forms.MessageBox]::Show((Get-ToolText "Ungültige Adresse: '$newExternal'" "Invalid address: '$newExternal'"), (Get-ToolText 'Fehler' 'Error'), 'OK', 'Warning') | Out-Null
                 return
             }
             # Enter speichert, ohne dass das Feld den Fokus verliert. Deshalb beide Felder hier übernehmen.
             $problem = Set-PrimaryEntry $adressen $fields['PrimarySmtpAddress'].Text
             if ($problem) {
-                [System.Windows.Forms.MessageBox]::Show($problem, 'Fehler', 'OK', 'Warning') | Out-Null
+                [System.Windows.Forms.MessageBox]::Show($problem, (Get-ToolText 'Fehler' 'Error'), 'OK', 'Warning') | Out-Null
                 [void]$fields['PrimarySmtpAddress'].Focus()
                 return
             }
@@ -742,7 +751,7 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
             $prim = @($adressen | Where-Object { $_.IsPrimary })
             if ($prim.Count -ne 1) {
                 [System.Windows.Forms.MessageBox]::Show(
-                    "Es muss genau eine primäre Adresse geben, gefunden: $($prim.Count).", 'Fehler', 'OK', 'Warning') | Out-Null
+                    (Get-ToolText "Es muss genau eine primäre Adresse geben, gefunden: $($prim.Count)." "There must be exactly one primary address, found: $($prim.Count)."), (Get-ToolText 'Fehler' 'Error'), 'OK', 'Warning') | Out-Null
                 return
             }
 
@@ -760,8 +769,8 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
             try { Save-ContactBackup $kontakt }
             catch {
                 [System.Windows.Forms.MessageBox]::Show(
-                    "Die Sicherung ließ sich nicht schreiben, deshalb wurde nichts gespeichert:`n`n$($script:BackupPath)`n`n$($_.Exception.Message)",
-                    'Fehler', 'OK', 'Error') | Out-Null
+                    (Get-ToolText "Die Sicherung ließ sich nicht schreiben, deshalb wurde nichts gespeichert:`n`n$($script:BackupPath)`n`n$($_.Exception.Message)" "The backup could not be written, so nothing was saved:`n`n$($script:BackupPath)`n`n$($_.Exception.Message)"),
+                    (Get-ToolText 'Fehler' 'Error'), 'OK', 'Error') | Out-Null
                 return
             }
 
@@ -781,7 +790,7 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
                 $form.DialogResult = 'OK'
             }
             catch {
-                [System.Windows.Forms.MessageBox]::Show("Speichern fehlgeschlagen:`n`n$($_.Exception.Message)", 'Fehler', 'OK', 'Error') | Out-Null
+                [System.Windows.Forms.MessageBox]::Show((Get-ToolText "Speichern fehlgeschlagen:`n`n$($_.Exception.Message)" "Save failed:`n`n$($_.Exception.Message)"), (Get-ToolText 'Fehler' 'Error'), 'OK', 'Error') | Out-Null
             }
             finally { $form.Cursor = 'Default' }
         })
@@ -808,13 +817,13 @@ function Show-ContactEditDialog([System.Data.DataRow]$Row) {
 $table = New-Object System.Data.DataTable
 $columns + 'Guid' | ForEach-Object { [void]$table.Columns.Add($_) }
 
-Set-LoadingText $ladeFenster "Kontakte aus $($script:ExoConnection.Organization) werden geladen..."
+Set-LoadingText $ladeFenster (Get-ToolText "Kontakte aus $($script:ExoConnection.Organization) werden geladen..." "Loading contacts from $($script:ExoConnection.Organization)...")
 # Importierte Cmdlets richten sich nicht nach der Fehlervorgabe des Skripts, daher -ErrorAction Stop.
 # Eine leere oder halbe Liste sähe sonst aus, als gäbe es nicht mehr Kontakte.
 try { $kontakte = @(Get-MailContact -ResultSize Unlimited -ErrorAction Stop) }
 catch {
     $ladeFenster.Close()
-    [System.Windows.Forms.MessageBox]::Show("Die Kontakte ließen sich nicht vollständig lesen:`n`n$($_.Exception.Message)", 'Fehler', 'OK', 'Error') | Out-Null
+    [System.Windows.Forms.MessageBox]::Show((Get-ToolText "Die Kontakte ließen sich nicht vollständig lesen:`n`n$($_.Exception.Message)" "The contacts could not be read in full:`n`n$($_.Exception.Message)"), (Get-ToolText 'Fehler' 'Error'), 'OK', 'Error') | Out-Null
     exit 1
 }
 foreach ($contact in $kontakte) {
@@ -827,7 +836,7 @@ foreach ($contact in $kontakte) {
 
 #region Auswahl-Dialog
 $mainForm = New-Object System.Windows.Forms.Form -Property @{
-    Text          = "E-Mail-Kontakte - $($script:ExoConnection.Organization)"
+    Text          = (Get-ToolText 'E-Mail-Kontakte' 'Mail contacts') + " - $($script:ExoConnection.Organization)  -  $script:BlogUrl"
     ClientSize    = New-Object System.Drawing.Size(1100, 600)
     MinimumSize   = New-Object System.Drawing.Size(600, 300)
     StartPosition = 'CenterScreen'
@@ -850,7 +859,7 @@ $grid = New-Object System.Windows.Forms.DataGridView -Property @{
 
 $topPanel = New-Object System.Windows.Forms.Panel -Property @{ Dock = 'Top'; Size = New-Object System.Drawing.Size(1100, 38) }
 $topPanel.Controls.Add((New-Object System.Windows.Forms.Label -Property @{
-            Text = 'Filter:'; Location = New-Object System.Drawing.Point(10, 11); AutoSize = $true }))
+            Text = (Get-ToolText 'Filter:' 'Filter:'); Location = New-Object System.Drawing.Point(10, 11); AutoSize = $true }))
 $txtFilter = New-Object System.Windows.Forms.TextBox -Property @{
     Location = New-Object System.Drawing.Point(60, 8)
     Width    = 1000
@@ -884,9 +893,9 @@ $lblStatus = New-Object System.Windows.Forms.Label -Property @{
 $statusTimer = New-Object System.Windows.Forms.Timer -Property @{ Interval = 5000 }
 $statusTimer.Add_Tick({ $statusTimer.Stop(); $lblStatus.Text = '' })
 $btnEdit = New-Object System.Windows.Forms.Button -Property @{
-    Text = 'Bearbeiten...'; Width = 100; Location = New-Object System.Drawing.Point(885, 8); Anchor = 'Bottom, Right' }
+    Text = (Get-ToolText 'Bearbeiten...' 'Edit...'); Width = 100; Location = New-Object System.Drawing.Point(885, 8); Anchor = 'Bottom, Right' }
 $btnClose = New-Object System.Windows.Forms.Button -Property @{
-    Text = 'Schließen'; Width = 100; Location = New-Object System.Drawing.Point(990, 8); Anchor = 'Bottom, Right'; DialogResult = 'Cancel' }
+    Text = (Get-ToolText 'Schließen' 'Close'); Width = 100; Location = New-Object System.Drawing.Point(990, 8); Anchor = 'Bottom, Right'; DialogResult = 'Cancel' }
 $bottomPanel.Controls.AddRange(@($lblCount, $lblStatus, $btnEdit, $btnClose))
 
 # Reihenfolge wichtig: Fill-Control zuerst hinzufügen, damit Top/Bottom korrekt docken
@@ -894,7 +903,7 @@ $mainForm.Controls.AddRange(@($grid, $topPanel, $bottomPanel))
 $mainForm.CancelButton = $btnClose
 
 function Update-Count {
-    $lblCount.Text = "$($table.DefaultView.Count) von $($table.Rows.Count) Kontakten"
+    $lblCount.Text = Get-ToolText "$($table.DefaultView.Count) von $($table.Rows.Count) Kontakten" "$($table.DefaultView.Count) of $($table.Rows.Count) contacts"
 }
 
 function Edit-SelectedContact {
@@ -903,7 +912,7 @@ function Edit-SelectedContact {
     if (Show-ContactEditDialog $dataRow) {
         Update-Count
         # kurzes, nicht-blockierendes Erfolgs-Feedback; Fehler kommen als MessageBox aus dem Dialog
-        $lblStatus.Text = "✔ Kontakt '$($dataRow['Name'])' gespeichert"
+        $lblStatus.Text = Get-ToolText "✔ Kontakt '$($dataRow['Name'])' gespeichert" "✔ Contact '$($dataRow['Name'])' saved"
         $statusTimer.Stop()
         $statusTimer.Start()
     }
@@ -926,6 +935,9 @@ $btnEdit.Add_Click({ Edit-SelectedContact })
 
 $mainForm.Add_Shown({
         $grid.Columns['Guid'].Visible = $false
+        # Nur die Anzeige-Beschriftung wechselt die Sprache; der Spaltenname 'Herkunft' bleibt
+        # als Datenschlüssel stehen (RowFilter, CellFormatting, Tests greifen darauf zu).
+        $grid.Columns['Herkunft'].HeaderText = Get-ToolText 'Herkunft' 'Source'
         Update-Count
         $mainForm.Activate()
         $txtFilter.Focus()
