@@ -14,6 +14,8 @@
 [CmdletBinding()]
 param([string]$Skript)
 $ErrorActionPreference = 'Stop'
+# Sprache fest auf Deutsch stellen, damit die geprüften deutschen Texte unabhängig von der Anzeigesprache entstehen.
+[Threading.Thread]::CurrentThread.CurrentUICulture = [Globalization.CultureInfo]'de-DE'
 $hier = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path $MyInvocation.MyCommand.Path -Parent }
 if (-not $Skript) { $Skript = Join-Path (Split-Path $hier -Parent) 'Invoke-EopAudit.ps1' }
 

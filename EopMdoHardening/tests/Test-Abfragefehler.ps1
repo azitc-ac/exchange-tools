@@ -21,6 +21,8 @@
 [CmdletBinding()]
 param([string]$Skript, [string]$Hardening, [string]$Bericht)
 $ErrorActionPreference = 'Stop'
+# Sprache fest auf Deutsch stellen, damit die geprüften deutschen Texte unabhängig von der Anzeigesprache entstehen.
+[Threading.Thread]::CurrentThread.CurrentUICulture = [Globalization.CultureInfo]'de-DE'
 $hier = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path $MyInvocation.MyCommand.Path -Parent }
 $ordner = Split-Path $hier -Parent
 if (-not $Skript) { $Skript = Join-Path $ordner 'Invoke-EopAudit.ps1' }
@@ -130,6 +132,8 @@ try {
 # Hardening, Abschnitt Impersonation
 $baum = [System.Management.Automation.Language.Parser]::ParseFile($Hardening, [ref]$null, [ref]$null)
 $abschnitt = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.IfStatementAst] -and $a.Clauses[0].Item1.Extent.Text -match "Test-SectionSkipped 'Impersonation'" }, $true)
+# Der ausgeschnittene Abschnitt ruft Get-ToolText aus dem Prolog auf; deutscher Zweig für die Prüfung.
+function Get-ToolText($De, $En) { $De }
 function Test-SectionSkipped { $false }
 function Test-CommandAvailable { $true }
 function Write-Section { }

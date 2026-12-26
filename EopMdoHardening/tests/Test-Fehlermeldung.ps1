@@ -25,6 +25,8 @@ function Check([string]$Name, $Ok) {
     if ($Ok) { $script:pass++; Write-Output "  OK   $Name" } else { $script:fail++; Write-Output "  FEHL $Name" }
 }
 
+# Invoke-Change und der QUA-03-Block rufen Get-ToolText aus dem Prolog auf; deutscher Zweig für die Prüfung.
+function Get-ToolText($De, $En) { $De }
 $baum = [System.Management.Automation.Language.Parser]::ParseFile($Skript, [ref]$null, [ref]$null)
 $def = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq 'Invoke-Change' }, $true)
 . ([scriptblock]::Create($def.Extent.Text))

@@ -16,6 +16,8 @@
 [CmdletBinding()]
 param([string]$Skript)
 $ErrorActionPreference = 'Stop'
+# Sprache fest auf Deutsch stellen, damit die geprüften deutschen Texte unabhängig von der Anzeigesprache entstehen.
+[Threading.Thread]::CurrentThread.CurrentUICulture = [Globalization.CultureInfo]'de-DE'
 $hier = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path $MyInvocation.MyCommand.Path -Parent }
 if (-not $Skript) { $Skript = Join-Path (Split-Path $hier -Parent) 'Invoke-EopAudit.ps1' }
 
@@ -130,6 +132,14 @@ try {
     Start-Lauf $mit @{} @('j', 'Fabrikam', (Join-Path $datei 'unter'), $z3, 'n', 'j')
     Check 'Abfrage: Bericht im gewählten Ordner, geöffnet' (-not $script:fehler -and $global:EopGeoeffnet -like "*c d'e*Fabrikam*.html" -and $global:EopFragen -eq 6)
     Check 'Abfrage: fertiger Aufruf stimmt' ($script:konsole.Contains("-CustomerName 'Fabrikam' -OutputFolder '$($z3.Replace("'", "''"))'") -and $script:konsole -notmatch 'direkt:[\s\S]*-ExportJson')
+
+    # Sprachumschaltung: Mit englischer Anzeigesprache entsteht der Bericht auf Englisch.
+    [Threading.Thread]::CurrentThread.CurrentUICulture = [Globalization.CultureInfo]'en-US'
+    $zEn = Join-Path $ordner 'en'
+    Start-Lauf $mit @{ OutputFolder = $zEn; CustomerName = 'Fabrikam'; PassThru = $true }
+    $htmlEn = Get-Html $zEn
+    Check 'englische Anzeigesprache: Bericht auf Englisch (Customer statt Kunde)' (-not $script:fehler -and $htmlEn.Contains('Customer: <b>Fabrikam</b>') -and $htmlEn.Contains('<html lang="en"') -and -not $htmlEn.Contains('Kunde: <b>'))
+    [Threading.Thread]::CurrentThread.CurrentUICulture = [Globalization.CultureInfo]'de-DE'
 } finally { Remove-Item $ordner -Recurse -Force -ErrorAction SilentlyContinue }
 
 Write-Output ("  {0} bestanden, {1} fehlgeschlagen" -f $script:pass, $script:fail)

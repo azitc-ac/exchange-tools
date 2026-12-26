@@ -140,7 +140,8 @@ param(
 )
 
 # Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
-$script:ToolLanguage = 'de'
+# Sprache automatisch nach der Windows-Anzeigesprache (de sonst en)
+$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'de') { 'de' } else { 'en' })
 $script:ToolIsGui    = $false
 # <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
 #                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
@@ -285,19 +286,20 @@ $script:MinimumExoModuleVersion = '3.6.0'
 
 # Ändern nur, wenn jemand die Organisation am Bildschirm bestätigen kann.
 if ($Execute -and -not (Test-ToolInteractive)) {
-    throw '-Execute braucht eine Bestätigung am Bildschirm. Ohne Bediener wird nichts geändert.'
+    throw (Get-ToolText '-Execute braucht eine Bestätigung am Bildschirm. Ohne Bediener wird nichts geändert.' `
+                        '-Execute needs a confirmation on screen. Without an operator nothing is changed.')
 }
 
 # Ohne Parameter fragt das Skript ab, was es für die Vorschau braucht. Geändert wird dabei nie.
 $script:Fragen = $PSBoundParameters.Count -eq 0 -and (Test-ToolInteractive)
 if ($script:Fragen) {
     Write-Host ''
-    Write-Host 'Das Skript zeigt eine Vorschau, geändert wird nichts.' -ForegroundColor Yellow
+    Write-Host (Get-ToolText 'Das Skript zeigt eine Vorschau, geändert wird nichts.' 'The script shows a preview, nothing is changed.') -ForegroundColor Yellow
     $namen = 'Baseline', 'Strict', 'Legacy2023'
-    $BaselineProfile = $namen[(Read-ToolChoice -Prompt 'Welches Profil?' -ParameterName '-BaselineProfile' -Options @(
-        'Baseline    empfohlen, Standard-Niveau mit begründeten Abweichungen'
-        'Strict      strenger: Spam und Massenmails in Quarantäne'
-        'Legacy2023  Quarantäne nur für Administratoren, höchstens 200 Empfänger je Tag'))]
+    $BaselineProfile = $namen[(Read-ToolChoice -Prompt (Get-ToolText 'Welches Profil?' 'Which profile?') -ParameterName '-BaselineProfile' -Options @(
+        (Get-ToolText 'Baseline    empfohlen, Standard-Niveau mit begründeten Abweichungen' 'Baseline    recommended, standard level with justified deviations')
+        (Get-ToolText 'Strict      strenger: Spam und Massenmails in Quarantäne' 'Strict      stricter: spam and bulk mail in quarantine')
+        (Get-ToolText 'Legacy2023  Quarantäne nur für Administratoren, höchstens 200 Empfänger je Tag' 'Legacy2023  quarantine for administrators only, at most 200 recipients per day')))]
 }
 
 # ===================================================================================
@@ -380,7 +382,7 @@ function Write-Log {
     try { Add-Content -Path $LogFile -Value ((Get-Date -Format 'HH:mm:ss') + '  ' + $Text) -Encoding UTF8 -ErrorAction Stop }
     catch {
         # Einmal sagen genügt, der Lauf geht ohne Protokoll weiter.
-        if (-not $script:ProtokollFehlt) { $script:ProtokollFehlt = $true; Write-Warning ('Protokoll nicht schreibbar: ' + $_.Exception.Message) }
+        if (-not $script:ProtokollFehlt) { $script:ProtokollFehlt = $true; Write-Warning ((Get-ToolText 'Protokoll nicht schreibbar: ' 'Log not writable: ') + $_.Exception.Message) }
     }
 }
 
@@ -393,7 +395,7 @@ function Write-Section {
 function Test-SectionSkipped {
     param([string]$Name)
     if ($SkipSections -contains $Name) {
-        Write-Log ('   Abschnitt ' + $Name + ' übersprungen (-SkipSections).') 'DarkGray'
+        Write-Log ((Get-ToolText '   Abschnitt ' '   Section ') + $Name + (Get-ToolText ' übersprungen (-SkipSections).' ' skipped (-SkipSections).')) 'DarkGray'
         return $true
     }
     return $false
@@ -420,14 +422,14 @@ function Invoke-Change {
     })
 
     if (-not $Execute) {
-        Write-Log ('[VORSCHAU] ' + $Id + '  ' + $Description) 'Yellow'
+        Write-Log ((Get-ToolText '[VORSCHAU] ' '[PREVIEW]  ') + $Id + '  ' + $Description) 'Yellow'
         foreach ($u in $Unterschiede) { Write-Log ('             ' + $u) 'White' }
         Write-Log ('           ' + $CommandText) 'DarkGray'
         $script:Skipped++
         return
     }
 
-    Write-Log ('[SETZE]    ' + $Id + '  ' + $Description) 'White'
+    Write-Log ((Get-ToolText '[SETZE]    ' '[APPLYING] ') + $Id + '  ' + $Description) 'White'
     foreach ($u in $Unterschiede) { Write-Log ('             ' + $u) 'Gray' }
     try {
         # Fehler einsammeln statt nur abfangen: Die Cmdlets melden sie meist, ohne abzubrechen,
@@ -438,7 +440,7 @@ function Invoke-Change {
         $script:Applied++
     }
     catch {
-        Write-Log ('           FEHLER: ' + $_.Exception.Message) 'Red'
+        Write-Log ((Get-ToolText '           FEHLER: ' '           ERROR: ') + $_.Exception.Message) 'Red'
         $script:Failed++
     }
 }
@@ -466,7 +468,7 @@ function ConvertTo-SettingValue {
 function ConvertTo-SettingText {
     param($Value)
     $text = @($Value | ForEach-Object { [string]$_ } | Sort-Object) -join ', '
-    if ($text) { $text } else { '(leer)' }
+    if ($text) { $text } else { Get-ToolText '(leer)' '(empty)' }
 }
 
 function ConvertTo-SettingArgument {
@@ -488,7 +490,7 @@ function Read-Setting {
         if ($Cmdlet -eq 'Set-QuarantinePolicy') { $arg['QuarantinePolicyType'] = 'GlobalQuarantinePolicy' }
         elseif ($Identity -and $Cmdlet -notin 'Set-TeamsProtectionPolicy', 'Set-AtpPolicyForO365') { $arg['Identity'] = $Identity }
         $objekte = @(& $lesen @arg | Where-Object { $null -ne $_ })
-        if ($objekte.Count -ne 1) { throw ($lesen + ' liefert ' + $objekte.Count + ' Objekte statt einem.') }
+        if ($objekte.Count -ne 1) { throw ($lesen + (Get-ToolText ' liefert ' ' returns ') + $objekte.Count + (Get-ToolText ' Objekte statt einem.' ' objects instead of one.')) }
         $script:Ist[$schluessel] = $objekte[0]
     }
     return $script:Ist[$schluessel]
@@ -517,16 +519,16 @@ function Invoke-Setting {
                 $script:Verwaltet += $schluessel
                 $parameter = @{ 'Set-HostedContentFilterPolicy' = '-ContentFilterPolicy'; 'Set-HostedOutboundSpamFilterPolicy' = '-OutboundSpamPolicy' }[$Cmdlet]
                 if (-not $parameter) { $parameter = $Cmdlet -replace '^Set-', '-' }
-                Write-Log ('[AUSGELASSEN] "' + $Identity + '" verwaltet Microsoft, ' + $Cmdlet + ' kann sie nicht ändern.') 'Yellow'
-                Write-Log ('              Eine eigene Policy mit ' + $parameter + ' angeben. Wer durch ein Preset geschützt ist, steht im Defender-Portal unter "Voreingestellte Sicherheitsrichtlinien".') 'Yellow'
+                Write-Log ((Get-ToolText '[AUSGELASSEN] "' '[SKIPPED] "') + $Identity + (Get-ToolText '" verwaltet Microsoft, ' '" is managed by Microsoft, ') + $Cmdlet + (Get-ToolText ' kann sie nicht ändern.' ' cannot change it.')) 'Yellow'
+                Write-Log ((Get-ToolText '              Eine eigene Policy mit ' '              Specify a custom policy with ') + $parameter + (Get-ToolText ' angeben. Wer durch ein Preset geschützt ist, steht im Defender-Portal unter "Voreingestellte Sicherheitsrichtlinien".' '. Who is protected by a preset is shown in the Defender portal under "Preset security policies".')) 'Yellow'
             }
             return
         }
         $fehlt = @($Soll.Keys | Where-Object { $null -eq $objekt.PSObject.Properties[$_] })
-        if ($fehlt.Count) { throw ('nicht in der Antwort enthalten: ' + ($fehlt -join ', ')) }
+        if ($fehlt.Count) { throw ((Get-ToolText 'nicht in der Antwort enthalten: ' 'not contained in the response: ') + ($fehlt -join ', ')) }
     }
     catch {
-        Write-Log ('[FEHLER]   ' + $Id + '  ' + $Description + ' - Ist-Zustand nicht lesbar: ' + $_.Exception.Message) 'Red'
+        Write-Log ((Get-ToolText '[FEHLER]   ' '[ERROR]    ') + $Id + '  ' + $Description + (Get-ToolText ' - Ist-Zustand nicht lesbar: ' ' - current state not readable: ') + $_.Exception.Message) 'Red'
         $script:Failed++
         return
     }
@@ -578,7 +580,7 @@ function Save-SettingBackup {
         $objekt = Read-Setting -Cmdlet $e.Befehl -Identity $e.Identity
         foreach ($name in $e.Vorher.Keys) {
             if ((ConvertTo-SettingText (ConvertTo-SettingValue $objekt.$name)) -ne (ConvertTo-SettingText $e.Vorher[$name])) {
-                throw ($e.Befehl + ': ' + $name + ' hat sich seit der Vorschau geändert. Bitte neu starten.')
+                throw ($e.Befehl + ': ' + $name + (Get-ToolText ' hat sich seit der Vorschau geändert. Bitte neu starten.' ' has changed since the preview. Please start again.'))
             }
         }
     }
@@ -597,7 +599,7 @@ function Save-SettingBackup {
     try { $datei.Write($bytes, 0, $bytes.Length) } finally { $datei.Dispose() }
     # Gegenlesen: Erst eine lesbare, vollständige Datei ist eine Sicherung.
     $gelesen = [System.IO.File]::ReadAllText($pfad) | ConvertFrom-Json
-    if (@($gelesen.Einstellungen).Count -ne $script:Gelesen.Count) { throw ('Die Sicherung ist unvollständig: ' + $pfad) }
+    if (@($gelesen.Einstellungen).Count -ne $script:Gelesen.Count) { throw ((Get-ToolText 'Die Sicherung ist unvollständig: ' 'The backup is incomplete: ') + $pfad) }
     return $pfad
 }
 
@@ -670,7 +672,7 @@ function Get-OrganizationName {
     if ($upn -match '@(.+)$') { return $Matches[1] }
     $tid = [string](Get-SafeProperty $Connection 'TenantID')
     if (-not [string]::IsNullOrWhiteSpace($tid)) { return ('Tenant ' + $tid) }
-    return 'unbekannt'
+    return (Get-ToolText 'unbekannt' 'unknown')
 }
 
 function Write-ConnectionSummary {
@@ -681,8 +683,8 @@ function Write-ConnectionSummary {
     $upn = [string](Get-SafeProperty $Connection 'UserPrincipalName')
     $tid = [string](Get-SafeProperty $Connection 'TenantID')
     Write-Log ('   ' + $Label + ': ' + $script:Organisation) 'White'
-    if (-not [string]::IsNullOrWhiteSpace($upn)) { Write-Log ('   Angemeldet als : ' + $upn) 'Gray' }
-    if (-not [string]::IsNullOrWhiteSpace($tid)) { Write-Log ('   Tenant-ID      : ' + $tid) 'Gray' }
+    if (-not [string]::IsNullOrWhiteSpace($upn)) { Write-Log ((Get-ToolText '   Angemeldet als : ' '   Signed in as  : ') + $upn) 'Gray' }
+    if (-not [string]::IsNullOrWhiteSpace($tid)) { Write-Log ((Get-ToolText '   Tenant-ID      : ' '   Tenant ID      : ') + $tid) 'Gray' }
 }
 
 function Test-ManagedPolicy {
@@ -702,14 +704,14 @@ function Get-PolicyName {
     param([string]$Cmdlet)
     try {
         @(& $Cmdlet -ErrorAction Stop | Where-Object { -not (Test-ManagedPolicy $_) } | ForEach-Object { [string](Get-SafeProperty $_ 'Name') } | Where-Object { $_ })
-    } catch { Write-Log ('   ' + $Cmdlet + ' nicht möglich: ' + $_.Exception.Message) 'DarkYellow' }
+    } catch { Write-Log ('   ' + $Cmdlet + (Get-ToolText ' nicht möglich: ' ' not possible: ') + $_.Exception.Message) 'DarkYellow' }
 }
 
 function Test-ProtectedUser {
     <# Prüft "Name;Adresse", mehrere durch Komma getrennt. Gibt bei einem Fehler den Hinweis zurück. #>
     param([string]$Text)
     foreach ($u in ($Text -split ',')) {
-        if ($u.Trim() -notmatch '^[^;]+;[^;@\s]+@[^;@\s]+\.[^;@\s]+$') { return ('"' + $u.Trim() + '" passt nicht. Format: Max Mustermann;max@contoso.com') }
+        if ($u.Trim() -notmatch '^[^;]+;[^;@\s]+@[^;@\s]+\.[^;@\s]+$') { return ('"' + $u.Trim() + (Get-ToolText '" passt nicht. Format: Max Mustermann;max@contoso.com' '" is not valid. Format: Max Mustermann;max@contoso.com')) }
     }
 }
 
@@ -734,28 +736,32 @@ function Test-CommandAvailable {
 #  Start
 # ===================================================================================
 
+# Titelzeile der Konsole: Werkzeugname in der gewählten Sprache plus Blog-Adresse.
+$script:BlogUrl = 'https://blog.zarenko.net'
+try { $Host.UI.RawUI.WindowTitle = (Get-ToolText 'EOP/MDO-Härtung' 'EOP/MDO hardening') + "  -  $script:BlogUrl" } catch { }
+
 Write-Host ''
 Write-Host '=============================================================' -ForegroundColor White
-Write-Host ' EOP / Microsoft Defender for Office 365 - Hardening' -ForegroundColor White
+Write-Host (Get-ToolText ' EOP / Microsoft Defender for Office 365 - Hardening' ' EOP / Microsoft Defender for Office 365 - hardening') -ForegroundColor White
 Write-Host '=============================================================' -ForegroundColor White
-Write-Log (' Profil     : ' + $BaselineProfile) 'White'
-Write-Log (' Modus      : ' + $(if ($Execute) { 'UMSETZUNG - es wird geändert' } else { 'VORSCHAU - es wird NICHTS geändert' })) $(if ($Execute) { 'Red' } else { 'Yellow' })
-Write-Log (' Protokoll  : ' + $LogFile) 'White'
+Write-Log ((Get-ToolText ' Profil     : ' ' Profile    : ') + $BaselineProfile) 'White'
+Write-Log ((Get-ToolText ' Modus      : ' ' Mode       : ') + $(if ($Execute) { Get-ToolText 'UMSETZUNG - es wird geändert' 'EXECUTE - changes will be made' } else { Get-ToolText 'VORSCHAU - es wird NICHTS geändert' 'PREVIEW - NOTHING will be changed' })) $(if ($Execute) { 'Red' } else { 'Yellow' })
+Write-Log ((Get-ToolText ' Protokoll  : ' ' Log file   : ') + $LogFile) 'White'
 Write-Log (' PowerShell : ' + $PSVersionTable.PSVersion.ToString()) 'White'
 
 Write-Section 'Verbindung'
 
 if ($ForceNewConnection -and -not $SkipConnect) {
-    Write-Log '   ForceNewConnection: bestehende Verbindungen werden getrennt.' 'Yellow'
+    Write-Log (Get-ToolText '   ForceNewConnection: bestehende Verbindungen werden getrennt.' '   ForceNewConnection: existing connections are disconnected.') 'Yellow'
     try { Disconnect-ExchangeOnline -Confirm:$false -ErrorAction SilentlyContinue } catch { }
 }
 
 $existing = Get-ExoConnection
 
 if ($null -ne $existing) {
-    Write-Log '   Bestehende Verbindung gefunden - sie wird weiterverwendet.' 'Gray'
-    Write-ConnectionSummary -Connection $existing -Label 'Organisation  '
-    if ($script:Fragen -and -not (Read-ToolYesNo -Prompt '   Mit dieser Organisation arbeiten?' -DefaultYes)) {
+    Write-Log (Get-ToolText '   Bestehende Verbindung gefunden - sie wird weiterverwendet.' '   Existing connection found - it is reused.') 'Gray'
+    Write-ConnectionSummary -Connection $existing -Label (Get-ToolText 'Organisation  ' 'Organization  ')
+    if ($script:Fragen -and -not (Read-ToolYesNo -Prompt (Get-ToolText '   Mit dieser Organisation arbeiten?' '   Work with this organization?') -DefaultYes)) {
         try { Disconnect-ExchangeOnline -Confirm:$false -ErrorAction SilentlyContinue } catch { }
         $existing = $null
     }
@@ -769,10 +775,10 @@ if ($null -ne $existing) {
         $upn = [string](Get-SafeProperty $existing 'UserPrincipalName')
         if (-not [string]::IsNullOrWhiteSpace($upn) -and $upn -ne $UserPrincipalName) {
             Write-Host ''
-            Write-Warning ('Die bestehende Verbindung läuft unter ' + $upn + ', angegeben war ' + $UserPrincipalName + '.')
-            Write-Warning 'Prüfe den Tenant. Mit -ForceNewConnection wird neu angemeldet.'
-            if ($Execute -and -not (Read-ToolYesNo -Prompt ' Trotzdem fortfahren?')) {
-                Write-Log ' Abgebrochen, es wurde nichts geändert.' 'Yellow'
+            Write-Warning ((Get-ToolText 'Die bestehende Verbindung läuft unter ' 'The existing connection runs under ') + $upn + (Get-ToolText ', angegeben war ' ', specified was ') + $UserPrincipalName + '.')
+            Write-Warning (Get-ToolText 'Prüfe den Tenant. Mit -ForceNewConnection wird neu angemeldet.' 'Check the tenant. With -ForceNewConnection a new sign-in is made.')
+            if ($Execute -and -not (Read-ToolYesNo -Prompt (Get-ToolText ' Trotzdem fortfahren?' ' Continue anyway?'))) {
+                Write-Log (Get-ToolText ' Abgebrochen, es wurde nichts geändert.' ' Cancelled, nothing was changed.') 'Yellow'
                 Wait-ToolWindow
                 return
             }
@@ -780,17 +786,17 @@ if ($null -ne $existing) {
     }
 }
 elseif ($SkipConnect) {
-    Write-Log '   Keine bestehende Verbindung, -SkipConnect verhindert den Aufbau.' 'Yellow'
+    Write-Log (Get-ToolText '   Keine bestehende Verbindung, -SkipConnect verhindert den Aufbau.' '   No existing connection, -SkipConnect prevents establishing one.') 'Yellow'
 }
 else {
     try {
         $module = Install-ToolModule -Name ExchangeOnlineManagement -MinimumVersion $script:MinimumExoModuleVersion
-        Write-Log ('   Modulversion   : ' + $module.Version.ToString() + ' (mindestens ' + $script:MinimumExoModuleVersion + ')') 'Gray'
+        Write-Log ((Get-ToolText '   Modulversion   : ' '   Module version : ') + $module.Version.ToString() + (Get-ToolText ' (mindestens ' ' (at least ') + $script:MinimumExoModuleVersion + ')') 'Gray'
         try {
             [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
         } catch { }
         Import-Module ExchangeOnlineManagement -MinimumVersion $script:MinimumExoModuleVersion -ErrorAction Stop
-        Write-Log '   Keine bestehende Verbindung - es wird eine neue aufgebaut.' 'Gray'
+        Write-Log (Get-ToolText '   Keine bestehende Verbindung - es wird eine neue aufgebaut.' '   No existing connection - a new one is established.') 'Gray'
         if ([string]::IsNullOrWhiteSpace($UserPrincipalName)) {
             Connect-ExchangeOnline -ShowBanner:$false -ErrorAction Stop
         } else {
@@ -798,41 +804,41 @@ else {
         }
     }
     catch {
-        Write-Log ('   Abbruch, es wurde nichts geändert: ' + $_.Exception.Message) 'Red'
+        Write-Log ((Get-ToolText '   Abbruch, es wurde nichts geändert: ' '   Aborted, nothing was changed: ') + $_.Exception.Message) 'Red'
         Wait-ToolWindow
         throw
     }
     $existing = Get-ExoConnection
-    Write-ConnectionSummary -Connection $existing -Label 'Verbunden mit '
+    Write-ConnectionSummary -Connection $existing -Label (Get-ToolText 'Verbunden mit ' 'Connected to   ')
 }
 
 if ($Execute -and $null -eq $existing) {
-    Write-Log '   Keine Verbindung zu Exchange Online, es wurde nichts geändert.' 'Red'
+    Write-Log (Get-ToolText '   Keine Verbindung zu Exchange Online, es wurde nichts geändert.' '   No connection to Exchange Online, nothing was changed.') 'Red'
     Wait-ToolWindow
-    throw 'Keine Verbindung zu Exchange Online, es wurde nichts geändert.'
+    throw (Get-ToolText 'Keine Verbindung zu Exchange Online, es wurde nichts geändert.' 'No connection to Exchange Online, nothing was changed.')
 }
 
 if ($script:Fragen) {
     # Nur fragen, wo es etwas auszuwählen gibt.
     $namen = @(Get-PolicyName 'Get-AntiPhishPolicy' | Where-Object { $_ -ne $AntiPhishPolicy })
     if ($namen.Count) {
-        $wahl = Read-ToolChoice -Prompt 'Welche Anti-Phishing-Policy? (In der Default-Policy wirkt der Schutz vor Identitätswechsel nicht.)' `
+        $wahl = Read-ToolChoice -Prompt (Get-ToolText 'Welche Anti-Phishing-Policy? (In der Default-Policy wirkt der Schutz vor Identitätswechsel nicht.)' 'Which anti-phishing policy? (In the default policy the impersonation protection has no effect.)') `
             -Options (@($AntiPhishPolicy) + $namen) -Default 1 -ParameterName '-AntiPhishPolicy'
         $AntiPhishPolicy = (@($AntiPhishPolicy) + $namen)[$wahl]
         if ($wahl -gt 0) {
-            $eingabe = Read-ToolValue -Prompt 'Besonders zu schützende Personen als Name;Adresse, mehrere mit Komma' -Optional `
+            $eingabe = Read-ToolValue -Prompt (Get-ToolText 'Besonders zu schützende Personen als Name;Adresse, mehrere mit Komma' 'People to protect in particular as Name;Address, several with a comma') -Optional `
                 -Check { param($v) Test-ProtectedUser $v } -ParameterName 'ProtectedUsers'
             if ($eingabe) { $ProtectedUsers = @($eingabe -split ',' | ForEach-Object { $_.Trim() }) }
         }
     }
     $namen = @(Get-PolicyName 'Get-SafeLinksPolicy')
     if ($namen.Count) {
-        $wahl = Read-ToolChoice -Prompt 'Welche Safe-Links-Policy?' -Options (@('keine, Abschnitt auslassen') + $namen) -ParameterName '-SafeLinksPolicy'
+        $wahl = Read-ToolChoice -Prompt (Get-ToolText 'Welche Safe-Links-Policy?' 'Which Safe Links policy?') -Options (@(Get-ToolText 'keine, Abschnitt auslassen' 'none, skip this section') + $namen) -ParameterName '-SafeLinksPolicy'
         if ($wahl -gt 0) { $SafeLinksPolicy = $namen[$wahl - 1] }
     }
     $namen = @(Get-PolicyName 'Get-SafeAttachmentPolicy')
     if ($namen.Count) {
-        $wahl = Read-ToolChoice -Prompt 'Welche Safe-Attachments-Policy?' -Options (@('keine, Abschnitt auslassen') + $namen) -ParameterName '-SafeAttachmentPolicy'
+        $wahl = Read-ToolChoice -Prompt (Get-ToolText 'Welche Safe-Attachments-Policy?' 'Which Safe Attachments policy?') -Options (@(Get-ToolText 'keine, Abschnitt auslassen' 'none, skip this section') + $namen) -ParameterName '-SafeAttachmentPolicy'
         if ($wahl -gt 0) { $SafeAttachmentPolicy = $namen[$wahl - 1] }
     }
 }
@@ -846,17 +852,17 @@ $script:Abschnitte = {
 # ===================================================================================
 
 if (-not (Test-SectionSkipped 'AntiSpam')) {
-    Write-Section 'ASI  Anti-Spam eingehend'
+    Write-Section (Get-ToolText 'ASI  Anti-Spam eingehend' 'ASI  Anti-spam inbound')
 
     $p = $ContentFilterPolicy
 
-    Invoke-Setting -Id 'ASI-01' -Description ('Bulk-Schwellwert auf ' + $B['BulkThreshold']) `
+    Invoke-Setting -Id 'ASI-01' -Description ((Get-ToolText 'Bulk-Schwellwert auf ' 'Bulk threshold to ') + $B['BulkThreshold']) `
         -Cmdlet 'Set-HostedContentFilterPolicy' -Identity $p -Soll ([ordered]@{
             BulkThreshold      = $B['BulkThreshold']
             MarkAsSpamBulkMail = 'On'
         })
 
-    Invoke-Setting -Id 'ASI-02..06' -Description 'Aktionen und Quarantäne-Policies je Verdict' `
+    Invoke-Setting -Id 'ASI-02..06' -Description (Get-ToolText 'Aktionen und Quarantäne-Policies je Verdict' 'Actions and quarantine policies per verdict') `
         -Cmdlet 'Set-HostedContentFilterPolicy' -Identity $p -Soll ([ordered]@{
             SpamAction                       = $B['SpamAction']
             SpamQuarantineTag                = $B['SpamQuarantineTag']
@@ -870,7 +876,7 @@ if (-not (Test-SectionSkipped 'AntiSpam')) {
             BulkQuarantineTag                = $B['BulkQuarantineTag']
         })
 
-    Invoke-Setting -Id 'ASI-07/08/09' -Description 'Safety Tips, ZAP und Quarantäne-Aufbewahrung' `
+    Invoke-Setting -Id 'ASI-07/08/09' -Description (Get-ToolText 'Safety Tips, ZAP und Quarantäne-Aufbewahrung' 'Safety tips, ZAP and quarantine retention') `
         -Cmdlet 'Set-HostedContentFilterPolicy' -Identity $p -Soll ([ordered]@{
             InlineSafetyTipsEnabled   = $true
             SpamZapEnabled            = $true
@@ -878,8 +884,8 @@ if (-not (Test-SectionSkipped 'AntiSpam')) {
             QuarantineRetentionPeriod = $B['QuarantineRetentionPeriod']
         })
 
-    Write-Log '   Hinweis ASI-10: Allow-Listen werden bewusst NICHT automatisch geleert.' 'DarkYellow'
-    Write-Log '   Bestehende Einträge können produktiv benötigt werden. Manuell prüfen:' 'DarkYellow'
+    Write-Log (Get-ToolText '   Hinweis ASI-10: Allow-Listen werden bewusst NICHT automatisch geleert.' '   Note ASI-10: allow lists are deliberately NOT cleared automatically.') 'DarkYellow'
+    Write-Log (Get-ToolText '   Bestehende Einträge können produktiv benötigt werden. Manuell prüfen:' '   Existing entries may be needed in production. Check manually:') 'DarkYellow'
     Write-Log ('   Get-HostedContentFilterPolicy -Identity "' + $p + '" | Format-List AllowedSenders,AllowedSenderDomains') 'DarkGray'
 }
 
@@ -888,11 +894,11 @@ if (-not (Test-SectionSkipped 'AntiSpam')) {
 # ===================================================================================
 
 if (-not (Test-SectionSkipped 'ASF')) {
-    Write-Section 'ASF  Advanced Spam Filter abschalten'
+    Write-Section (Get-ToolText 'ASF  Advanced Spam Filter abschalten' 'ASF  Disable Advanced Spam Filter')
 
     $p = $ContentFilterPolicy
 
-    Invoke-Setting -Id 'ASF-01' -Description 'Score-Erhöher auf Off' `
+    Invoke-Setting -Id 'ASF-01' -Description (Get-ToolText 'Score-Erhöher auf Off' 'Score increasers to Off') `
         -Cmdlet 'Set-HostedContentFilterPolicy' -Identity $p -Soll ([ordered]@{
             IncreaseScoreWithImageLinks          = 'Off'
             IncreaseScoreWithNumericIps          = 'Off'
@@ -900,7 +906,7 @@ if (-not (Test-SectionSkipped 'ASF')) {
             IncreaseScoreWithBizOrInfoUrls       = 'Off'
         })
 
-    Invoke-Setting -Id 'ASF-02' -Description 'Klassifizierungs-Features auf Off' `
+    Invoke-Setting -Id 'ASF-02' -Description (Get-ToolText 'Klassifizierungs-Features auf Off' 'Classification features to Off') `
         -Cmdlet 'Set-HostedContentFilterPolicy' -Identity $p -Soll ([ordered]@{
             MarkAsSpamEmptyMessages     = 'Off'
             MarkAsSpamEmbedTagsInHtml   = 'Off'
@@ -912,7 +918,7 @@ if (-not (Test-SectionSkipped 'ASF')) {
             MarkAsSpamSensitiveWordList = 'Off'
         })
 
-    Invoke-Setting -Id 'ASF-03/04/05' -Description 'SPF-Hardfail, Sender ID, Backscatter und Testmodus auf Off' `
+    Invoke-Setting -Id 'ASF-03/04/05' -Description (Get-ToolText 'SPF-Hardfail, Sender ID, Backscatter und Testmodus auf Off' 'SPF hard fail, Sender ID, backscatter and test mode to Off') `
         -Cmdlet 'Set-HostedContentFilterPolicy' -Identity $p -Soll ([ordered]@{
             MarkAsSpamSpfRecordHardFail   = 'Off'
             MarkAsSpamFromAddressAuthFail = 'Off'
@@ -928,13 +934,13 @@ if (-not (Test-SectionSkipped 'ASF')) {
 if (-not (Test-SectionSkipped 'ConnectionFilter')) {
     Write-Section 'CF  Connection Filter'
 
-    Write-Log '   Hinweis CF-03: EnableSafeList wird NICHT automatisch gesetzt.' 'DarkYellow'
-    Write-Log '   Die Cmdlet-Referenz kennzeichnet den Parameter als "reserved for internal Microsoft use",' 'DarkYellow'
-    Write-Log '   der Konfigurationsartikel beschreibt ihn als reguläres Feature. Ist-Zustand prüfen:' 'DarkYellow'
+    Write-Log (Get-ToolText '   Hinweis CF-03: EnableSafeList wird NICHT automatisch gesetzt.' '   Note CF-03: EnableSafeList is NOT set automatically.') 'DarkYellow'
+    Write-Log (Get-ToolText '   Die Cmdlet-Referenz kennzeichnet den Parameter als "reserved for internal Microsoft use",' '   The cmdlet reference marks the parameter as "reserved for internal Microsoft use",') 'DarkYellow'
+    Write-Log (Get-ToolText '   der Konfigurationsartikel beschreibt ihn als reguläres Feature. Ist-Zustand prüfen:' '   the configuration article describes it as a regular feature. Check the current state:') 'DarkYellow'
     Write-Log ('   Get-HostedConnectionFilterPolicy -Identity ' + $ConnectionFilterPolicy + ' | Format-List EnableSafeList') 'DarkGray'
 
-    Write-Log '   Hinweis CF-01: Die IP Allow List wird NICHT automatisch geleert.' 'DarkYellow'
-    Write-Log '   Jeden Eintrag einzeln bewerten - ein Löschen kann den Mailfluss brechen.' 'DarkYellow'
+    Write-Log (Get-ToolText '   Hinweis CF-01: Die IP Allow List wird NICHT automatisch geleert.' '   Note CF-01: the IP allow list is NOT cleared automatically.') 'DarkYellow'
+    Write-Log (Get-ToolText '   Jeden Eintrag einzeln bewerten - ein Löschen kann den Mailfluss brechen.' '   Assess each entry individually - deleting one can break mail flow.') 'DarkYellow'
 }
 
 # ===================================================================================
@@ -942,11 +948,11 @@ if (-not (Test-SectionSkipped 'ConnectionFilter')) {
 # ===================================================================================
 
 if (-not (Test-SectionSkipped 'Outbound')) {
-    Write-Section 'ASO  Anti-Spam ausgehend'
+    Write-Section (Get-ToolText 'ASO  Anti-Spam ausgehend' 'ASO  Anti-spam outbound')
 
     $p = $OutboundSpamPolicy
 
-    Invoke-Setting -Id 'ASO-02/03' -Description 'Empfänger-Limits und Aktion bei Überschreitung' `
+    Invoke-Setting -Id 'ASO-02/03' -Description (Get-ToolText 'Empfänger-Limits und Aktion bei Überschreitung' 'Recipient limits and action when exceeded') `
         -Cmdlet 'Set-HostedOutboundSpamFilterPolicy' -Identity $p -Soll ([ordered]@{
             RecipientLimitExternalPerHour = $B['RecipientLimitExternalPerHour']
             RecipientLimitInternalPerHour = $B['RecipientLimitInternalPerHour']
@@ -954,21 +960,21 @@ if (-not (Test-SectionSkipped 'Outbound')) {
             ActionWhenThresholdReached    = 'BlockUser'
         })
 
-    Invoke-Setting -Id 'ASO-04' -Description 'Automatische externe Weiterleitungen unterbinden' `
+    Invoke-Setting -Id 'ASO-04' -Description (Get-ToolText 'Automatische externe Weiterleitungen unterbinden' 'Prevent automatic external forwarding') `
         -Cmdlet 'Set-HostedOutboundSpamFilterPolicy' -Identity $p -Soll ([ordered]@{
             AutoForwardingMode = 'Off'   # Automatic kann in älteren Organisationen On bedeuten
         })
 
-    Write-Log '   Hinweis ASO-04: Off stoppt auch gewollte Weiterleitungen nach extern.' 'DarkYellow'
-    Write-Log '   Für begründete Ausnahmen eine eigene ausgehende Richtlinie nur für diese Postfächer anlegen.' 'DarkYellow'
+    Write-Log (Get-ToolText '   Hinweis ASO-04: Off stoppt auch gewollte Weiterleitungen nach extern.' '   Note ASO-04: Off also stops wanted forwarding to external recipients.') 'DarkYellow'
+    Write-Log (Get-ToolText '   Für begründete Ausnahmen eine eigene ausgehende Richtlinie nur für diese Postfächer anlegen.' '   For justified exceptions, create a dedicated outbound policy just for those mailboxes.') 'DarkYellow'
 
-    Invoke-Setting -Id 'ASO-07' -Description 'Remote Domain: automatische Weiterleitung unterbinden' `
+    Invoke-Setting -Id 'ASO-07' -Description (Get-ToolText 'Remote Domain: automatische Weiterleitung unterbinden' 'Remote domain: prevent automatic forwarding') `
         -Cmdlet 'Set-RemoteDomain' -Identity 'Default' -Soll ([ordered]@{
             AutoForwardEnabled = $false
         })
 
-    Write-Log '   Hinweis ASO-07: Nur die DEFAULT-Remote-Domain umstellen.' 'DarkYellow'
-    Write-Log '   In Hybrid braucht die Remote Domain für *.mail.onmicrosoft.com weiterhin $true.' 'DarkYellow'
+    Write-Log (Get-ToolText '   Hinweis ASO-07: Nur die DEFAULT-Remote-Domain umstellen.' '   Note ASO-07: change only the DEFAULT remote domain.') 'DarkYellow'
+    Write-Log (Get-ToolText '   In Hybrid braucht die Remote Domain für *.mail.onmicrosoft.com weiterhin $true.' '   In hybrid the remote domain for *.mail.onmicrosoft.com still needs $true.') 'DarkYellow'
 }
 
 # ===================================================================================
@@ -979,10 +985,10 @@ if (-not (Test-SectionSkipped 'Teams')) {
     Write-Section 'TEAMS  Microsoft Teams Protection'
 
     if (-not (Test-CommandAvailable 'Set-TeamsProtectionPolicy')) {
-        Write-Log '   Übersprungen: Set-TeamsProtectionPolicy nicht verfügbar (Defender-Lizenz oder Rolle fehlt).' 'DarkGray'
+        Write-Log (Get-ToolText '   Übersprungen: Set-TeamsProtectionPolicy nicht verfügbar (Defender-Lizenz oder Rolle fehlt).' '   Skipped: Set-TeamsProtectionPolicy not available (Defender license or role missing).') 'DarkGray'
     }
     else {
-        Invoke-Setting -Id 'TEAMS-01' -Description 'ZAP für Teams-Nachrichten und Admin-Quarantäne' `
+        Invoke-Setting -Id 'TEAMS-01' -Description (Get-ToolText 'ZAP für Teams-Nachrichten und Admin-Quarantäne' 'ZAP for Teams messages and admin quarantine') `
             -Cmdlet 'Set-TeamsProtectionPolicy' -Identity 'Teams Protection Policy' -Soll ([ordered]@{
                 ZapEnabled                       = $true
                 HighConfidencePhishQuarantineTag = 'AdminOnlyAccessPolicy'
@@ -996,33 +1002,33 @@ if (-not (Test-SectionSkipped 'Teams')) {
 # ===================================================================================
 
 if (-not (Test-SectionSkipped 'AntiPhish')) {
-    Write-Section 'APH  Anti-Phishing (Spoof und DMARC)'
+    Write-Section (Get-ToolText 'APH  Anti-Phishing (Spoof und DMARC)' 'APH  Anti-phishing (spoof and DMARC)')
 
     $p = $AntiPhishPolicy
 
-    Invoke-Setting -Id 'APH-01/02' -Description 'Spoof Intelligence und Aktion bei Spoof-Erkennung' `
+    Invoke-Setting -Id 'APH-01/02' -Description (Get-ToolText 'Spoof Intelligence und Aktion bei Spoof-Erkennung' 'Spoof intelligence and action on spoof detection') `
         -Cmdlet 'Set-AntiPhishPolicy' -Identity $p -Soll ([ordered]@{
             EnableSpoofIntelligence  = $true
             AuthenticationFailAction = $B['AuthenticationFailAction']
             SpoofQuarantineTag       = $B['SpoofQuarantineTag']
         })
 
-    Invoke-Setting -Id 'APH-03/04/05' -Description 'DMARC-Policy des Absenders durchsetzen' `
+    Invoke-Setting -Id 'APH-03/04/05' -Description (Get-ToolText 'DMARC-Policy des Absenders durchsetzen' 'Enforce the sender DMARC policy') `
         -Cmdlet 'Set-AntiPhishPolicy' -Identity $p -Soll ([ordered]@{
             HonorDmarcPolicy      = $true
             DmarcQuarantineAction = 'Quarantine'
             DmarcRejectAction     = $B['DmarcRejectAction']
         })
 
-    Invoke-Setting -Id 'APH-06/07' -Description 'Absender-Indikatoren und First Contact Safety Tip' `
+    Invoke-Setting -Id 'APH-06/07' -Description (Get-ToolText 'Absender-Indikatoren und First Contact Safety Tip' 'Sender indicators and first contact safety tip') `
         -Cmdlet 'Set-AntiPhishPolicy' -Identity $p -Soll ([ordered]@{
             EnableUnauthenticatedSender  = $true
             EnableViaTag                 = $true
             EnableFirstContactSafetyTips = $true
         })
 
-    Write-Log '   Hinweis APH-03: Steht ein Gateway vor EOP, wirkt HonorDmarcPolicy nur mit' 'DarkYellow'
-    Write-Log '   aktivem Enhanced Filtering am Inbound-Connector (EF-01).' 'DarkYellow'
+    Write-Log (Get-ToolText '   Hinweis APH-03: Steht ein Gateway vor EOP, wirkt HonorDmarcPolicy nur mit' '   Note APH-03: with a gateway in front of EOP, HonorDmarcPolicy only works with') 'DarkYellow'
+    Write-Log (Get-ToolText '   aktivem Enhanced Filtering am Inbound-Connector (EF-01).' '   enhanced filtering active on the inbound connector (EF-01).') 'DarkYellow'
 }
 
 # ===================================================================================
@@ -1043,27 +1049,27 @@ if (-not (Test-SectionSkipped 'Impersonation')) {
     }
 
     if ($readError) {
-        Write-Log ('   FEHLER: Anti-Phishing-Policy "' + $p + '" nicht lesbar: ' + $readError) 'Red'
-        Write-Log '   Der Abschnitt wurde nicht bearbeitet. Name (-AntiPhishPolicy), Rolle und Verbindung prüfen.' 'Red'
+        Write-Log ((Get-ToolText '   FEHLER: Anti-Phishing-Policy "' '   ERROR: anti-phishing policy "') + $p + (Get-ToolText '" nicht lesbar: ' '" not readable: ') + $readError) 'Red'
+        Write-Log (Get-ToolText '   Der Abschnitt wurde nicht bearbeitet. Name (-AntiPhishPolicy), Rolle und Verbindung prüfen.' '   The section was not processed. Check the name (-AntiPhishPolicy), role and connection.') 'Red'
         $script:Failed++
     }
     elseif (-not $hasDefender) {
-        Write-Log '   Keine Defender-Eigenschaften in der Policy gefunden - Abschnitt übersprungen.' 'DarkGray'
-        Write-Log '   Impersonation-Schutz und Phishing-Schwellwert erfordern Defender for Office 365 P1 oder P2.' 'DarkGray'
+        Write-Log (Get-ToolText '   Keine Defender-Eigenschaften in der Policy gefunden - Abschnitt übersprungen.' '   No Defender properties found in the policy - section skipped.') 'DarkGray'
+        Write-Log (Get-ToolText '   Impersonation-Schutz und Phishing-Schwellwert erfordern Defender for Office 365 P1 oder P2.' '   Impersonation protection and the phishing threshold require Defender for Office 365 P1 or P2.') 'DarkGray'
     }
     else {
         if ($p -eq 'Office365 AntiPhish Default') {
-            Write-Log '   WARNUNG: In der Default-Policy sind Impersonation-Einstellungen und der' 'DarkYellow'
-            Write-Log '   Phishing-Schwellwert nicht wirksam. Für diesen Abschnitt eine Custom-Policy' 'DarkYellow'
-            Write-Log '   anlegen und über -AntiPhishPolicy angeben.' 'DarkYellow'
+            Write-Log (Get-ToolText '   WARNUNG: In der Default-Policy sind Impersonation-Einstellungen und der' '   WARNING: in the default policy the impersonation settings and the') 'DarkYellow'
+            Write-Log (Get-ToolText '   Phishing-Schwellwert nicht wirksam. Für diesen Abschnitt eine Custom-Policy' '   phishing threshold have no effect. For this section create a custom policy') 'DarkYellow'
+            Write-Log (Get-ToolText '   anlegen und über -AntiPhishPolicy angeben.' '   and specify it with -AntiPhishPolicy.') 'DarkYellow'
         }
 
-        Invoke-Setting -Id 'APH-08' -Description ('Phishing-Schwellwert auf ' + $B['PhishThresholdLevel']) `
+        Invoke-Setting -Id 'APH-08' -Description ((Get-ToolText 'Phishing-Schwellwert auf ' 'Phishing threshold to ') + $B['PhishThresholdLevel']) `
             -Cmdlet 'Set-AntiPhishPolicy' -Identity $p -Soll ([ordered]@{
                 PhishThresholdLevel = $B['PhishThresholdLevel']
             })
 
-        Invoke-Setting -Id 'IMP-01' -Description 'Eigene Domänen gegen Impersonation schützen' `
+        Invoke-Setting -Id 'IMP-01' -Description (Get-ToolText 'Eigene Domänen gegen Impersonation schützen' 'Protect own domains against impersonation') `
             -Cmdlet 'Set-AntiPhishPolicy' -Identity $p -Soll ([ordered]@{
                 EnableOrganizationDomainsProtection = $true
                 TargetedDomainProtectionAction      = $B['ImpersonationAction']
@@ -1071,17 +1077,17 @@ if (-not (Test-SectionSkipped 'Impersonation')) {
             })
 
         if ($ProtectedDomains.Count -gt 0) {
-            Invoke-Setting -Id 'IMP-02' -Description ('Fremd-Domänen schützen (' + $ProtectedDomains.Count + ')') `
+            Invoke-Setting -Id 'IMP-02' -Description ((Get-ToolText 'Fremd-Domänen schützen (' 'Protect external domains (') + $ProtectedDomains.Count + ')') `
                 -Cmdlet 'Set-AntiPhishPolicy' -Identity $p -Soll ([ordered]@{
                     EnableTargetedDomainsProtection = $true
                     TargetedDomainsToProtect        = @{ Add = $ProtectedDomains }
                 })
         } else {
-            Write-Log '   IMP-02 übersprungen: keine -ProtectedDomains angegeben.' 'DarkGray'
+            Write-Log (Get-ToolText '   IMP-02 übersprungen: keine -ProtectedDomains angegeben.' '   IMP-02 skipped: no -ProtectedDomains specified.') 'DarkGray'
         }
 
         if ($ProtectedUsers.Count -gt 0) {
-            Invoke-Setting -Id 'IMP-03' -Description ('Benutzer schützen (' + $ProtectedUsers.Count + ')') `
+            Invoke-Setting -Id 'IMP-03' -Description ((Get-ToolText 'Benutzer schützen (' 'Protect users (') + $ProtectedUsers.Count + ')') `
                 -Cmdlet 'Set-AntiPhishPolicy' -Identity $p -Soll ([ordered]@{
                     EnableTargetedUserProtection = $true
                     TargetedUsersToProtect       = @{ Add = $ProtectedUsers }
@@ -1089,18 +1095,18 @@ if (-not (Test-SectionSkipped 'Impersonation')) {
                     TargetedUserQuarantineTag    = $B['SpamQuarantineTag']
                 })
         } else {
-            Write-Log '   IMP-03 übersprungen: keine -ProtectedUsers angegeben.' 'DarkYellow'
+            Write-Log (Get-ToolText '   IMP-03 übersprungen: keine -ProtectedUsers angegeben.' '   IMP-03 skipped: no -ProtectedUsers specified.') 'DarkYellow'
             Write-Log '   Format: -ProtectedUsers @("Max Mustermann;max@contoso.com")' 'DarkGray'
         }
 
-        Invoke-Setting -Id 'IMP-05' -Description 'Mailbox Intelligence inklusive eigener Aktion' `
+        Invoke-Setting -Id 'IMP-05' -Description (Get-ToolText 'Mailbox Intelligence inklusive eigener Aktion' 'Mailbox intelligence including its own action') `
             -Cmdlet 'Set-AntiPhishPolicy' -Identity $p -Soll ([ordered]@{
                 EnableMailboxIntelligence           = $true
                 EnableMailboxIntelligenceProtection = $true
                 MailboxIntelligenceProtectionAction = $B['MailboxIntelligenceAction']
             })
 
-        Invoke-Setting -Id 'IMP-06' -Description 'Impersonation Safety Tips' `
+        Invoke-Setting -Id 'IMP-06' -Description (Get-ToolText 'Impersonation Safety Tips' 'Impersonation safety tips') `
             -Cmdlet 'Set-AntiPhishPolicy' -Identity $p -Soll ([ordered]@{
                 EnableSimilarUsersSafetyTips      = $true
                 EnableSimilarDomainsSafetyTips    = $true
@@ -1108,7 +1114,7 @@ if (-not (Test-SectionSkipped 'Impersonation')) {
             })
 
         if (Test-CommandAvailable 'Set-EmailTenantSettings') {
-            Invoke-Setting -Id 'IMP-08' -Description 'Priority Account Protection (Defender P2)' `
+            Invoke-Setting -Id 'IMP-08' -Description (Get-ToolText 'Priority Account Protection (Defender P2)' 'Priority account protection (Defender P2)') `
                 -Cmdlet 'Set-EmailTenantSettings' -Soll ([ordered]@{
                     EnablePriorityAccountProtection = $true
                 })
@@ -1125,7 +1131,7 @@ if (-not (Test-SectionSkipped 'AntiMalware')) {
 
     $p = $MalwareFilterPolicy
 
-    Invoke-Setting -Id 'AMW-01..04' -Description 'Dateityp-Filter, ZAP und Quarantäne-Policy' `
+    Invoke-Setting -Id 'AMW-01..04' -Description (Get-ToolText 'Dateityp-Filter, ZAP und Quarantäne-Policy' 'File type filter, ZAP and quarantine policy') `
         -Cmdlet 'Set-MalwareFilterPolicy' -Identity $p -Soll ([ordered]@{
             EnableFileFilter = $true
             FileTypeAction   = 'Reject'
@@ -1133,9 +1139,9 @@ if (-not (Test-SectionSkipped 'AntiMalware')) {
             QuarantineTag    = 'AdminOnlyAccessPolicy'
         })
 
-    Write-Log '   Hinweis AMW-01: Die Dateityp-Liste wird NICHT verändert.' 'DarkYellow'
-    Write-Log '   Microsoft dokumentiert keine empfohlene Erweiterung - jede Ergänzung ist eine' 'DarkYellow'
-    Write-Log '   eigene Entscheidung und sollte vorher im Threat Explorer gemessen werden.' 'DarkYellow'
+    Write-Log (Get-ToolText '   Hinweis AMW-01: Die Dateityp-Liste wird NICHT verändert.' '   Note AMW-01: the file type list is NOT changed.') 'DarkYellow'
+    Write-Log (Get-ToolText '   Microsoft dokumentiert keine empfohlene Erweiterung - jede Ergänzung ist eine' '   Microsoft documents no recommended extension - every addition is your own') 'DarkYellow'
+    Write-Log (Get-ToolText '   eigene Entscheidung und sollte vorher im Threat Explorer gemessen werden.' '   decision and should be measured in the Threat Explorer first.') 'DarkYellow'
 }
 
 # ===================================================================================
@@ -1146,15 +1152,15 @@ if (-not (Test-SectionSkipped 'SafeLinks')) {
     Write-Section 'SL  Safe Links (Defender P1+)'
 
     if ([string]::IsNullOrWhiteSpace($SafeLinksPolicy)) {
-        Write-Log '   Übersprungen: kein -SafeLinksPolicy angegeben.' 'DarkGray'
-        Write-Log '   Vorhandene Policies anzeigen: Get-SafeLinksPolicy | Format-Table Name' 'DarkGray'
+        Write-Log (Get-ToolText '   Übersprungen: kein -SafeLinksPolicy angegeben.' '   Skipped: no -SafeLinksPolicy specified.') 'DarkGray'
+        Write-Log (Get-ToolText '   Vorhandene Policies anzeigen: Get-SafeLinksPolicy | Format-Table Name' '   Show existing policies: Get-SafeLinksPolicy | Format-Table Name') 'DarkGray'
     }
     elseif (-not (Test-CommandAvailable 'Set-SafeLinksPolicy')) {
-        Write-Log '   Übersprungen: Set-SafeLinksPolicy nicht verfügbar (Defender-Lizenz oder Rolle fehlt).' 'DarkGray'
+        Write-Log (Get-ToolText '   Übersprungen: Set-SafeLinksPolicy nicht verfügbar (Defender-Lizenz oder Rolle fehlt).' '   Skipped: Set-SafeLinksPolicy not available (Defender license or role missing).') 'DarkGray'
     }
     else {
         $p = $SafeLinksPolicy
-        Invoke-Setting -Id 'SL-01..05' -Description 'Safe-Links-Kernschalter' `
+        Invoke-Setting -Id 'SL-01..05' -Description (Get-ToolText 'Safe-Links-Kernschalter' 'Safe Links core switches') `
             -Cmdlet 'Set-SafeLinksPolicy' -Identity $p -Soll ([ordered]@{
                 EnableSafeLinksForEmail  = $true
                 EnableSafeLinksForTeams  = $true
@@ -1167,7 +1173,7 @@ if (-not (Test-SectionSkipped 'SafeLinks')) {
                 DisableUrlRewrite        = $false
             })
 
-        Invoke-Setting -Id 'SL-07' -Description 'Organisationsbranding auf den Warnseiten' `
+        Invoke-Setting -Id 'SL-07' -Description (Get-ToolText 'Organisationsbranding auf den Warnseiten' 'Organization branding on the warning pages') `
             -Cmdlet 'Set-SafeLinksPolicy' -Identity $p -Soll ([ordered]@{
                 EnableOrganizationBranding = $true
             })
@@ -1182,12 +1188,12 @@ if (-not (Test-SectionSkipped 'SafeAttachments')) {
     Write-Section 'SA  Safe Attachments (Defender P1+)'
 
     if (-not (Test-CommandAvailable 'Set-SafeAttachmentPolicy')) {
-        Write-Log '   Übersprungen: Set-SafeAttachmentPolicy nicht verfügbar (Defender-Lizenz oder Rolle fehlt).' 'DarkGray'
+        Write-Log (Get-ToolText '   Übersprungen: Set-SafeAttachmentPolicy nicht verfügbar (Defender-Lizenz oder Rolle fehlt).' '   Skipped: Set-SafeAttachmentPolicy not available (Defender license or role missing).') 'DarkGray'
     }
     else {
         if (-not [string]::IsNullOrWhiteSpace($SafeAttachmentPolicy)) {
             $p = $SafeAttachmentPolicy
-            Invoke-Setting -Id 'SA-01' -Description 'Safe Attachments aktivieren, Aktion Block' `
+            Invoke-Setting -Id 'SA-01' -Description (Get-ToolText 'Safe Attachments aktivieren, Aktion Block' 'Enable Safe Attachments, action Block') `
                 -Cmdlet 'Set-SafeAttachmentPolicy' -Identity $p -Soll ([ordered]@{
                     Enable        = $true
                     Action        = 'Block'
@@ -1195,19 +1201,19 @@ if (-not (Test-SectionSkipped 'SafeAttachments')) {
                     Redirect      = $false
                 })
         } else {
-            Write-Log '   SA-01 übersprungen: kein -SafeAttachmentPolicy angegeben.' 'DarkGray'
+            Write-Log (Get-ToolText '   SA-01 übersprungen: kein -SafeAttachmentPolicy angegeben.' '   SA-01 skipped: no -SafeAttachmentPolicy specified.') 'DarkGray'
         }
 
         if (Test-CommandAvailable 'Set-AtpPolicyForO365') {
-            Invoke-Setting -Id 'SA-03' -Description 'Safe Attachments für SharePoint, OneDrive und Teams' `
+            Invoke-Setting -Id 'SA-03' -Description (Get-ToolText 'Safe Attachments für SharePoint, OneDrive und Teams' 'Safe Attachments for SharePoint, OneDrive and Teams') `
                 -Cmdlet 'Set-AtpPolicyForO365' -Identity 'Default' -Soll ([ordered]@{
                     EnableATPForSPOTeamsODB = $true
                 })
 
-            Write-Log '   Hinweis SA-03: Zusätzlich nötig, damit erkannte Dateien nicht heruntergeladen' 'DarkYellow'
-            Write-Log '   werden können (SharePoint Online Management Shell):' 'DarkYellow'
+            Write-Log (Get-ToolText '   Hinweis SA-03: Zusätzlich nötig, damit erkannte Dateien nicht heruntergeladen' '   Note SA-03: additionally needed so that detected files cannot be') 'DarkYellow'
+            Write-Log (Get-ToolText '   werden können (SharePoint Online Management Shell):' '   downloaded (SharePoint Online Management Shell):') 'DarkYellow'
             Write-Log '   Set-SPOTenant -DisallowInfectedFileDownload $true' 'DarkGray'
-            Write-Log '   Hinweis SA-04: Safe Documents braucht M365 E5 bzw. E5 Security - hier nicht gesetzt.' 'DarkYellow'
+            Write-Log (Get-ToolText '   Hinweis SA-04: Safe Documents braucht M365 E5 bzw. E5 Security - hier nicht gesetzt.' '   Note SA-04: Safe Documents needs M365 E5 or E5 Security - not set here.') 'DarkYellow'
         }
     }
 }
@@ -1217,20 +1223,20 @@ if (-not (Test-SectionSkipped 'SafeAttachments')) {
 # ===================================================================================
 
 if (-not (Test-SectionSkipped 'Quarantine')) {
-    Write-Section 'QUA  Quarantäne-Benachrichtigungen'
+    Write-Section (Get-ToolText 'QUA  Quarantäne-Benachrichtigungen' 'QUA  Quarantine notifications')
 
-    Invoke-Setting -Id 'QUA-03' -Description ('Benachrichtigungsfrequenz auf ' + $B['NotificationFrequency']) `
+    Invoke-Setting -Id 'QUA-03' -Description ((Get-ToolText 'Benachrichtigungsfrequenz auf ' 'Notification frequency to ') + $B['NotificationFrequency']) `
         -Cmdlet 'Set-QuarantinePolicy' -Soll ([ordered]@{
             EndUserSpamNotificationFrequency = $B['NotificationFrequency']
         }) -Action {
             $global = @(Get-QuarantinePolicy -QuarantinePolicyType GlobalQuarantinePolicy)
-            if ($global.Count -eq 0) { throw 'Globale Quarantäne-Policy nicht gefunden, nichts gesetzt.' }
+            if ($global.Count -eq 0) { throw (Get-ToolText 'Globale Quarantäne-Policy nicht gefunden, nichts gesetzt.' 'Global quarantine policy not found, nothing was set.') }
             $global | Set-QuarantinePolicy -EndUserSpamNotificationFrequency $B['NotificationFrequency']
         }
 
-    Write-Log '   Hinweis QUA-04: Branding und eigene Absenderadresse werden nicht automatisch gesetzt,' 'DarkYellow'
-    Write-Log '   weil sie ein konfiguriertes M365-Organisationsdesign und eine gültige interne' 'DarkYellow'
-    Write-Log '   Absenderadresse voraussetzen. Manuell:' 'DarkYellow'
+    Write-Log (Get-ToolText '   Hinweis QUA-04: Branding und eigene Absenderadresse werden nicht automatisch gesetzt,' '   Note QUA-04: branding and a custom sender address are not set automatically,') 'DarkYellow'
+    Write-Log (Get-ToolText '   weil sie ein konfiguriertes M365-Organisationsdesign und eine gültige interne' '   because they require a configured M365 organization theme and a valid internal') 'DarkYellow'
+    Write-Log (Get-ToolText '   Absenderadresse voraussetzen. Manuell:' '   sender address. Manually:') 'DarkYellow'
     Write-Log '   Get-QuarantinePolicy -QuarantinePolicyType GlobalQuarantinePolicy | Set-QuarantinePolicy -OrganizationBrandingEnabled $true -EndUserSpamNotificationCustomFromAddress "quarantaene@contoso.com"' 'DarkGray'
 }
 
@@ -1239,14 +1245,14 @@ if (-not (Test-SectionSkipped 'Quarantine')) {
 # ===================================================================================
 
 if (-not (Test-SectionSkipped 'ExternalTag')) {
-    Write-Section 'EXT  Kennzeichnung externer E-Mails'
+    Write-Section (Get-ToolText 'EXT  Kennzeichnung externer E-Mails' 'EXT  External email tagging')
 
-    Invoke-Setting -Id 'EXT-01' -Description 'Natives External-Tag aktivieren' `
+    Invoke-Setting -Id 'EXT-01' -Description (Get-ToolText 'Natives External-Tag aktivieren' 'Enable the native external tag') `
         -Cmdlet 'Set-ExternalInOutlook' -Soll ([ordered]@{
             Enabled = $true
         })
 
-    Write-Log '   Hinweis: Wirksam nach 24 bis 48 Stunden, nur für neu eingehende Nachrichten.' 'DarkGray'
+    Write-Log (Get-ToolText '   Hinweis: Wirksam nach 24 bis 48 Stunden, nur für neu eingehende Nachrichten.' '   Note: effective after 24 to 48 hours, only for newly incoming messages.') 'DarkGray'
 }
 
 } # Ende $script:Abschnitte
@@ -1256,10 +1262,10 @@ $Execute = $false
 . $script:Abschnitte
 
 if ($umsetzen -and $script:Failed -gt 0) {
-    Write-Log (' Abbruch: ' + $script:Failed + ' Fehler beim Lesen, siehe oben. Es wurde nichts geändert.') 'Red'
-    Write-Log ' Ursache beheben oder den Abschnitt mit -SkipSections auslassen.' 'Yellow'
+    Write-Log ((Get-ToolText ' Abbruch: ' ' Aborted: ') + $script:Failed + (Get-ToolText ' Fehler beim Lesen, siehe oben. Es wurde nichts geändert.' ' read errors, see above. Nothing was changed.')) 'Red'
+    Write-Log (Get-ToolText ' Ursache beheben oder den Abschnitt mit -SkipSections auslassen.' ' Fix the cause or skip the section with -SkipSections.') 'Yellow'
     Wait-ToolWindow
-    throw 'Der Ist-Zustand ist nicht vollständig lesbar, es wurde nichts geändert.'
+    throw (Get-ToolText 'Der Ist-Zustand ist nicht vollständig lesbar, es wurde nichts geändert.' 'The current state is not fully readable, nothing was changed.')
 }
 
 $script:Sicherung = ''
@@ -1267,23 +1273,23 @@ if ($umsetzen -and $script:Planned.Count -gt 0) {
     $org = $script:Organisation
     $konto = [string](Get-SafeProperty $existing 'UserPrincipalName')
     Write-Host ''
-    Write-Log (' Zu ändern: ' + $script:Anders + ' Einstellungen, siehe oben. Schon passend: ' + $script:Passend + '.') 'White'
-    Write-Host (' Vor der ersten Änderung werden die jetzigen Werte gesichert in ' + (Split-Path $LogFile -Parent)) -ForegroundColor White
-    $frage = ' Jetzt ändern in ' + $org + ' (Konto ' + $konto + ', Profil ' + $BaselineProfile + ')?'
+    Write-Log ((Get-ToolText ' Zu ändern: ' ' To change: ') + $script:Anders + (Get-ToolText ' Einstellungen, siehe oben. Schon passend: ' ' settings, see above. Already fine: ') + $script:Passend + '.') 'White'
+    Write-Host ((Get-ToolText ' Vor der ersten Änderung werden die jetzigen Werte gesichert in ' ' Before the first change the current values are backed up in ') + (Split-Path $LogFile -Parent)) -ForegroundColor White
+    $frage = (Get-ToolText ' Jetzt ändern in ' ' Change now in ') + $org + (Get-ToolText ' (Konto ' ' (account ') + $konto + (Get-ToolText ', Profil ' ', profile ') + $BaselineProfile + ')?'
     if (-not (Read-ToolYesNo -Prompt $frage)) {
-        Write-Log ' Abgebrochen, es wurde nichts geändert.' 'Yellow'
+        Write-Log (Get-ToolText ' Abgebrochen, es wurde nichts geändert.' ' Cancelled, nothing was changed.') 'Yellow'
         Wait-ToolWindow
         return
     }
-    Write-Log (' Bestätigt für ' + $org) 'White'
+    Write-Log ((Get-ToolText ' Bestätigt für ' ' Confirmed for ') + $org) 'White'
     try { $script:Sicherung = Save-SettingBackup -Organisation $org -Tenant ([string](Get-SafeProperty $existing 'TenantID')) -Konto $konto }
     catch {
-        Write-Log (' Abbruch, die Sicherung ist gescheitert. Es wurde nichts geändert: ' + $_.Exception.Message) 'Red'
-        Write-Log ' Ein anderer Ordner geht mit -LogFile, die Sicherung liegt immer neben dem Protokoll.' 'Yellow'
+        Write-Log ((Get-ToolText ' Abbruch, die Sicherung ist gescheitert. Es wurde nichts geändert: ' ' Aborted, the backup failed. Nothing was changed: ') + $_.Exception.Message) 'Red'
+        Write-Log (Get-ToolText ' Ein anderer Ordner geht mit -LogFile, die Sicherung liegt immer neben dem Protokoll.' ' A different folder works with -LogFile; the backup always sits next to the log.') 'Yellow'
         Wait-ToolWindow
         throw
     }
-    Write-Log (' Sicherung : ' + $script:Sicherung) 'Green'
+    Write-Log ((Get-ToolText ' Sicherung : ' ' Backup    : ') + $script:Sicherung) 'Green'
     $script:Planned.Clear(); $script:Applied = 0; $script:Failed = 0; $script:Skipped = 0; $script:Passend = 0; $script:Anders = 0
     $Execute = $true
     . $script:Abschnitte
@@ -1296,38 +1302,38 @@ if ($umsetzen -and $script:Planned.Count -gt 0) {
 Write-Host ''
 Write-Host '-------------------------------------------------------------' -ForegroundColor White
 if ($Execute) {
-    Write-Log (' Umgesetzt : ' + $script:Applied) 'Green'
-    Write-Log (' Fehler    : ' + $script:Failed)  $(if ($script:Failed -gt 0) { 'Red' } else { 'Green' })
-    Write-Log (' Schon passend: ' + $script:Passend + ' Einstellungen') 'Gray'
-    Write-Log (' Sicherung : ' + $script:Sicherung + '  (Rückweg: README, Abschnitt "Zurück zum alten Stand")') 'White'
+    Write-Log ((Get-ToolText ' Umgesetzt : ' ' Applied   : ') + $script:Applied) 'Green'
+    Write-Log ((Get-ToolText ' Fehler    : ' ' Errors    : ') + $script:Failed)  $(if ($script:Failed -gt 0) { 'Red' } else { 'Green' })
+    Write-Log ((Get-ToolText ' Schon passend: ' ' Already fine: ') + $script:Passend + (Get-ToolText ' Einstellungen' ' settings')) 'Gray'
+    Write-Log ((Get-ToolText ' Sicherung : ' ' Backup    : ') + $script:Sicherung + (Get-ToolText '  (Rückweg: README, Abschnitt "Zurück zum alten Stand")' '  (how to revert: README, section "Zurück zum alten Stand")')) 'White'
 } else {
-    Write-Log (' Geplante Änderungen: ' + $script:Anders + ' Einstellungen in ' + $script:Planned.Count + ' Schritten') 'Yellow'
-    Write-Log (' Schon passend      : ' + $script:Passend + ' Einstellungen') 'Gray'
-    if ($script:Failed -gt 0) { Write-Log (' Fehler beim Lesen   : ' + $script:Failed + ' - die Vorschau ist unvollständig') 'Red' }
-    if ($script:Planned.Count -eq 0 -and $script:Failed -eq 0 -and $script:Verwaltet.Count) { Write-Log ' An den übrigen Policies gibt es nichts zu ändern.' 'Yellow' }
-    elseif ($script:Planned.Count -eq 0 -and $script:Failed -eq 0) { Write-Log ' Alles passt schon, es gibt nichts zu ändern.' 'Green' }
-    else { Write-Log ' Es wurde NICHTS geändert. Zur Umsetzung mit -Execute erneut ausführen.' 'Yellow' }
+    Write-Log ((Get-ToolText ' Geplante Änderungen: ' ' Planned changes    : ') + $script:Anders + (Get-ToolText ' Einstellungen in ' ' settings in ') + $script:Planned.Count + (Get-ToolText ' Schritten' ' steps')) 'Yellow'
+    Write-Log ((Get-ToolText ' Schon passend      : ' ' Already fine       : ') + $script:Passend + (Get-ToolText ' Einstellungen' ' settings')) 'Gray'
+    if ($script:Failed -gt 0) { Write-Log ((Get-ToolText ' Fehler beim Lesen   : ' ' Read errors         : ') + $script:Failed + (Get-ToolText ' - die Vorschau ist unvollständig' ' - the preview is incomplete')) 'Red' }
+    if ($script:Planned.Count -eq 0 -and $script:Failed -eq 0 -and $script:Verwaltet.Count) { Write-Log (Get-ToolText ' An den übrigen Policies gibt es nichts zu ändern.' ' There is nothing to change on the remaining policies.') 'Yellow' }
+    elseif ($script:Planned.Count -eq 0 -and $script:Failed -eq 0) { Write-Log (Get-ToolText ' Alles passt schon, es gibt nichts zu ändern.' ' Everything already fits, there is nothing to change.') 'Green' }
+    else { Write-Log (Get-ToolText ' Es wurde NICHTS geändert. Zur Umsetzung mit -Execute erneut ausführen.' ' NOTHING was changed. Run again with -Execute to apply.') 'Yellow' }
 }
-if ($script:Verwaltet.Count) { Write-Log (' Ausgelassen: ' + $script:Verwaltet.Count + ' von Microsoft verwaltete Policies, siehe oben') 'Yellow' }
-Write-Log (' Protokoll : ' + $LogFile) 'White'
+if ($script:Verwaltet.Count) { Write-Log ((Get-ToolText ' Ausgelassen: ' ' Skipped: ') + $script:Verwaltet.Count + (Get-ToolText ' von Microsoft verwaltete Policies, siehe oben' ' Microsoft-managed policies, see above')) 'Yellow' }
+Write-Log ((Get-ToolText ' Protokoll : ' ' Log file  : ') + $LogFile) 'White'
 Write-Host '-------------------------------------------------------------' -ForegroundColor White
 
 Write-Host ''
-Write-Host ' Nicht automatisiert - bewusst manuell zu entscheiden:' -ForegroundColor White
-Write-Host '   ASI-10  Allow-Listen der Anti-Spam-Policy leeren'          -ForegroundColor Gray
-Write-Host '   CF-01   IP Allow List bereinigen'                          -ForegroundColor Gray
-Write-Host '   TABL    Bestehende Allow- und Spoof-Einträge durchsehen'  -ForegroundColor Gray
-Write-Host '   ADV-03  Transportregeln mit Filter-Bypass abbauen'         -ForegroundColor Gray
-Write-Host '   EF-01   Enhanced Filtering, wenn ein Gateway vor EOP steht'-ForegroundColor Gray
-Write-Host '   AUTH    SPF, DKIM und DMARC im DNS'                        -ForegroundColor Gray
-Write-Host '   ASO-08  Versand aus der onmicrosoft.com-Domäne ablösen'      -ForegroundColor Gray
-Write-Host '   HYB-10  Accepted-Domain-Typ prüfen (DBEB)'                  -ForegroundColor Gray
-Write-Host '   VER     Wirksamkeit nachweisen (EICAR, Spoof-Test, Header)'   -ForegroundColor Gray
-Write-Host '   HYB     On-Premises- und Firewall-Themen'                  -ForegroundColor Gray
+Write-Host (Get-ToolText ' Nicht automatisiert - bewusst manuell zu entscheiden:' ' Not automated - deliberately to be decided by hand:') -ForegroundColor White
+Write-Host (Get-ToolText '   ASI-10  Allow-Listen der Anti-Spam-Policy leeren' '   ASI-10  Clear the allow lists of the anti-spam policy')          -ForegroundColor Gray
+Write-Host (Get-ToolText '   CF-01   IP Allow List bereinigen' '   CF-01   Clean up the IP allow list')                          -ForegroundColor Gray
+Write-Host (Get-ToolText '   TABL    Bestehende Allow- und Spoof-Einträge durchsehen' '   TABL    Review existing allow and spoof entries')  -ForegroundColor Gray
+Write-Host (Get-ToolText '   ADV-03  Transportregeln mit Filter-Bypass abbauen' '   ADV-03  Remove transport rules with a filter bypass')         -ForegroundColor Gray
+Write-Host (Get-ToolText '   EF-01   Enhanced Filtering, wenn ein Gateway vor EOP steht' '   EF-01   Enhanced filtering if a gateway sits in front of EOP') -ForegroundColor Gray
+Write-Host (Get-ToolText '   AUTH    SPF, DKIM und DMARC im DNS' '   AUTH    SPF, DKIM and DMARC in DNS')                        -ForegroundColor Gray
+Write-Host (Get-ToolText '   ASO-08  Versand aus der onmicrosoft.com-Domäne ablösen' '   ASO-08  Move sending away from the onmicrosoft.com domain')      -ForegroundColor Gray
+Write-Host (Get-ToolText '   HYB-10  Accepted-Domain-Typ prüfen (DBEB)' '   HYB-10  Check the accepted domain type (DBEB)')                  -ForegroundColor Gray
+Write-Host (Get-ToolText '   VER     Wirksamkeit nachweisen (EICAR, Spoof-Test, Header)' '   VER     Prove effectiveness (EICAR, spoof test, headers)')   -ForegroundColor Gray
+Write-Host (Get-ToolText '   HYB     On-Premises- und Firewall-Themen' '   HYB     On-premises and firewall topics')                  -ForegroundColor Gray
 Write-Host ''
 
 if ($script:Fragen) {
-    Write-Host ' Zum Umsetzen (fragt vor der ersten Änderung nach):' -ForegroundColor White
+    Write-Host (Get-ToolText ' Zum Umsetzen (fragt vor der ersten Änderung nach):' ' To apply (asks before the first change):') -ForegroundColor White
     Write-Host ('   ' + (Get-NextCommand)) -ForegroundColor Cyan
     Write-Host ''
 }
