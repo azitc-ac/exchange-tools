@@ -40,7 +40,8 @@ $text = [IO.File]::ReadAllText($Skript, [Text.Encoding]::UTF8)
 $kopietext = $text.Replace('function Test-ToolInteractive {', 'function Test-ToolInteractive { return [bool]$global:Tm.Bediener').
     Replace('$null = Install-ToolModule -Name Microsoft.Graph.Authentication', '$global:Tm.Modul++').
     Replace('Add-Type -Path $dll', '').Replace('if (-not $dll) { $dll = Install-EwsManagedApi', 'if (-not $dll) { $dll = "attrappe" }; if ($false) { $dll = Install-EwsManagedApi').
-    Replace('Microsoft.Exchange.WebServices.Data.', 'Ews').Replace('# <prolog:start v1', "$klassen`n# <prolog:start v1")
+    Replace('Microsoft.Exchange.WebServices.Data.', 'Ews').Replace('# <prolog:start v1', "$klassen`n# <prolog:start v1").
+    Replace('$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq ''de'') { ''de'' } else { ''en'' })', '$script:ToolLanguage = ''de''')
 $ordner = Join-Path ([IO.Path]::GetTempPath()) ('tmf-{0}' -f [guid]::NewGuid())
 $null = New-Item -ItemType Directory $ordner
 $kopie = Join-Path $ordner 'Populate-TestMailbox.ps1'
@@ -103,6 +104,17 @@ try {
     Check "Autodiscover scheitert: Meldung nennt -EwsUrl, keine Frage ($fehler)" ($fehler -match '-EwsUrl' -and $global:Tm.Fragen.Count -eq 0)
     Lauf @{} -Bediener -Antworten '1', '1', 'a@contoso.example', '1', '1', 'https://ex01.contoso.example/EWS/Exchange.asmx'
     Check "Autodiscover scheitert in der Abfrage: Adresse wird erfragt ($fehler)" ($fehler -eq 'GEBUNDEN')
+
+    # Zweisprachigkeit: auf englischer Anzeigesprache wechselt die ganze Ausgabe mit. Dieselbe
+    # Kopie, nur die Sprachzeile auf 'en' umgestellt - der Hauptlauf muss dann englisch melden.
+    $kopieEn = Join-Path $ordner 'Populate-TestMailbox.en.ps1'
+    [IO.File]::WriteAllText($kopieEn, $kopietext.Replace("`$script:ToolLanguage = 'de'", "`$script:ToolLanguage = 'en'"), (New-Object Text.UTF8Encoding $true))
+    $kopieDe = $kopie; $kopie = $kopieEn
+    Lauf $menge -Bediener
+    $kopie = $kopieDe
+    Check "Englisch: der Hauptlauf meldet englisch, nicht deutsch ($fehler)" (
+        $global:Tm.Angelegt -eq 4 -and $aus -match 'Target: eva@contoso\.example' -and $aus -match 'Mode: Graph, delegated' -and
+        $aus -match 'Delete again with:' -and $aus -notmatch 'Ziel:' -and $aus -notmatch 'Wieder löschen mit:')
 } finally {
     'Import-Module', 'Get-MgContext', 'Read-Host', 'Invoke-MgGraphRequest', 'Invoke-RestMethod' | ForEach-Object { Remove-Item "function:global:$_" -ErrorAction SilentlyContinue }
     Remove-Item $ordner -Recurse -Force

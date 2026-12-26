@@ -101,10 +101,11 @@ param(
     [securestring]$ClientSecret
 )
 
-$script:Version = '1.1.0'
+$script:Version = '1.2.0'
 
 # Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
-$script:ToolLanguage = 'de'
+# Sprache automatisch aus der Windows-Anzeigesprache: Deutsch auf deutschem Windows, sonst Englisch.
+$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'de') { 'de' } else { 'en' })
 $script:ToolIsGui    = $false
 # <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
 #                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
@@ -242,6 +243,10 @@ function Wait-ToolWindow {
 
 $ErrorActionPreference = 'Stop'
 
+# Titelzeile des Konsolenfensters: Werkzeugname in der gewählten Sprache plus Blog-Adresse.
+$script:BlogUrl = 'https://blog.zarenko.net'
+try { $Host.UI.RawUI.WindowTitle = (Get-ToolText 'Testpostfach füllen' 'Populate test mailbox') + "  -  $script:BlogUrl" } catch { }
+
 function Wait-RunEnd {
     # Hält das Fenster nach "Mit PowerShell ausführen" offen. PowerShell selbst zeigt einen Fehler erst nach
     # dem Warten, wenn sich das Fenster schließt, deshalb steht er schon davor da.
@@ -303,51 +308,58 @@ function Format-ToolCommand {
     return (@(".\$Script") + @($parts)) -join ' '
 }
 
-$pruefAdresse = { param($v) if ($v -notmatch '^[^@\s]+@[^@\s]+\.[^@\s]+$') { 'Bitte eine Mailadresse wie test.user@contoso.com.' } }
-$pruefGuid    = { param($v) $g = [guid]::Empty; if (-not [guid]::TryParse($v, [ref]$g)) { 'Bitte eine GUID wie 00000000-0000-0000-0000-000000000000.' } }
-$pruefZahl    = { param($v) if ($v -notmatch '^[1-9]\d{0,4}$') { 'Bitte eine ganze Zahl ab 1.' } }
+$pruefAdresse = { param($v) if ($v -notmatch '^[^@\s]+@[^@\s]+\.[^@\s]+$') { Get-ToolText 'Bitte eine Mailadresse wie test.user@contoso.com.' 'Please enter a mail address such as test.user@contoso.com.' } }
+$pruefGuid    = { param($v) $g = [guid]::Empty; if (-not [guid]::TryParse($v, [ref]$g)) { Get-ToolText 'Bitte eine GUID wie 00000000-0000-0000-0000-000000000000.' 'Please enter a GUID such as 00000000-0000-0000-0000-000000000000.' } }
+$pruefZahl    = { param($v) if ($v -notmatch '^[1-9]\d{0,4}$') { Get-ToolText 'Bitte eine ganze Zahl ab 1.' 'Please enter a whole number of 1 or more.' } }
 
 function Read-FillerCall {
     # Fragt ab, was gebraucht wird, und gibt die Parameter für den eigentlichen Aufruf zurück.
     $call = [ordered]@{}
-    $weg = (Read-ToolChoice -Prompt 'Was soll geschehen?' -Options 'Postfach mit Testnachrichten füllen', 'Testnachrichten dieses Skripts wieder löschen') -eq 1
-    $wo = Read-ToolChoice -Prompt 'Wo liegt das Postfach?' -Options @(
-        'Exchange Server'
-        'Exchange Online, mein eigenes Postfach (Anmeldung im Browser)'
-        'Exchange Online, anderes Postfach (eigene App-Registrierung mit Mail.ReadWrite)')
-    if ($wo -ne 1) { $call['TargetMailbox'] = Read-ToolValue -Prompt 'Adresse des Postfachs' -Check $pruefAdresse }
+    $weg = (Read-ToolChoice -Prompt (Get-ToolText 'Was soll geschehen?' 'What should happen?') -Options `
+        (Get-ToolText 'Postfach mit Testnachrichten füllen' 'Fill the mailbox with test messages'),
+        (Get-ToolText 'Testnachrichten dieses Skripts wieder löschen' 'Delete this script''s test messages again')) -eq 1
+    $wo = Read-ToolChoice -Prompt (Get-ToolText 'Wo liegt das Postfach?' 'Where is the mailbox?') -Options @(
+        (Get-ToolText 'Exchange Server' 'Exchange Server')
+        (Get-ToolText 'Exchange Online, mein eigenes Postfach (Anmeldung im Browser)' 'Exchange Online, my own mailbox (sign in via browser)')
+        (Get-ToolText 'Exchange Online, anderes Postfach (eigene App-Registrierung mit Mail.ReadWrite)' 'Exchange Online, another mailbox (your own app registration with Mail.ReadWrite)'))
+    if ($wo -ne 1) { $call['TargetMailbox'] = Read-ToolValue -Prompt (Get-ToolText 'Adresse des Postfachs' 'Mailbox address') -Check $pruefAdresse }
     if ($wo -eq 1) { $call['Delegated'] = $true }
     if ($wo -eq 2) {
         $call['Online']   = $true
-        $call['TenantId'] = Read-ToolValue -Prompt 'Tenant-ID (Verzeichnis-ID)' -Check $pruefGuid
-        $call['ClientId'] = Read-ToolValue -Prompt 'Client-ID (Anwendungs-ID)' -Check $pruefGuid
+        $call['TenantId'] = Read-ToolValue -Prompt (Get-ToolText 'Tenant-ID (Verzeichnis-ID)' 'Tenant ID (directory ID)') -Check $pruefGuid
+        $call['ClientId'] = Read-ToolValue -Prompt (Get-ToolText 'Client-ID (Anwendungs-ID)' 'Client ID (application ID)') -Check $pruefGuid
     }
     if (-not $weg) {
         $tage = 7; $jeTag = 3; $groesseText = '100KB'
-        switch (Read-ToolChoice -Prompt 'Wie viel?' -Options @(
-                'Klein, zum Ausprobieren: 7 Tage mit je 3 Nachrichten zu 100 KB (2 MB)'
-                'Aufbewahrungsrichtlinien: 400 Tage mit je 1 Nachricht zu 50 KB (20 MB)'
-                'Kontingent: 30 Tage, Gesamtmenge wählbar'
-                'Eigene Werte')) {
+        switch (Read-ToolChoice -Prompt (Get-ToolText 'Wie viel?' 'How much?') -Options @(
+                (Get-ToolText 'Klein, zum Ausprobieren: 7 Tage mit je 3 Nachrichten zu 100 KB (2 MB)' 'Small, to try it out: 7 days with 3 messages of 100 KB each (2 MB)')
+                (Get-ToolText 'Aufbewahrungsrichtlinien: 400 Tage mit je 1 Nachricht zu 50 KB (20 MB)' 'Retention policies: 400 days with 1 message of 50 KB each (20 MB)')
+                (Get-ToolText 'Kontingent: 30 Tage, Gesamtmenge wählbar' 'Quota: 30 days, total amount selectable')
+                (Get-ToolText 'Eigene Werte' 'Custom values'))) {
             1 { $tage = 400; $jeTag = 1; $groesseText = '50KB' }
             2 {
-                $gb = [int](Read-ToolValue -Prompt 'Gesamtmenge in GB' -Default '2' -Check $pruefZahl)
+                $gb = [int](Read-ToolValue -Prompt (Get-ToolText 'Gesamtmenge in GB' 'Total amount in GB') -Default '2' -Check $pruefZahl)
                 $mb = if ($wo) { 2.5 } else { 5 }   # Graph nimmt höchstens 3 MB je Anlage
                 $tage = 30; $jeTag = [int][Math]::Ceiling($gb * 1024 / $mb / 30); $groesseText = '{0}KB' -f [int]($mb * 1024)
             }
             3 {
-                $tage  = [int](Read-ToolValue -Prompt 'Tage zurück' -Default '120' -Check $pruefZahl)
-                $jeTag = [int](Read-ToolValue -Prompt 'Nachrichten je Tag' -Default '5' -Check $pruefZahl)
-                $groesseText = Read-ToolValue -Prompt 'Größe je Nachricht' -Default '100KB' -Check { param($v)
-                    if ($v -notmatch '^\s*([\d.,]*[1-9][\d.,]*)\s*(KB|MB)\s*$') { 'Bitte eine Größe wie 100KB oder 2MB.' }
-                    elseif ($wo -and [double]($Matches[1] -replace ',', '.') * $(if ($Matches[2] -eq 'MB') { 1MB } else { 1KB }) -gt 3MB) { 'In Exchange Online gehen höchstens 3MB je Nachricht.' }
+                $tage  = [int](Read-ToolValue -Prompt (Get-ToolText 'Tage zurück' 'Days back') -Default '120' -Check $pruefZahl)
+                $jeTag = [int](Read-ToolValue -Prompt (Get-ToolText 'Nachrichten je Tag' 'Messages per day') -Default '5' -Check $pruefZahl)
+                $groesseText = Read-ToolValue -Prompt (Get-ToolText 'Größe je Nachricht' 'Size per message') -Default '100KB' -Check { param($v)
+                    if ($v -notmatch '^\s*([\d.,]*[1-9][\d.,]*)\s*(KB|MB)\s*$') { Get-ToolText 'Bitte eine Größe wie 100KB oder 2MB.' 'Please enter a size such as 100KB or 2MB.' }
+                    elseif ($wo -and [double]($Matches[1] -replace ',', '.') * $(if ($Matches[2] -eq 'MB') { 1MB } else { 1KB }) -gt 3MB) { Get-ToolText 'In Exchange Online gehen höchstens 3MB je Nachricht.' 'Exchange Online allows at most 3MB per message.' }
                 }
             }
         }
         $call['NumDaysBack'] = $tage; $call['MsgsPerDay'] = $jeTag; $call['MsgSize'] = $groesseText
     }
     $ordnerNamen = 'Inbox', 'SentItems', 'DeletedItems', 'JunkEmail', 'Drafts'
-    $call['Folder'] = $ordnerNamen[(Read-ToolChoice -Prompt 'Welcher Ordner?' -Options 'Posteingang', 'Gesendete Elemente', 'Gelöschte Elemente', 'Junk-E-Mail', 'Entwürfe')]
+    $call['Folder'] = $ordnerNamen[(Read-ToolChoice -Prompt (Get-ToolText 'Welcher Ordner?' 'Which folder?') -Options `
+        (Get-ToolText 'Posteingang' 'Inbox'),
+        (Get-ToolText 'Gesendete Elemente' 'Sent Items'),
+        (Get-ToolText 'Gelöschte Elemente' 'Deleted Items'),
+        (Get-ToolText 'Junk-E-Mail' 'Junk Email'),
+        (Get-ToolText 'Entwürfe' 'Drafts'))]
     if ($weg) { $call['Remove'] = $true }
     return $call
 }
@@ -356,29 +368,29 @@ function Read-FillerCall {
 # Löschen noch einmal nach, sobald Postfach und Menge feststehen.
 if (-not $PSBoundParameters.Count -and (Test-ToolInteractive)) {
     $call = Read-FillerCall
-    Write-Host ("`nBeim nächsten Mal direkt:`n  {0}`n" -f (Format-ToolCommand -Script (Split-Path $PSCommandPath -Leaf) -Arguments $call)) -ForegroundColor Cyan
+    Write-Host ((Get-ToolText "`nBeim nächsten Mal direkt:`n  {0}`n" "`nNext time directly:`n  {0}`n") -f (Format-ToolCommand -Script (Split-Path $PSCommandPath -Leaf) -Arguments $call)) -ForegroundColor Cyan
     $gefragt = $true
     $global:LASTEXITCODE = 0
     try { $toolPrompted = $true; & $PSCommandPath @call } finally { $toolPrompted = $false }
     Wait-RunEnd
     exit $LASTEXITCODE
 }
-if (-not $TargetMailbox -and -not $Delegated) { $TargetMailbox = Read-ToolValue -Prompt 'Adresse des Postfachs' -ParameterName 'TargetMailbox' -Check $pruefAdresse }
+if (-not $TargetMailbox -and -not $Delegated) { $TargetMailbox = Read-ToolValue -Prompt (Get-ToolText 'Adresse des Postfachs' 'Mailbox address') -ParameterName 'TargetMailbox' -Check $pruefAdresse }
 if ($Online) {
-    if (-not $TenantId) { $TenantId = Read-ToolValue -Prompt 'Tenant-ID (Verzeichnis-ID)' -ParameterName 'TenantId' -Check $pruefGuid }
-    if (-not $ClientId) { $ClientId = Read-ToolValue -Prompt 'Client-ID (Anwendungs-ID)' -ParameterName 'ClientId' -Check $pruefGuid }
+    if (-not $TenantId) { $TenantId = Read-ToolValue -Prompt (Get-ToolText 'Tenant-ID (Verzeichnis-ID)' 'Tenant ID (directory ID)') -ParameterName 'TenantId' -Check $pruefGuid }
+    if (-not $ClientId) { $ClientId = Read-ToolValue -Prompt (Get-ToolText 'Client-ID (Anwendungs-ID)' 'Client ID (application ID)') -ParameterName 'ClientId' -Check $pruefGuid }
     if (-not $ClientSecret) {
-        if (-not (Test-ToolInteractive)) { throw 'Es fehlt eine Angabe: Client Secret. Ohne Rückfrage bitte als Parameter -ClientSecret (SecureString) übergeben.' }
-        $ClientSecret = Read-Host 'Client Secret' -AsSecureString
+        if (-not (Test-ToolInteractive)) { throw (Get-ToolText 'Es fehlt eine Angabe: Client Secret. Ohne Rückfrage bitte als Parameter -ClientSecret (SecureString) übergeben.' 'A value is missing: Client Secret. Without a prompt, pass it as parameter -ClientSecret (SecureString).') }
+        $ClientSecret = Read-Host (Get-ToolText 'Client Secret' 'Client secret') -AsSecureString
     }
 }
 
 if ($MsgSize -notmatch '^\s*([\d.,]+)\s*(B|KB|MB|GB)?\s*$') {
-    throw "MsgSize '$MsgSize' nicht verstanden. Erlaubt sind z. B. 100KB, 5MB oder 5242880."
+    throw (Get-ToolText "MsgSize '$MsgSize' nicht verstanden. Erlaubt sind z. B. 100KB, 5MB oder 5242880." "MsgSize '$MsgSize' not understood. Allowed are e.g. 100KB, 5MB or 5242880.")
 }
 $faktor = switch ($Matches[2]) { 'KB' { 1KB } 'MB' { 1MB } 'GB' { 1GB } default { 1 } }
 [int64]$groesse = [double]($Matches[1] -replace ',', '.') * $faktor
-if ($groesse -lt 1) { throw "MsgSize '$MsgSize' ergibt $groesse Bytes." }
+if ($groesse -lt 1) { throw (Get-ToolText "MsgSize '$MsgSize' ergibt $groesse Bytes." "MsgSize '$MsgSize' yields $groesse bytes.") }
 
 # Daran erkennt -Remove die eigenen Nachrichten wieder.
 $betreffPraefix = 'Date / Time Test Day #'
@@ -400,7 +412,7 @@ function Test-OwnSubject {
 if (-not $Remove) {
     # Zufallsdaten, keine Nullen: eine Datei voller Nullen schrumpft bei der Übertragung
     # und in der Datenbank zusammen. Für Größentests käme sonst eine falsche Zahl heraus.
-    Write-Verbose "Erzeuge $groesse Bytes Füllmaterial"
+    Write-Verbose (Get-ToolText "Erzeuge $groesse Bytes Füllmaterial" "Creating $groesse bytes of filler")
     $fuell = New-Object byte[] $groesse
     [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($fuell)
 }
@@ -416,7 +428,7 @@ try {
     if ($Delegated) {
 
         if (-not $Remove -and $groesse -gt 3MB) {
-            throw "MsgSize $MsgSize ($groesse Bytes) ist zu groß für Graph (Grenze 3 MB je Anlage)."
+            throw (Get-ToolText "MsgSize $MsgSize ($groesse Bytes) ist zu groß für Graph (Grenze 3 MB je Anlage)." "MsgSize $MsgSize ($groesse bytes) is too large for Graph (limit 3 MB per attachment).")
         }
 
         $null = Install-ToolModule -Name Microsoft.Graph.Authentication
@@ -431,23 +443,31 @@ try {
             # Ohne -NoWelcome schreibt das SDK einen Begrüßungsblock, der in Protokollen stört.
             try { $null = Connect-MgGraph -Scopes 'Mail.ReadWrite' -NoWelcome -ErrorAction Stop }
             catch {
-                throw ("Anmeldung an Microsoft Graph fehlgeschlagen: $($_.Exception.Message)`n" +
+                throw (Get-ToolText `
+                      ("Anmeldung an Microsoft Graph fehlgeschlagen: $($_.Exception.Message)`n" +
                        "Einmalig in einer INTERAKTIVEN Sitzung anmelden, danach findet dieses Skript das Token:`n" +
-                       "  Connect-MgGraph -Scopes Mail.ReadWrite -UseDeviceAuthentication")
+                       "  Connect-MgGraph -Scopes Mail.ReadWrite -UseDeviceAuthentication") `
+                      ("Sign-in to Microsoft Graph failed: $($_.Exception.Message)`n" +
+                       "Sign in once in an INTERACTIVE session, then this script finds the token:`n" +
+                       "  Connect-MgGraph -Scopes Mail.ReadWrite -UseDeviceAuthentication"))
             }
             $kontext = Get-MgContext
         }
-        if (-not $kontext -or -not $kontext.Account) { throw 'Keine Graph-Anmeldung vorhanden.' }
+        if (-not $kontext -or -not $kontext.Account) { throw (Get-ToolText 'Keine Graph-Anmeldung vorhanden.' 'No Graph sign-in available.') }
 
         # Schutz gegen Verwechslung: Wer -TargetMailbox angibt, muss auch der angemeldete
         # Benutzer sein - sonst fuellt man im Glauben an das eine das andere Postfach.
         if ($TargetMailbox -and $kontext.Account -ne $TargetMailbox) {
-            throw ("Angemeldet ist '$($kontext.Account)', angegeben wurde '$TargetMailbox'.`n" +
+            throw (Get-ToolText `
+                  ("Angemeldet ist '$($kontext.Account)', angegeben wurde '$TargetMailbox'.`n" +
                    "Im delegierten Modus wird immer das Postfach der angemeldeten Person gefüllt. " +
-                   "Entweder -TargetMailbox '$($kontext.Account)' setzen oder sich als '$TargetMailbox' anmelden.")
+                   "Entweder -TargetMailbox '$($kontext.Account)' setzen oder sich als '$TargetMailbox' anmelden.") `
+                  ("Signed in is '$($kontext.Account)', but '$TargetMailbox' was specified.`n" +
+                   "In delegated mode the mailbox of the signed-in person is always filled. " +
+                   "Either set -TargetMailbox '$($kontext.Account)' or sign in as '$TargetMailbox'."))
         }
         $TargetMailbox = $kontext.Account
-        Write-Verbose "Angemeldet als $($kontext.Account), Berechtigungen: $($kontext.Scopes -join ', ')"
+        Write-Verbose (Get-ToolText "Angemeldet als $($kontext.Account), Berechtigungen: $($kontext.Scopes -join ', ')" "Signed in as $($kontext.Account), permissions: $($kontext.Scopes -join ', ')")
 
         $ziel = "/v1.0/me/mailFolders/$($Folder.ToLower())/messages"
         if (-not $Remove) { $b64 = [Convert]::ToBase64String($fuell) }
@@ -493,11 +513,11 @@ try {
                 catch {
                     $code = $_.Exception.Response.StatusCode.value__
                     if ($code -ne 429 -and $code -ne 503) { throw }
-                    Write-Warning "Graph bremst (HTTP $code), warte 10 s"
+                    Write-Warning (Get-ToolText "Graph bremst (HTTP $code), warte 10 s" "Graph is throttling (HTTP $code), waiting 10 s")
                     Start-Sleep -Seconds 10
                 }
             }
-            throw 'Graph bremst dauerhaft - Lauf abgebrochen.'
+            throw (Get-ToolText 'Graph bremst dauerhaft - Lauf abgebrochen.' 'Graph keeps throttling - run aborted.')
         }
     }
     # ----------------------------------------------------------------- Exchange Online / Graph
@@ -506,7 +526,7 @@ try {
         # Graph nimmt Anlagen beim Erstellen nur bis 3 MB in einem Rutsch; darüber braucht es
         # eine Upload-Session. Lieber hier abbrechen als nach 400 Nachrichten.
         if (-not $Remove -and $groesse -gt 3MB) {
-            throw "MsgSize $MsgSize ($groesse Bytes) ist zu groß für Graph (Grenze 3 MB je Anlage). Kleinere Anlage und mehr Nachrichten verwenden."
+            throw (Get-ToolText "MsgSize $MsgSize ($groesse Bytes) ist zu groß für Graph (Grenze 3 MB je Anlage). Kleinere Anlage und mehr Nachrichten verwenden." "MsgSize $MsgSize ($groesse bytes) is too large for Graph (limit 3 MB per attachment). Use a smaller attachment and more messages.")
         }
 
         # Über NetworkCredential statt Marshal: dort gibt .NET den nicht verwalteten
@@ -520,7 +540,7 @@ try {
             grant_type    = 'client_credentials'
         }).access_token
         $geheim = $null
-        Write-Verbose 'Graph-Token erhalten'
+        Write-Verbose (Get-ToolText 'Graph-Token erhalten' 'Graph token received')
 
         $kopf  = @{ Authorization = "Bearer $token"; 'Content-Type' = 'application/json' }
         $ziel  = "https://graph.microsoft.com/v1.0/users/$TargetMailbox/mailFolders/$($Folder.ToLower())/messages"
@@ -575,11 +595,11 @@ try {
                     if ($code -ne 429 -and $code -ne 503) { throw }
                     $warte = 10
                     try { $warte = [int]$_.Exception.Response.Headers['Retry-After'] } catch { }
-                    Write-Warning "Graph bremst (HTTP $code), warte $warte s"
+                    Write-Warning (Get-ToolText "Graph bremst (HTTP $code), warte $warte s" "Graph is throttling (HTTP $code), waiting $warte s")
                     Start-Sleep -Seconds $warte
                 }
             }
-            throw 'Graph bremst dauerhaft - Lauf abgebrochen.'
+            throw (Get-ToolText 'Graph bremst dauerhaft - Lauf abgebrochen.' 'Graph keeps throttling - run aborted.')
         }
     }
     # ------------------------------------------------------------------ Exchange Server / EWS
@@ -596,7 +616,7 @@ try {
 
         if (-not $dll) { $dll = Install-EwsManagedApi -Folder "$PSScriptRoot\lib" }
         if (-not $dll) {
-            throw "Microsoft.Exchange.WebServices.dll nicht gefunden. Auf einem Exchange-Server liegt sie unter <ExchangeInstallPath>\Bin. Sonst aus dem NuGet-Paket Microsoft.Exchange.WebServices nach '$PSScriptRoot\lib' kopieren oder das Skript von Hand starten, dann bietet es den Abruf an."
+            throw (Get-ToolText "Microsoft.Exchange.WebServices.dll nicht gefunden. Auf einem Exchange-Server liegt sie unter <ExchangeInstallPath>\Bin. Sonst aus dem NuGet-Paket Microsoft.Exchange.WebServices nach '$PSScriptRoot\lib' kopieren oder das Skript von Hand starten, dann bietet es den Abruf an." "Microsoft.Exchange.WebServices.dll not found. On an Exchange server it is under <ExchangeInstallPath>\Bin. Otherwise copy it from the NuGet package Microsoft.Exchange.WebServices to '$PSScriptRoot\lib', or start the script by hand, then it offers the download.")
         }
         Write-Verbose "EWS Managed API: $dll"
         Add-Type -Path $dll
@@ -630,17 +650,17 @@ try {
 
         if ($EwsUrl) { $svc.Url = [Uri]$EwsUrl }
         else {
-            Write-Verbose "Autodiscover für $TargetMailbox"
+            Write-Verbose (Get-ToolText "Autodiscover für $TargetMailbox" "Autodiscover for $TargetMailbox")
             try { $svc.AutodiscoverUrl($TargetMailbox, { $true }) }
             catch {
-                $m = "Autodiscover findet zu $TargetMailbox keinen EWS-Endpunkt: $($_.Exception.Message)"
-                if (-not $gefragt) { throw "$m`nMit -EwsUrl https://<Exchange-Server>/EWS/Exchange.asmx geht es ohne Autodiscover." }
+                $m = Get-ToolText "Autodiscover findet zu $TargetMailbox keinen EWS-Endpunkt: $($_.Exception.Message)" "Autodiscover finds no EWS endpoint for $TargetMailbox`: $($_.Exception.Message)"
+                if (-not $gefragt) { throw ($m + (Get-ToolText "`nMit -EwsUrl https://<Exchange-Server>/EWS/Exchange.asmx geht es ohne Autodiscover." "`nWith -EwsUrl https://<Exchange-Server>/EWS/Exchange.asmx it works without Autodiscover.")) }
                 Write-Host $m -ForegroundColor Yellow
-                $svc.Url = [Uri](Read-ToolValue -Prompt 'EWS-Adresse, etwa https://<Exchange-Server>/EWS/Exchange.asmx (beim nächsten Mal als -EwsUrl)' `
-                    -Check { param($v) if ($v -notmatch '^https://[^/<>]+/\S+$') { 'Bitte eine Adresse mit https://.' } })
+                $svc.Url = [Uri](Read-ToolValue -Prompt (Get-ToolText 'EWS-Adresse, etwa https://<Exchange-Server>/EWS/Exchange.asmx (beim nächsten Mal als -EwsUrl)' 'EWS address, e.g. https://<Exchange-Server>/EWS/Exchange.asmx (next time as -EwsUrl)') `
+                    -Check { param($v) if ($v -notmatch '^https://[^/<>]+/\S+$') { Get-ToolText 'Bitte eine Adresse mit https://.' 'Please enter an address with https://.' } })
             }
         }
-        Write-Verbose "EWS-Endpunkt: $($svc.Url)"
+        Write-Verbose (Get-ToolText "EWS-Endpunkt: $($svc.Url)" "EWS endpoint: $($svc.Url)")
         # Autodiscover kann auf einen vorher unbekannten Host zeigen.
         if ($SkipCertificateCheck) { [void]$script:zertHosts.Add($svc.Url.Host) }
 
@@ -664,20 +684,33 @@ try {
         catch {
             $m = $_.Exception.Message
             if ($m -match 'Cannot open mailbox|Connection did not succeed|ErrorAccessDenied') {
-                throw ("Zugriff auf $TargetMailbox nicht möglich. EWS meldet: $m`n" +
+                throw (Get-ToolText `
+                      ("Zugriff auf $TargetMailbox nicht möglich. EWS meldet: $m`n" +
                        "Wahrscheinlich fehlt die Berechtigung. Entweder Vollzugriff vergeben:`n" +
                        "  Add-MailboxPermission -Identity '$TargetMailbox' -User '$env:USERDOMAIN\$env:USERNAME' -AccessRights FullAccess`n" +
-                       "oder mit -Impersonate arbeiten (braucht die RBAC-Rolle ApplicationImpersonation).")
+                       "oder mit -Impersonate arbeiten (braucht die RBAC-Rolle ApplicationImpersonation).") `
+                      ("Cannot access $TargetMailbox. EWS reports: $m`n" +
+                       "The permission is probably missing. Either grant full access:`n" +
+                       "  Add-MailboxPermission -Identity '$TargetMailbox' -User '$env:USERDOMAIN\$env:USERNAME' -AccessRights FullAccess`n" +
+                       "or use -Impersonate (needs the RBAC role ApplicationImpersonation)."))
             }
             if ($m -match 'trust relationship|Vertrauensstellung') {
-                throw ("Dem Zertifikat von $($svc.Url.Host) wird hier nicht vertraut. EWS meldet: $m`n" +
-                       "Mit -EwsUrl einen Namen angeben, der im Zertifikat steht, oder in einer Testumgebung -SkipCertificateCheck setzen.")
+                throw (Get-ToolText `
+                      ("Dem Zertifikat von $($svc.Url.Host) wird hier nicht vertraut. EWS meldet: $m`n" +
+                       "Mit -EwsUrl einen Namen angeben, der im Zertifikat steht, oder in einer Testumgebung -SkipCertificateCheck setzen.") `
+                      ("The certificate of $($svc.Url.Host) is not trusted here. EWS reports: $m`n" +
+                       "Specify a name with -EwsUrl that appears in the certificate, or set -SkipCertificateCheck in a test environment."))
             }
             if ($m -match '401|Unauthorized') {
-                throw ("Anmeldung an $($svc.Url) abgewiesen (401). EWS meldet: $m`n" +
+                throw (Get-ToolText `
+                      ("Anmeldung an $($svc.Url) abgewiesen (401). EWS meldet: $m`n" +
                        "Läuft das Skript auf dem Exchange-Server selbst, sperrt Windows den Zugriff über einen " +
                        "anderen Namen als den Computernamen (NTLM-Loopback). Dann -EwsUrl mit dem Servernamen " +
-                       "angeben, nicht mit dem Namen des Lastausgleichs.")
+                       "angeben, nicht mit dem Namen des Lastausgleichs.") `
+                      ("Sign-in to $($svc.Url) rejected (401). EWS reports: $m`n" +
+                       "If the script runs on the Exchange server itself, Windows blocks access via a " +
+                       "name other than the computer name (NTLM loopback). Then specify -EwsUrl with the server name, " +
+                       "not with the load balancer name."))
             }
             throw
         }
@@ -711,7 +744,7 @@ try {
             $antworten = $script:svc.DeleteItems($liste, [Microsoft.Exchange.WebServices.Data.DeleteMode]::HardDelete, $null, $null)
             $weg = 0
             foreach ($a in $antworten) {
-                if ("$($a.Result)" -eq 'Error') { Write-Warning "Nicht gelöscht: $($a.ErrorMessage)" } else { $weg++ }
+                if ("$($a.Result)" -eq 'Error') { Write-Warning (Get-ToolText "Nicht gelöscht: $($a.ErrorMessage)" "Not deleted: $($a.ErrorMessage)") } else { $weg++ }
             }
             return $weg
         }
@@ -735,24 +768,24 @@ try {
 
     # ------------------------------------------------------------------------------ Hauptlauf
     if ($Remove) {
-        Write-Host ("Lösche Testnachrichten aus {0} / {1}" -f $TargetMailbox, $Folder)
+        Write-Host ((Get-ToolText "Lösche Testnachrichten aus {0} / {1}" "Deleting test messages from {0} / {1}") -f $TargetMailbox, $Folder)
         # Erst vollständig suchen, dann löschen: Was die Suche liefert und nicht uns gehört oder
         # sich nicht löschen lässt, würde eine Schleife "suchen, bis nichts mehr kommt" nie beenden.
         $eigene = @(Find-TestMessages | Where-Object { Test-OwnSubject $_.Subject })
-        if (-not $eigene.Count) { Write-Host "Keine Testnachrichten in $Folder. Beim Füllen einen anderen Ordner gewählt? Dann -Folder angeben." -ForegroundColor Yellow }
-        elseif ($gefragt -and -not (Read-ToolYesNo -Prompt "$($eigene.Count) Testnachrichten aus $TargetMailbox endgültig löschen?")) {
-            Write-Host 'Abgebrochen, nichts gelöscht.'
+        if (-not $eigene.Count) { Write-Host (Get-ToolText "Keine Testnachrichten in $Folder. Beim Füllen einen anderen Ordner gewählt? Dann -Folder angeben." "No test messages in $Folder. Chose a different folder when filling? Then specify -Folder.") -ForegroundColor Yellow }
+        elseif ($gefragt -and -not (Read-ToolYesNo -Prompt (Get-ToolText "$($eigene.Count) Testnachrichten aus $TargetMailbox endgültig löschen?" "Permanently delete $($eigene.Count) test messages from $TargetMailbox`?"))) {
+            Write-Host (Get-ToolText 'Abgebrochen, nichts gelöscht.' 'Cancelled, nothing deleted.')
             return
         }
         $weg = 0
         for ($i = 0; $i -lt $eigene.Count; $i += 100) {
             $block = @($eigene[$i..([Math]::Min($i + 99, $eigene.Count - 1))] | ForEach-Object { $_.Id })
             $weg += Remove-MessageBlock -Ids $block
-            Write-Progress -Activity 'Lösche Testnachrichten' -Status "$weg von $($eigene.Count) gelöscht"
+            Write-Progress -Activity (Get-ToolText 'Lösche Testnachrichten' 'Deleting test messages') -Status (Get-ToolText "$weg von $($eigene.Count) gelöscht" "$weg of $($eigene.Count) deleted")
         }
-        Write-Progress -Activity 'Lösche Testnachrichten' -Completed
-        Write-Host "Fertig: $weg Nachrichten gelöscht"
-        if ($weg -lt $eigene.Count) { throw "$($eigene.Count - $weg) von $($eigene.Count) Testnachrichten ließen sich nicht löschen." }
+        Write-Progress -Activity (Get-ToolText 'Lösche Testnachrichten' 'Deleting test messages') -Completed
+        Write-Host (Get-ToolText "Fertig: $weg Nachrichten gelöscht" "Done: $weg messages deleted")
+        if ($weg -lt $eigene.Count) { throw (Get-ToolText "$($eigene.Count - $weg) von $($eigene.Count) Testnachrichten ließen sich nicht löschen." "$($eigene.Count - $weg) of $($eigene.Count) test messages could not be deleted.") }
         return
     }
 
@@ -767,11 +800,11 @@ try {
     # Modus faellt hier auf, statt still einen falschen Namen zu erben.
     $modus = switch ($PSCmdlet.ParameterSetName) {
         'OnPrem'    { 'EWS' }
-        'Delegated' { 'Graph, delegiert (eigenes Postfach)' }
-        'Online'    { 'Graph, App-Berechtigung' }
-        default     { "unbenannt: $($PSCmdlet.ParameterSetName)" }
+        'Delegated' { Get-ToolText 'Graph, delegiert (eigenes Postfach)' 'Graph, delegated (own mailbox)' }
+        'Online'    { Get-ToolText 'Graph, App-Berechtigung' 'Graph, application permission' }
+        default     { Get-ToolText "unbenannt: $($PSCmdlet.ParameterSetName)" "unnamed: $($PSCmdlet.ParameterSetName)" }
     }
-    Write-Host ("Ziel: {0} / {1}   Modus: {2}" -f $TargetMailbox, $Folder, $modus)
+    Write-Host ((Get-ToolText "Ziel: {0} / {1}   Modus: {2}" "Target: {0} / {1}   Mode: {2}") -f $TargetMailbox, $Folder, $modus)
     # Kleine Laeufe als "0,00 GB" auszugeben hilft niemandem - Einheit nach Groesse waehlen.
     function Format-Menge {
         param([double]$Bytes)
@@ -780,11 +813,11 @@ try {
         else { '{0:N0} KB' -f ($Bytes / 1KB) }
     }
 
-    Write-Host ("Plan: {0} Nachrichten à {1:N0} KB = {2} über {3} Tage" -f `
+    Write-Host ((Get-ToolText "Plan: {0} Nachrichten à {1:N0} KB = {2} über {3} Tage" "Plan: {0} messages of {1:N0} KB each = {2} over {3} days") -f `
         $gesamt, ($groesse / 1KB), (Format-Menge ($gesamt * $groesse)), $NumDaysBack)
     # Nur im Abfrageweg: ein Aufruf mit Parametern läuft ohne Rückfrage.
-    if ($gefragt -and -not (Read-ToolYesNo -Prompt "Jetzt $gesamt Nachrichten in $TargetMailbox anlegen?")) {
-        Write-Host 'Abgebrochen, nichts angelegt.'
+    if ($gefragt -and -not (Read-ToolYesNo -Prompt (Get-ToolText "Jetzt $gesamt Nachrichten in $TargetMailbox anlegen?" "Create $gesamt messages in $TargetMailbox now?"))) {
+        Write-Host (Get-ToolText 'Abgebrochen, nichts angelegt.' 'Cancelled, nothing created.')
         return
     }
 
@@ -799,18 +832,18 @@ try {
             }
             catch {
                 $fehler++
-                Write-Warning ("Tag {0}, Nachricht {1}: {2}" -f ($i + 1), ($j + 1), $_.Exception.Message)
-                if ($fehler -ge 5 -and $erzeugt -eq 0) { throw 'Fünf Fehler ohne eine einzige erfolgreiche Nachricht - Abbruch.' }
+                Write-Warning ((Get-ToolText "Tag {0}, Nachricht {1}: {2}" "Day {0}, message {1}: {2}") -f ($i + 1), ($j + 1), $_.Exception.Message)
+                if ($fehler -ge 5 -and $erzeugt -eq 0) { throw (Get-ToolText 'Fünf Fehler ohne eine einzige erfolgreiche Nachricht - Abbruch.' 'Five errors without a single successful message - aborting.') }
             }
         }
 
-        Write-Progress -Activity 'Erzeuge Nachrichten' `
-                       -Status ("Tag $($i + 1) von $NumDaysBack - $erzeugt erzeugt, $fehler Fehler") `
+        Write-Progress -Activity (Get-ToolText 'Erzeuge Nachrichten' 'Creating messages') `
+                       -Status (Get-ToolText "Tag $($i + 1) von $NumDaysBack - $erzeugt erzeugt, $fehler Fehler" "Day $($i + 1) of $NumDaysBack - $erzeugt created, $fehler errors") `
                        -PercentComplete (($i / $NumDaysBack) * 100)
     }
-    Write-Progress -Activity 'Erzeuge Nachrichten' -Completed
+    Write-Progress -Activity (Get-ToolText 'Erzeuge Nachrichten' 'Creating messages') -Completed
 
-    Write-Host ("Fertig: {0} Nachrichten erzeugt, {1} Fehler, rund {2} geschrieben" -f `
+    Write-Host ((Get-ToolText "Fertig: {0} Nachrichten erzeugt, {1} Fehler, rund {2} geschrieben" "Done: {0} messages created, {1} errors, about {2} written") -f `
         $erzeugt, $fehler, (Format-Menge ($erzeugt * $groesse)))
     $zurueck = [ordered]@{ TargetMailbox = $TargetMailbox; Folder = $Folder }
     foreach ($n in 'Delegated', 'Online', 'TenantId', 'ClientId', 'EwsUrl', 'Impersonate', 'SkipCertificateCheck') {
@@ -818,7 +851,7 @@ try {
         if ($wert) { $zurueck[$n] = $wert }
     }
     $zurueck['Remove'] = $true
-    Write-Host ("Wieder löschen mit:`n  {0}" -f (Format-ToolCommand -Script (Split-Path $PSCommandPath -Leaf) -Arguments $zurueck)) -ForegroundColor Cyan
+    Write-Host ((Get-ToolText "Wieder löschen mit:`n  {0}" "Delete again with:`n  {0}") -f (Format-ToolCommand -Script (Split-Path $PSCommandPath -Leaf) -Arguments $zurueck)) -ForegroundColor Cyan
 }
 catch { $abbruch = $_.Exception.Message; throw }
 finally {

@@ -75,7 +75,8 @@ $faelle = @(
 )
 foreach ($f in $faelle) {
     $aus = Get-Ausgabe $f.Ein
-    $m = [regex]::Match($aus, 'Erzeuge\s+(\d+)\s+Bytes')
+    # Zweisprachig: deutsch "Erzeuge ... Bytes", englisch "Creating ... bytes".
+    $m = [regex]::Match($aus, '(?:Erzeuge|Creating)\s+(\d+)\s+[Bb]ytes')
     if (-not $m.Success) {
         Bad "$($f.Ein): keine Bytezahl in der Ausgabe (Parameterbindung gescheitert?)"
         continue
@@ -88,11 +89,11 @@ foreach ($f in $faelle) {
 Write-Output "`n######## Unsinn wird abgewiesen ########"
 foreach ($u in @('abc', '0', '-5MB', '5TB')) {
     $aus = Get-Ausgabe $u
-    # Entweder der eigene Fehlertext oder - bei negativen Zahlen - die Parameterprüfung.
-    if ($aus -match 'nicht verstanden|ergibt\s+-?\d+\s+Bytes|Cannot convert|kann nicht') {
+    # Entweder der eigene Fehlertext (deutsch oder englisch) oder - bei negativen Zahlen - die Parameterprüfung.
+    if ($aus -match 'nicht verstanden|not understood|ergibt\s+-?\d+\s+Bytes|yields\s+-?\d+\s+bytes|Cannot convert|kann nicht') {
         Ok "'$u' abgewiesen"
     }
-    elseif ($aus -match 'Erzeuge\s+(\d+)\s+Bytes') {
+    elseif ($aus -match '(?:Erzeuge|Creating)\s+(\d+)\s+[Bb]ytes') {
         Bad "'$u' wurde als $($Matches[1]) Bytes akzeptiert"
     }
     else { Bad "'$u': unklare Reaktion" }

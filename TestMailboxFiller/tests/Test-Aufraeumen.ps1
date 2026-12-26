@@ -24,6 +24,10 @@ $script:pass = 0; $script:fail = 0
 function Check([string]$Name, $Ok) {
     if ($Ok) { $script:pass++; Write-Output "  OK   $Name" } else { $script:fail++; Write-Output "  FEHL $Name" }
 }
+# Der -Remove-Zweig wird aus dem Syntaxbaum gelöst, ohne den Prolog mit Get-ToolText. Darum die
+# gleiche Zweisprachigkeits-Attrappe wie im Prolog, umschaltbar über $script:TestLang.
+$script:TestLang = 'de'
+function Get-ToolText([string]$De, [string]$En) { if ($script:TestLang -eq 'en') { $En } else { $De } }
 
 $baum = [System.Management.Automation.Language.Parser]::ParseFile($Skript, [ref]$null, [ref]$null)
 $funktionen = @($baum.FindAll({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true))
@@ -61,6 +65,14 @@ Check 'nur fremde Nachrichten bleiben, und alle davon' ($fehler -eq '' -and (@($
 Reset-Postfach; $script:unloeschbar = @('id10', 'id11')
 $fehler = ''; try { & $aufraeumen } catch { $fehler = $_.Exception.Message }
 Check 'nicht Löschbares wird als Fehler gemeldet' ($fehler -match '^2 von 230')
+
+# Zweisprachigkeit: auf englischer Anzeigesprache wechselt der Fehlertext mit.
+$script:TestLang = 'en'
+Reset-Postfach; $script:unloeschbar = @('id10', 'id11')
+$fehlerEn = ''; try { & $aufraeumen } catch { $fehlerEn = $_.Exception.Message }
+Check 'Englisch: der Fehlertext wechselt mit der Anzeigesprache' ($fehlerEn -match '^2 of 230' -and $fehlerEn -notmatch 'von')
+$script:TestLang = 'de'
+
 Reset-Postfach; $script:postfach.Clear()
 $fehler = ''; try { & $aufraeumen } catch { $fehler = $_.Exception.Message }
 Check 'leeres Postfach: kein Fehler' ($fehler -eq '')

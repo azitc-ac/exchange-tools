@@ -7,10 +7,10 @@
     Bundle       = $true
     Notes        = 'Füllt ein Postfach mit rückdatierten Testnachrichten - Exchange Server über EWS, Exchange Online über Graph. Zum Prüfen von Retention Policies, OST-Zwischenspeicherung und Kontingenten.'
     # Neu in dieser Version; erscheint in den Release-Notizen. Mit jeder Version neu schreiben.
-    ChangesVersion = '1.1.0'
+    ChangesVersion = '1.2.0'
     Changes      = @(
-        'Ohne Parameter fragt das Skript Ziel und Mengenprofil ab, zeigt den Umfang und fragt vor dem Schreiben nach.'
-        'Am Ende steht der Befehl zum Aufräumen.'
-        '-Remove löscht nur Nachrichten mit dem vollständigen eigenen Betreff und nennt, was sich nicht löschen ließ.'
+        'Oberfläche jetzt auf Deutsch und Englisch, mit automatischer Sprachwahl nach der Windows-Anzeigesprache.'
+        'Die Blog-Adresse blog.zarenko.net steht in der Titelzeile des Konsolenfensters.'
+        'Es ist nichts zu tun; die Sprache wird beim Start automatisch gewählt.'
     )
 }
