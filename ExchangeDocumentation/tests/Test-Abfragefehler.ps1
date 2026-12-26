@@ -27,7 +27,14 @@ $null = New-Item -ItemType Directory $ziel
 $skript = Join-Path $ziel 'Get-ExchangeDocumentation.ps1'
 # Ob ein Bediener da ist, bestimmt der Test
 $ersatz = 'function Test-ToolInteractive { return [bool]$global:Dk.Bediener'
-[IO.File]::WriteAllText($skript, [IO.File]::ReadAllText((Join-Path $Quelle 'Get-ExchangeDocumentation.ps1')).Replace('function Test-ToolInteractive {', $ersatz), (New-Object Text.UTF8Encoding $true))
+# Die Sprache wählt das Skript sonst nach der Anzeigesprache des Rechners. Für deterministische
+# Erwartungen wird sie hier festgelegt: 'en' für die bestehenden Prüfungen, 'de' für den Sprachwechsel.
+$autoSprache = "[System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'de'"
+function Hole-Skripttext([string]$Name, [string]$Sprache) {
+    $t = [IO.File]::ReadAllText((Join-Path $Quelle "$Name.ps1")).Replace('function Test-ToolInteractive {', $ersatz)
+    $t.Replace($autoSprache, $(if ($Sprache -eq 'de') { '$true' } else { '$false' }))
+}
+[IO.File]::WriteAllText($skript, (Hole-Skripttext 'Get-ExchangeDocumentation' 'en'), (New-Object Text.UTF8Encoding $true))
 $baum = [System.Management.Automation.Language.Parser]::ParseFile($skript, [ref]$null, [ref]$null)
 $eigene = @($baum.FindAll({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object Name)
 $namen = @($baum.FindAll({ param($a) $a -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() }) +
@@ -118,6 +125,17 @@ try {
     Check 'Größe in Byte auch aus dem Text der Verwaltungsshell' ($datei['Mailboxes_MailboxStatistics'] -match '"1610612736"' -and $datei['Merged_MailboxesAndStatistics'] -match '"3221225472"')
     Check 'Text und Listen stehen vollständig in der Datei' ($rc -match '"Contoso"' -and $rc -match '0\.0\.0\.0:25.+\[::\]:25' -and $rc -match 'smtp:a@contoso\.example.+smtp:b@contoso\.example')
 
+    # Sprachwechsel: auf Deutsch greift der deutsche Zweig, die Abschlusszeile kommt deutsch statt englisch.
+    # Gegenprobe: ohne die zweisprachige Fassung bleibt die Ausgabe englisch, dann fehlt 'Gesamtlaufzeit'.
+    $skriptDe = Join-Path $ziel 'Get-ExchangeDocumentation.de.ps1'
+    [IO.File]::WriteAllText($skriptDe, (Hole-Skripttext 'Get-ExchangeDocumentation' 'de'), (New-Object Text.UTF8Encoding $true))
+    $global:Dk = @{ Dns = 9003 }
+    Set-Location $ort
+    $ordnerDe = Join-Path $ziel 'EXOnprem-Doku'
+    if (Test-Path $ordnerDe) { Remove-Item $ordnerDe -Recurse -Force }
+    $ausDe = try { & $skriptDe 2>$null 3>$null 6>&1 | Out-String -Width 400 } catch { '' }
+    Check 'Sprachwahl Deutsch: Abschluss deutsch statt englisch' ($ausDe -match 'Gesamtlaufzeit' -and $ausDe -notmatch 'All done')
+
     # Voraussetzungen, AD-Bereich, Rückfragen
     Lauf @{ Dns = 9003; Kaputt = @('Get-OrganizationConfig') }
     Check "Organisation nicht lesbar: Abbruch, keine Datei ($fehler)" ($fehler -match 'nothing was written.*RPC-Fehler' -and -not $datei.Count -and "$aus" -notmatch 'All done')
@@ -184,7 +202,7 @@ try {
 
     # Online-Skript ganz. Statt der Anmeldung aus dem Prolog steht nichts.
     $online = Join-Path $ziel 'Get-ExchangeOnlineDocumentation.ps1'
-    $text = [IO.File]::ReadAllText((Join-Path $Quelle 'Get-ExchangeOnlineDocumentation.ps1')).Replace('function Test-ToolInteractive {', $ersatz)
+    $text = Hole-Skripttext 'Get-ExchangeOnlineDocumentation' 'en'
     Check 'Online: Verbindung nur über den Prolog, keine Sitzung einer Verwaltungsshell' ($text -match '# <prolog:exo ' -and $text -notmatch 'Get-PSSession')
     $text = $text.Replace('$script:ExoConnection = Initialize-ExoPrerequisite', '')
     [IO.File]::WriteAllText($online, $text, (New-Object Text.UTF8Encoding $true))

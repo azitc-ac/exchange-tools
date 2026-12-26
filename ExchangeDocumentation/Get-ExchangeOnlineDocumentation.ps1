@@ -41,7 +41,8 @@ param(
 )
 
 # Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
-$script:ToolLanguage = 'en'
+# Sprache automatisch nach der Windows-Anzeigesprache (de sonst en)
+$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'de') { 'de' } else { 'en' })
 $script:ToolIsGui    = $false
 # <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
 #                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
@@ -188,9 +189,9 @@ function Wait-RunEnd {
 # Without parameters: ask for the part that takes one query per folder
 $asked = -not $PSBoundParameters.Count -and (Test-ToolInteractive)
 if ($asked) {
-    Write-Host 'This script documents an Exchange Online organization. It only reads, it changes nothing.'
-    $IncludeMailboxFolderPermissions = Read-ToolYesNo -Prompt 'Also read the permissions of every mailbox folder (one query per folder, takes much longer)?'
-    Write-Host ("`nNext time directly:`n  .\Get-ExchangeOnlineDocumentation.ps1 -IncludeMailboxFolderPermissions `${0}`n" -f "$IncludeMailboxFolderPermissions".ToLower()) -ForegroundColor Cyan
+    Write-Host (Get-ToolText 'Dieses Skript dokumentiert eine Exchange-Online-Organisation. Es liest nur, es ändert nichts.' 'This script documents an Exchange Online organization. It only reads, it changes nothing.')
+    $IncludeMailboxFolderPermissions = Read-ToolYesNo -Prompt (Get-ToolText 'Auch die Berechtigungen jedes Postfachordners lesen (eine Abfrage je Ordner, dauert viel länger)?' 'Also read the permissions of every mailbox folder (one query per folder, takes much longer)?')
+    Write-Host ((Get-ToolText "`nNächstes Mal direkt:`n  .\Get-ExchangeOnlineDocumentation.ps1 -IncludeMailboxFolderPermissions `${0}`n" "`nNext time directly:`n  .\Get-ExchangeOnlineDocumentation.ps1 -IncludeMailboxFolderPermissions `${0}`n") -f "$IncludeMailboxFolderPermissions".ToLower()) -ForegroundColor Cyan
 }
 
 $script:RequiredModuleVersion = '3.6.0'
@@ -283,6 +284,9 @@ $script:ExoConnection = Initialize-ExoPrerequisite
 # </prolog:exo>
 } catch { Wait-RunEnd $_.Exception.Message; throw }
 
+# Titelzeile der Konsole: Werkzeugname in der gewählten Sprache plus Blog-Adresse.
+$script:BlogUrl = 'https://blog.zarenko.net'
+try { $Host.UI.RawUI.WindowTitle = (Get-ToolText 'Exchange-Online-Dokumentation' 'Exchange Online documentation') + "  -  $script:BlogUrl" } catch { }
 
 # Prevent truncation if someone pipes to Format-List / Format-Table later
 $FormatEnumerationLimit = -1
@@ -543,22 +547,22 @@ function Get-EXOTenantInfo {
         .SYNOPSIS
             Retrieves basic tenant info used for path naming and context.
     #>
-    Write-Section "Getting basic tenant data"
+    Write-Section (Get-ToolText "Lese Tenant-Grunddaten" "Getting basic tenant data")
     $watch = Start-Stopwatch
 
     try {
         $org        = Get-OrganizationConfig -ErrorAction Stop
         $tenantName = "$($org.Name)"
-        if (-not $tenantName) { throw 'The organization has no name in the answer.' }
+        if (-not $tenantName) { throw (Get-ToolText 'Die Organisation hat in der Antwort keinen Namen.' 'The organization has no name in the answer.') }
         Write-Host (" Tenant: " + $tenantName)
-        Write-Host (" Finished in " + (Stop-StopwatchString $watch)) -ForegroundColor Green
+        Write-Host ((Get-ToolText " Fertig in " " Finished in ") + (Stop-StopwatchString $watch)) -ForegroundColor Green
 
         [pscustomobject]@{
             Name = $tenantName
             Raw  = $org
         }
     } catch {
-        Write-Host "Failed to get organization configuration: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host (Get-ToolText "Die Organisationskonfiguration konnte nicht gelesen werden: $($_.Exception.Message)" "Failed to get organization configuration: $($_.Exception.Message)") -ForegroundColor Red
         Wait-RunEnd
         throw
     }
@@ -571,14 +575,14 @@ function Get-EXOTenantInfo {
 function Get-EXOMailboxData {
     param([Parameter(Mandatory=$true)][string]$ExportPath)
 
-    Write-Section "Getting basic mailbox data"
+    Write-Section (Get-ToolText "Lese Postfach-Grunddaten" "Getting basic mailbox data")
     $watchAll   = Start-Stopwatch
     $tenantName = Split-Path -Path $ExportPath -Leaf
 
     # 1) Load all user mailboxes.
     #    ExchangeGuid / ExternalDirectoryObjectId are the unambiguous handles used
     #    by every per-mailbox call further down - they must be requested here.
-    Write-Host " Loading ALL user mailboxes..." -NoNewline
+    Write-Host (Get-ToolText " Lade ALLE Benutzerpostfächer..." " Loading ALL user mailboxes...") -NoNewline
     $watch = Start-Stopwatch
 
     # UserPrincipalName, Identity, Name, Alias, DisplayName, PrimarySmtpAddress,
@@ -609,14 +613,14 @@ function Get-EXOMailboxData {
         # A single unsupported property name aborts the whole call - fall back to
         # the complete property set rather than losing the run.
         Write-Host ""
-        Write-Host ("  Property set rejected (" + $_.Exception.Message + ") - falling back to -PropertySets All") -ForegroundColor Yellow
+        Write-Host ((Get-ToolText "  Eigenschaftssatz abgelehnt (" "  Property set rejected (") + $_.Exception.Message + (Get-ToolText ") - weiche auf -PropertySets All aus" ") - falling back to -PropertySets All")) -ForegroundColor Yellow
         try { $users = Get-EXOMailbox -ResultSize Unlimited -PropertySets All -ErrorAction Stop }
         catch { Add-EXOError -Scope "Get-EXOMailbox" -Target "(all)" -Message $_.Exception.Message }
     }
-    Write-Host (" done in " + (Stop-StopwatchString $watch) + ". " + @($users).Count + " found.")
+    Write-Host ((Get-ToolText " fertig in " " done in ") + (Stop-StopwatchString $watch) + (Get-ToolText ". " ". ") + @($users).Count + (Get-ToolText " gefunden." " found."))
 
     # 2) Export mailbox list (flat, multi-value fields joined)
-    Write-Host " Exporting mailbox list to CSV..."
+    Write-Host (Get-ToolText " Exportiere Postfachliste als CSV..." " Exporting mailbox list to CSV...")
     $watch = Start-Stopwatch
 
     $mbxExport = foreach ($u in $users) {
@@ -669,10 +673,10 @@ function Get-EXOMailboxData {
         }
     }
     Export-EXOCsv -InputObject $mbxExport -Path (Join-Path $ExportPath ($tenantName + "_Mailboxes.csv")) -Scope 'Get-EXOMailbox'
-    Write-Host (" done in " + (Stop-StopwatchString $watch) + ".")
+    Write-Host ((Get-ToolText " fertig in " " done in ") + (Stop-StopwatchString $watch) + ".")
 
     # 3) Count by mailbox type
-    Write-Host " Counting mailbox types..." -NoNewline
+    Write-Host (Get-ToolText " Zähle Postfachtypen..." " Counting mailbox types...") -NoNewline
     $watch     = Start-Stopwatch
     $countPath = Join-Path $ExportPath ($tenantName + "_MBXCount.csv")
     if (Test-Path -LiteralPath $countPath) { Remove-Item -LiteralPath $countPath -Force }
@@ -707,9 +711,9 @@ function Get-EXOMailboxData {
                 Export-Csv -Path $countPath -Delimiter $script:CsvDelim -NoTypeInformation -Encoding $script:CsvEncoding -Append
         }
     }
-    Write-Host (" done in " + (Stop-StopwatchString $watch) + ".")
+    Write-Host ((Get-ToolText " fertig in " " done in ") + (Stop-StopwatchString $watch) + ".")
 
-    Write-Host ("Finished mailbox data in " + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
+    Write-Host ((Get-ToolText "Postfachdaten fertig in " "Finished mailbox data in ") + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
     Write-Host ""
 
     return $users
@@ -721,7 +725,7 @@ function Get-EXOMailboxPermissions {
         [Parameter(Mandatory=$true)][AllowNull()][AllowEmptyCollection()][object]$Users
     )
 
-    Write-Section "Getting mailbox permission data"
+    Write-Section (Get-ToolText "Lese Postfachberechtigungen" "Getting mailbox permission data")
     $watchAll   = Start-Stopwatch
     $tenantName = Split-Path -Path $ExportPath -Leaf
 
@@ -734,7 +738,7 @@ function Get-EXOMailboxPermissions {
     $total = @($Users).Count
     $i     = 0
 
-    Write-Host " Collecting FullAccess and SendAs..."
+    Write-Host (Get-ToolText " Sammle FullAccess und SendAs..." " Collecting FullAccess and SendAs...")
     foreach ($user in $Users) {
         $i++
         Write-Progress -Activity "Mailbox permissions" `
@@ -804,7 +808,7 @@ function Get-EXOMailboxPermissions {
                       @{Name="GrantSendOnBehalfTo";Expression={ ConvertTo-JoinedString $_.GrantSendOnBehalfTo }}
     Export-EXOCsv -InputObject $sob -Path (Join-Path $ExportPath ($tenantName + "_MailboxesSendOnBehalf.csv")) -Scope 'Get-EXOMailbox'
 
-    Write-Host ("Finished mailbox permissions in " + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
+    Write-Host ((Get-ToolText "Postfachberechtigungen fertig in " "Finished mailbox permissions in ") + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
     Write-Host ""
 }
 
@@ -884,7 +888,7 @@ function Get-EXOFolderPermissionsForMailbox {
     }
 
     Write-Progress -Activity ("Folder permissions [" + $smtp + "]") -ParentId 1 -Completed
-    Write-Host ("    [" + $smtp + "] " + $total + " folders scanned, " + $results.Count + " custom permissions found")
+    Write-Host ("    [" + $smtp + "] " + $total + (Get-ToolText " Ordner geprüft, " " folders scanned, ") + $results.Count + (Get-ToolText " eigene Berechtigungen gefunden" " custom permissions found"))
     return $results
 }
 
@@ -894,7 +898,7 @@ function Get-EXOMailboxFolderPermissions {
         [Parameter(Mandatory=$true)][AllowNull()][AllowEmptyCollection()][object]$Users
     )
 
-    Write-Section "Getting mailbox FOLDER permission data"
+    Write-Section (Get-ToolText "Lese Postfachordner-Berechtigungen" "Getting mailbox FOLDER permission data")
     $watchAll = Start-Stopwatch
 
     $permDir = Join-Path $ExportPath "MBXPerms"
@@ -924,7 +928,7 @@ function Get-EXOMailboxFolderPermissions {
     }
     Write-Progress -Activity $activity -Completed -Id 1
 
-    Write-Host ("Finished folder permissions in " + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
+    Write-Host ((Get-ToolText "Ordnerberechtigungen fertig in " "Finished folder permissions in ") + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
     Write-Host ""
 }
 
@@ -942,8 +946,8 @@ function Export-EXOMailboxStatistics {
         [switch]$Archive
     )
 
-    $label = if ($Archive) { "archive mailbox statistics" } else { "mailbox statistics" }
-    Write-Section ("Getting " + $label)
+    $label = if ($Archive) { Get-ToolText "Archivpostfach-Statistiken" "archive mailbox statistics" } else { Get-ToolText "Postfachstatistiken" "mailbox statistics" }
+    Write-Section ((Get-ToolText "Lese " "Getting ") + $label)
     $watchAll   = Start-Stopwatch
     $tenantName = Split-Path -Path $ExportPath -Leaf
 
@@ -997,41 +1001,41 @@ function Export-EXOMailboxStatistics {
     $fileName = if ($Archive) { $tenantName + "_MailboxStatistics-ArchiveMBX.csv" } else { $tenantName + "_MailboxStatistics.csv" }
     Export-EXOCsv -InputObject $csvData -Path (Join-Path $ExportPath $fileName) -Scope 'Get-EXOMailbox', $activity
 
-    Write-Host ("Finished " + $label + " in " + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
+    Write-Host ((Get-ToolText "Fertig: " "Finished ") + $label + (Get-ToolText " in " " in ") + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
     Write-Host ""
 }
 
 function Get-EXOPublicFolderData {
     param([Parameter(Mandatory=$true)][string]$ExportPath)
 
-    Write-Section "Getting Public Folder data"
+    Write-Section (Get-ToolText "Lese Daten öffentlicher Ordner" "Getting Public Folder data")
     $watchAll   = Start-Stopwatch
     $tenantName = Split-Path -Path $ExportPath -Leaf
 
     # 1) Structure (loaded once and reused for the permission export)
     $pf = $null
     try {
-        Write-Host " Exporting Public Folder structure..."
+        Write-Host (Get-ToolText " Exportiere Struktur der öffentlichen Ordner..." " Exporting Public Folder structure...")
         $pf = Get-PublicFolder -Recurse -ResultSize Unlimited -ErrorAction Stop
         Export-EXOCsv -InputObject ($pf | Select-Object Name,ParentPath) `
             -Path (Join-Path $ExportPath ($tenantName + "_PFStructure.csv")) -Scope 'Get-PublicFolder'
     } catch {
         # Without a public folder mailbox Exchange answers with "not found"; anything else is a failure.
         if ("$($_.FullyQualifiedErrorId) $($_.Exception.Message)" -match 'ObjectNotFoundException|No active public folder mailbox') {
-            Write-Host " No public folders found." -ForegroundColor Yellow
+            Write-Host (Get-ToolText " Keine öffentlichen Ordner gefunden." " No public folders found.") -ForegroundColor Yellow
             foreach ($n in 'PFStructure', 'PFStatistics', 'PFPerms', 'MailPFAddresses', 'MailPFSendAs', 'MailPFSoB') {
                 Export-EXOCsv -InputObject $null -Path (Join-Path $ExportPath ($tenantName + "_$n.csv")) -EmptyText "No public folders found"
             }
             return
         }
-        Write-Host " Public folders cannot be read." -ForegroundColor Yellow
+        Write-Host (Get-ToolText " Öffentliche Ordner sind nicht lesbar." " Public folders cannot be read.") -ForegroundColor Yellow
         Add-EXOError -Scope "Get-PublicFolder" -Target "(all)" -Message $_.Exception.Message
         Export-EXOCsv -InputObject $null -Path (Join-Path $ExportPath ($tenantName + "_PFStructure.csv")) -Scope 'Get-PublicFolder'
     }
 
     # 2) Statistics
     try {
-        Write-Host " Exporting Public Folder statistics..."
+        Write-Host (Get-ToolText " Exportiere Statistiken öffentlicher Ordner..." " Exporting Public Folder statistics...")
         $pfStats = Get-PublicFolderStatistics -ResultSize Unlimited -ErrorAction Stop |
             Select-Object Name,
                 @{Name="Identity";Expression={ $_.Identity.ToString() }},
@@ -1048,7 +1052,7 @@ function Get-EXOPublicFolderData {
 
     # 3) Client permissions
     try {
-        Write-Host " Exporting Public Folder permissions..."
+        Write-Host (Get-ToolText " Exportiere Berechtigungen öffentlicher Ordner..." " Exporting Public Folder permissions...")
         $pfPerms = New-Object 'System.Collections.Generic.List[PSObject]'
         foreach ($folder in @($pf)) {
             if ($null -eq $folder) { continue }
@@ -1072,7 +1076,7 @@ function Get-EXOPublicFolderData {
 
     # 4) Mail-enabled public folders + SendAs / SendOnBehalf
     try {
-        Write-Host " Exporting Mail-Enabled Public Folder data..."
+        Write-Host (Get-ToolText " Exportiere Daten E-Mail-aktivierter öffentlicher Ordner..." " Exporting Mail-Enabled Public Folder data...")
         $mepf = Get-MailPublicFolder -ResultSize Unlimited -ErrorAction Stop
 
         Export-EXOCsv -InputObject ($mepf | Select-Object Name,Alias,
@@ -1116,7 +1120,7 @@ function Get-EXOPublicFolderData {
         Export-EXOCsv -InputObject $null -Path (Join-Path $ExportPath ($tenantName + "_MailPFSoB.csv")) -Scope 'Get-MailPublicFolder'
     }
 
-    Write-Host ("Finished public folder data in " + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
+    Write-Host ((Get-ToolText "Daten öffentlicher Ordner fertig in " "Finished public folder data in ") + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
     Write-Host ""
 }
 
@@ -1127,18 +1131,18 @@ function Get-EXOPublicFolderData {
 function Get-EXOGroupData {
     param([Parameter(Mandatory=$true)][string]$ExportPath)
 
-    Write-Section "Getting distribution group data"
+    Write-Section (Get-ToolText "Lese Verteilergruppen-Daten" "Getting distribution group data")
     $watchAll   = Start-Stopwatch
     $tenantName = Split-Path -Path $ExportPath -Leaf
 
-    Write-Host " Loading distribution / mail-enabled security groups..." -NoNewline
+    Write-Host (Get-ToolText " Lade Verteiler- / E-Mail-aktivierte Sicherheitsgruppen..." " Loading distribution / mail-enabled security groups...") -NoNewline
     $allGroups = @()
     try {
         $allGroups = @(Get-DistributionGroup -ResultSize Unlimited -ErrorAction Stop)
     } catch {
         Add-EXOError -Scope "Get-DistributionGroup" -Target "(all)" -Message $_.Exception.Message
     }
-    Write-Host (" " + $allGroups.Count + " found.")
+    Write-Host (" " + $allGroups.Count + (Get-ToolText " gefunden." " found."))
 
     Export-EXOCsv -InputObject ($allGroups | Select-Object Name,DisplayName,Alias,
             @{Name="PrimarySmtpAddress";Expression={[string]$_.PrimarySmtpAddress}},
@@ -1155,7 +1159,7 @@ function Get-EXOGroupData {
         -Path (Join-Path $ExportPath ($tenantName + "_DistributionGroups.csv")) -Scope 'Get-DistributionGroup'
 
     # Members - bind through PrimarySmtpAddress, group names are not unique either
-    Write-Host " Collecting group members..."
+    Write-Host (Get-ToolText " Sammle Gruppenmitglieder..." " Collecting group members...")
     $memberList = New-Object 'System.Collections.Generic.List[PSObject]'
     $total = $allGroups.Count
     $i     = 0
@@ -1190,14 +1194,14 @@ function Get-EXOGroupData {
     Export-EXOCsv -InputObject $memberList -Path (Join-Path $ExportPath ($tenantName + "_DistributionGroupMembers.csv")) -Scope 'Get-DistributionGroup', 'Get-DistributionGroupMember'
 
     # Dynamic distribution groups
-    Write-Host " Loading dynamic distribution groups..." -NoNewline
+    Write-Host (Get-ToolText " Lade dynamische Verteilergruppen..." " Loading dynamic distribution groups...") -NoNewline
     $dynGroups = @()
     try {
         $dynGroups = @(Get-DynamicDistributionGroup -ResultSize Unlimited -ErrorAction Stop)
     } catch {
         Add-EXOError -Scope "Get-DynamicDistributionGroup" -Target "(all)" -Message $_.Exception.Message
     }
-    Write-Host (" " + $dynGroups.Count + " found.")
+    Write-Host (" " + $dynGroups.Count + (Get-ToolText " gefunden." " found."))
 
     Export-EXOCsv -InputObject ($dynGroups | Select-Object Name,DisplayName,Alias,
             @{Name="PrimarySmtpAddress";Expression={[string]$_.PrimarySmtpAddress}},
@@ -1209,14 +1213,14 @@ function Get-EXOGroupData {
         -Path (Join-Path $ExportPath ($tenantName + "_DynamicDistributionGroups.csv")) -Scope 'Get-DynamicDistributionGroup'
 
     # Microsoft 365 groups
-    Write-Host " Loading Microsoft 365 groups..." -NoNewline
+    Write-Host (Get-ToolText " Lade Microsoft-365-Gruppen..." " Loading Microsoft 365 groups...") -NoNewline
     $m365Groups = @()
     try {
         $m365Groups = @(Get-UnifiedGroup -ResultSize Unlimited -ErrorAction Stop)
     } catch {
         Add-EXOError -Scope "Get-UnifiedGroup" -Target "(all)" -Message $_.Exception.Message
     }
-    Write-Host (" " + $m365Groups.Count + " found.")
+    Write-Host (" " + $m365Groups.Count + (Get-ToolText " gefunden." " found."))
 
     Export-EXOCsv -InputObject ($m365Groups | Select-Object DisplayName,Alias,
             @{Name="PrimarySmtpAddress";Expression={[string]$_.PrimarySmtpAddress}},
@@ -1228,7 +1232,7 @@ function Get-EXOGroupData {
             SharePointSiteUrl,WhenCreated) `
         -Path (Join-Path $ExportPath ($tenantName + "_M365Groups.csv")) -Scope 'Get-UnifiedGroup'
 
-    Write-Host ("Finished group data in " + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
+    Write-Host ((Get-ToolText "Gruppendaten fertig in " "Finished group data in ") + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
     Write-Host ""
 }
 
@@ -1238,15 +1242,15 @@ function Get-EXOOtherRecipients {
         [Parameter(Mandatory=$true)][AllowNull()][AllowEmptyCollection()][object]$Users
     )
 
-    Write-Section "Getting other recipients"
+    Write-Section (Get-ToolText "Lese weitere Empfänger" "Getting other recipients")
     $watchAll   = Start-Stopwatch
     $tenantName = Split-Path -Path $ExportPath -Leaf
 
-    Write-Host " Mail contacts..." -NoNewline
+    Write-Host (Get-ToolText " E-Mail-Kontakte..." " Mail contacts...") -NoNewline
     $contacts = @()
     try { $contacts = @(Get-MailContact -ResultSize Unlimited -ErrorAction Stop) }
     catch { Add-EXOError -Scope "Get-MailContact" -Target "(all)" -Message $_.Exception.Message }
-    Write-Host (" " + $contacts.Count + " found.")
+    Write-Host (" " + $contacts.Count + (Get-ToolText " gefunden." " found."))
 
     Export-EXOCsv -InputObject ($contacts | Select-Object Name,Alias,DisplayName,
             @{Name="ExternalEmailAddress";Expression={[string]$_.ExternalEmailAddress}},
@@ -1255,11 +1259,11 @@ function Get-EXOOtherRecipients {
             CustomAttribute1,CustomAttribute2,CustomAttribute3) `
         -Path (Join-Path $ExportPath ($tenantName + "_MailContacts.csv")) -Scope 'Get-MailContact'
 
-    Write-Host " Mail users..." -NoNewline
+    Write-Host (Get-ToolText " E-Mail-Benutzer..." " Mail users...") -NoNewline
     $mailUsers = @()
     try { $mailUsers = @(Get-MailUser -ResultSize Unlimited -ErrorAction Stop) }
     catch { Add-EXOError -Scope "Get-MailUser" -Target "(all)" -Message $_.Exception.Message }
-    Write-Host (" " + $mailUsers.Count + " found.")
+    Write-Host (" " + $mailUsers.Count + (Get-ToolText " gefunden." " found."))
 
     Export-EXOCsv -InputObject ($mailUsers | Select-Object Name,Alias,DisplayName,UserPrincipalName,
             @{Name="ExternalEmailAddress";Expression={[string]$_.ExternalEmailAddress}},
@@ -1269,7 +1273,7 @@ function Get-EXOOtherRecipients {
 
     # Resource mailboxes + CalendarProcessing
     $resourceMbx = @($Users | Where-Object { @("RoomMailbox","EquipmentMailbox") -contains [string]$_.RecipientTypeDetails })
-    Write-Host (" Resource mailboxes (Room + Equipment): " + $resourceMbx.Count)
+    Write-Host ((Get-ToolText " Ressourcenpostfächer (Raum + Ausstattung): " " Resource mailboxes (Room + Equipment): ") + $resourceMbx.Count)
 
     $calProc = New-Object 'System.Collections.Generic.List[PSObject]'
     foreach ($r in $resourceMbx) {
@@ -1288,7 +1292,7 @@ function Get-EXOOtherRecipients {
     }
     Export-EXOCsv -InputObject $calProc -Path (Join-Path $ExportPath ($tenantName + "_ResourceMBX_CalendarProcessing.csv")) -Scope 'Get-EXOMailbox', 'Get-CalendarProcessing'
 
-    Write-Host ("Finished other recipients in " + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
+    Write-Host ((Get-ToolText "Weitere Empfänger fertig in " "Finished other recipients in ") + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
     Write-Host ""
 }
 
@@ -1304,7 +1308,7 @@ function Get-EXOTenantBasics {
     #>
     param([Parameter(Mandatory=$true)][string]$ExportPath)
 
-    Write-Section "Getting basic tenant-wide configuration data"
+    Write-Section (Get-ToolText "Lese mandantenweite Konfigurationsdaten" "Getting basic tenant-wide configuration data")
     $watchAll   = Start-Stopwatch
     $tenantName = Split-Path -Path $ExportPath -Leaf
 
@@ -1331,11 +1335,11 @@ function Get-EXOTenantBasics {
     foreach ($e in $exports) {
         $outPath = Join-Path $ExportPath ($tenantName + "_" + $e.Name + ".csv")
         try {
-            Write-Host (" Exporting " + $e.Name + "...")
+            Write-Host ((Get-ToolText " Exportiere " " Exporting ") + $e.Name + "...")
             $data = & $e.Cmd -ErrorAction Stop | ConvertTo-FlatObject
             Export-EXOCsv -InputObject $data -Path $outPath -Scope $e.Cmd
         } catch {
-            Write-Host ("  Failed: " + $_.Exception.Message) -ForegroundColor Red
+            Write-Host ((Get-ToolText "  Fehlgeschlagen: " "  Failed: ") + $_.Exception.Message) -ForegroundColor Red
             Add-EXOError -Scope $e.Cmd -Target "(all)" -Message $_.Exception.Message
             Export-EXOCsv -InputObject $null -Path $outPath -Scope $e.Cmd
         }
@@ -1343,7 +1347,7 @@ function Get-EXOTenantBasics {
 
     # MX records for all accepted domains (ported from on-prem v3.2)
     if (Get-Command Resolve-DnsName -ErrorAction SilentlyContinue) {
-        Write-Host " Resolving MX records for accepted domains..."
+        Write-Host (Get-ToolText " Löse MX-Einträge der akzeptierten Domänen auf..." " Resolving MX records for accepted domains...")
         $mxList = New-Object 'System.Collections.Generic.List[PSObject]'
         try {
             foreach ($domain in (Get-AcceptedDomain -ErrorAction Stop)) {
@@ -1387,7 +1391,7 @@ function Get-EXOTenantBasics {
         Export-EXOCsv -InputObject $mxList -Path (Join-Path $ExportPath ($tenantName + "_MXRecords.csv")) -Scope 'Resolve-DnsName'
     }
 
-    Write-Host ("Finished basic tenant data in " + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
+    Write-Host ((Get-ToolText "Mandantenweite Grunddaten fertig in " "Finished basic tenant data in ") + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
     Write-Host ""
 }
 
@@ -1401,7 +1405,7 @@ function Merge-EXOMailboxData {
         [Parameter(Mandatory=$true)][string]$TenantName
     )
 
-    Write-Section "Merging mailbox information and statistics"
+    Write-Section (Get-ToolText "Führe Postfachdaten und Statistiken zusammen" "Merging mailbox information and statistics")
     $watchAll = Start-Stopwatch
 
     $mbxPath     = Join-Path $ExportPath ($TenantName + "_Mailboxes.csv")
@@ -1457,7 +1461,7 @@ function Merge-EXOMailboxData {
     $outFile = Join-Path $ExportPath ($TenantName + "_MailboxesAndMailboxStatistics_Merged.csv")
     Export-EXOCsv -InputObject $merged -Path $outFile
 
-    Write-Host ("Finished merging in " + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
+    Write-Host ((Get-ToolText "Zusammenführung fertig in " "Finished merging in ") + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
     Write-Host ""
 }
 
@@ -1467,12 +1471,12 @@ function Get-EXOMailboxSizeSummary {
         [Parameter(Mandatory=$true)][string]$TenantName
     )
 
-    Write-Section "Calculating mailbox size summary"
+    Write-Section (Get-ToolText "Berechne Postfachgrößen-Übersicht" "Calculating mailbox size summary")
     $watchAll = Start-Stopwatch
 
     $mergedPath = Join-Path $ExportPath ($TenantName + "_MailboxesAndMailboxStatistics_Merged.csv")
     if (-not (Test-Path -LiteralPath $mergedPath)) {
-        Write-Host "Merged CSV not found. Skipping summary." -ForegroundColor Yellow
+        Write-Host (Get-ToolText "Zusammengeführte CSV nicht gefunden. Übersicht wird übersprungen." "Merged CSV not found. Skipping summary.") -ForegroundColor Yellow
         return
     }
 
@@ -1482,7 +1486,7 @@ function Get-EXOMailboxSizeSummary {
             Where-Object { $_.CombinedItemSizeBytes -match '^\d+$' }
 
     if (-not $rows) {
-        Write-Host "No numeric size data found. Skipping summary." -ForegroundColor Yellow
+        Write-Host (Get-ToolText "Keine numerischen Größendaten gefunden. Übersicht wird übersprungen." "No numeric size data found. Skipping summary.") -ForegroundColor Yellow
         return
     }
 
@@ -1502,7 +1506,7 @@ function Get-EXOMailboxSizeSummary {
 
     Export-EXOTxt -InputObject $result -Path (Join-Path $ExportPath ($TenantName + "_MailboxesSizeSummary.txt"))
     Write-Host ("    -> " + $TenantName + "_MailboxesSizeSummary.txt")
-    Write-Host ("Finished mailbox size summary in " + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
+    Write-Host ((Get-ToolText "Postfachgrößen-Übersicht fertig in " "Finished mailbox size summary in ") + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
     Write-Host ""
 }
 
@@ -1516,19 +1520,19 @@ function Get-EXOPFAggregation {
         [Parameter(Mandatory=$true)][string]$TenantName
     )
 
-    Write-Section "Aggregating Public Folder statistics per PF mailbox"
+    Write-Section (Get-ToolText "Aggregiere Statistiken öffentlicher Ordner je PF-Postfach" "Aggregating Public Folder statistics per PF mailbox")
     $watchAll = Start-Stopwatch
 
     $csvPath = Join-Path $ExportPath ($TenantName + "_PFStatistics.csv")
     if (-not (Test-Path -LiteralPath $csvPath)) {
-        Write-Host "PFStatistics CSV not found. Skipping PF aggregation." -ForegroundColor Yellow
+        Write-Host (Get-ToolText "PFStatistics-CSV nicht gefunden. PF-Aggregation wird übersprungen." "PFStatistics CSV not found. Skipping PF aggregation.") -ForegroundColor Yellow
         return
     }
 
     $data = @(Import-Csv -Path $csvPath -Delimiter $script:CsvDelim |
               Where-Object { $_.PSObject.Properties.Match('MailboxOwnerId').Count -gt 0 })
     if (-not $data -or $data.Count -eq 0) {
-        Write-Host "No public folder statistics to aggregate." -ForegroundColor Yellow
+        Write-Host (Get-ToolText "Keine Statistiken öffentlicher Ordner zum Aggregieren." "No public folder statistics to aggregate.") -ForegroundColor Yellow
         return
     }
 
@@ -1588,7 +1592,7 @@ function Get-EXOPFAggregation {
     Export-EXOCsv -InputObject ($result | Sort-Object -Property MailboxSizeBytes -Descending) `
         -Path (Join-Path $ExportPath ($TenantName + "_PFAggregation_WithMailboxSize.csv"))
 
-    Write-Host ("Finished PF aggregation in " + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
+    Write-Host ((Get-ToolText "PF-Aggregation fertig in " "Finished PF aggregation in ") + (Stop-StopwatchString $watchAll)) -ForegroundColor Green
     Write-Host ""
 }
 
@@ -1602,7 +1606,7 @@ function Start-EXODocumentation {
         [bool]$IncludeRecipients               = $true
     )
 
-    Write-Section "Starting Exchange Online documentation export (v3.1)"
+    Write-Section (Get-ToolText "Starte den Export der Exchange-Online-Dokumentation (v3.1)" "Starting Exchange Online documentation export (v3.1)")
     $runStart = Get-Date
 
     $baseExport = New-EXOExportPath -BaseName "EXO-Documentation"
@@ -1617,7 +1621,7 @@ function Start-EXODocumentation {
 
     Push-Location -Path $exportPath
     try {
-        Write-Host (" Export directory: " + $exportPath)
+        Write-Host ((Get-ToolText " Ausgabeordner: " " Export directory: ") + $exportPath)
 
         Get-EXOTenantBasics -ExportPath $exportPath
 
@@ -1646,8 +1650,8 @@ function Start-EXODocumentation {
 
         # Written in every run, so that the list never comes from an earlier one
         if ($script:ErrorLog.Count -gt 0) {
-            Write-Section "Warnings"
-            Write-Host (" " + $script:ErrorLog.Count + " query(s) failed - see the error CSV.") -ForegroundColor Yellow
+            Write-Section (Get-ToolText "Warnungen" "Warnings")
+            Write-Host (" " + $script:ErrorLog.Count + (Get-ToolText " Abfrage(n) gescheitert - siehe die Fehler-CSV." " query(s) failed - see the error CSV.")) -ForegroundColor Yellow
             $script:ErrorLog | Group-Object Scope | Sort-Object Count -Descending |
                 ForEach-Object { Write-Host ("   " + $_.Count + "x " + $_.Name) -ForegroundColor Yellow }
         }
@@ -1660,8 +1664,8 @@ function Start-EXODocumentation {
     $totalSecs = [math]::Round(((Get-Date) - $runStart).TotalSeconds)
     Write-Host ""
     Write-Host ("=" * 60) -ForegroundColor White
-    Write-Host ("All tasks completed. Total runtime: " + $totalSecs + "s") -ForegroundColor Green
-    Write-Host ("Output: " + $exportPath) -ForegroundColor Green
+    Write-Host ((Get-ToolText "Alle Aufgaben erledigt. Gesamtlaufzeit: " "All tasks completed. Total runtime: ") + $totalSecs + "s") -ForegroundColor Green
+    Write-Host ((Get-ToolText "Ausgabe: " "Output: ") + $exportPath) -ForegroundColor Green
     if ($asked) { Open-ToolResult $exportPath }
 }
 

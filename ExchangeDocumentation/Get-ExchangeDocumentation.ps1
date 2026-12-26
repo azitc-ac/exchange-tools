@@ -37,10 +37,11 @@ param(
 )
 
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.1.1'
+$script:Version = '1.2.0'
 
 # Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
-$script:ToolLanguage = 'en'
+# Sprache automatisch nach der Windows-Anzeigesprache (de sonst en)
+$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'de') { 'de' } else { 'en' })
 $script:ToolIsGui    = $false
 # <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
 #                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
@@ -257,6 +258,10 @@ Initialize-OnPremPrerequisite
 } catch { Wait-RunEnd $_.Exception.Message; throw }
 [Threading.Thread]::CurrentThread.CurrentCulture = $systemCulture
 
+# Titelzeile der Konsole: Werkzeugname in der gewählten Sprache plus Blog-Adresse.
+$script:BlogUrl = 'https://blog.zarenko.net'
+try { $Host.UI.RawUI.WindowTitle = (Get-ToolText 'Exchange-Dokumentation' 'Exchange documentation') + "  -  $script:BlogUrl" } catch { }
+
 $FormatEnumerationLimit = -1
 $sep         = [char]0x00A7  # §  — multi-value separator within CSV fields
 $csvDelim    = ";"
@@ -441,7 +446,7 @@ function Get-MailboxFolderPermissionsForAllFolders {
             })
         }
     }
-    Write-Host "    [$smtp] $total folders scanned, $($results.Count) custom permissions found"
+    Write-Host (Get-ToolText "    [$smtp] $total Ordner geprüft, $($results.Count) eigene Berechtigungen gefunden" "    [$smtp] $total folders scanned, $($results.Count) custom permissions found")
     Write-Progress -Activity "Folder permissions [$smtp]" -ParentId 1 -Completed
     return $results
 }
@@ -456,7 +461,7 @@ try {
     $Kunde       = "$($OrgSettings.Name)"
     if (-not $Kunde) { throw 'no answer' }
 } catch {
-    $reason = "The Exchange organization cannot be read, nothing was written: $($_.Exception.Message)"
+    $reason = Get-ToolText "Die Exchange-Organisation ist nicht lesbar, es wurde nichts geschrieben: $($_.Exception.Message)" "The Exchange organization cannot be read, nothing was written: $($_.Exception.Message)"
     Wait-RunEnd $reason
     throw $reason
 }
@@ -464,22 +469,22 @@ try {
 # Without parameters: ask for the parts that take one query per mailbox or folder
 $asked = -not $PSBoundParameters.Count -and (Test-ToolInteractive)
 if ($asked) {
-    Write-Host "Organization: $Kunde. This script only reads, it changes nothing."
-    $what = Read-ToolChoice -Prompt 'What should be documented?' -Options @(
-        'Standard: everything except the parts below'
-        'Standard plus permissions of every mailbox folder, inbox rules and mobile devices (takes much longer)'
-        'Choose each part')
+    Write-Host (Get-ToolText "Organisation: $Kunde. Dieses Skript liest nur, es ändert nichts." "Organization: $Kunde. This script only reads, it changes nothing.")
+    $what = Read-ToolChoice -Prompt (Get-ToolText 'Was soll dokumentiert werden?' 'What should be documented?') -Options @(
+        (Get-ToolText 'Standard: alles außer den folgenden Teilen' 'Standard: everything except the parts below')
+        (Get-ToolText 'Standard plus Berechtigungen jedes Postfachordners, Posteingangsregeln und Mobilgeräte (dauert viel länger)' 'Standard plus permissions of every mailbox folder, inbox rules and mobile devices (takes much longer)')
+        (Get-ToolText 'Jeden Teil einzeln wählen' 'Choose each part'))
     if ($what -eq 1) { $includeMailboxFolderPermissions = $true; $includeInboxRules = $true; $includeMobileDevices = $true }
     if ($what -eq 2) {
-        $includeMailboxFolderPermissions = Read-ToolYesNo -Prompt 'Permissions of every mailbox folder (one query per folder, slowest part)?'
-        $includeInboxRules    = Read-ToolYesNo -Prompt 'Inbox rules (one query per mailbox)?'
-        $includeMobileDevices = Read-ToolYesNo -Prompt 'Mobile devices (one query per mailbox)?'
+        $includeMailboxFolderPermissions = Read-ToolYesNo -Prompt (Get-ToolText 'Berechtigungen jedes Postfachordners (eine Abfrage je Ordner, langsamster Teil)?' 'Permissions of every mailbox folder (one query per folder, slowest part)?')
+        $includeInboxRules    = Read-ToolYesNo -Prompt (Get-ToolText 'Posteingangsregeln (eine Abfrage je Postfach)?' 'Inbox rules (one query per mailbox)?')
+        $includeMobileDevices = Read-ToolYesNo -Prompt (Get-ToolText 'Mobilgeräte (eine Abfrage je Postfach)?' 'Mobile devices (one query per mailbox)?')
     }
     $command = '.\Get-ExchangeDocumentation.ps1'
     if ($includeMailboxFolderPermissions) { $command += ' -includeMailboxFolderPermissions' }
     if ($includeInboxRules)               { $command += ' -includeInboxRules' }
     if ($includeMobileDevices)            { $command += ' -includeMobileDevices' }
-    Write-Host "`nNext time directly:`n  $command" -ForegroundColor Cyan
+    Write-Host (Get-ToolText "`nNächstes Mal direkt:`n  $command" "`nNext time directly:`n  $command") -ForegroundColor Cyan
 }
 
 $logpath     = "$PSScriptRoot\EXOnprem-Doku"
@@ -487,10 +492,10 @@ if (-not (Test-Path $logpath)) { New-Item -ItemType Directory -Path $logpath | O
 Push-Location $logpath
 
 $runStart = Get-Date
-Write-Host "`nExchange On-Premises Documentation v3.2" -ForegroundColor White
-Write-Host "Organisation : $Kunde"
-Write-Host "Output path  : $logpath"
-Write-Host "Started      : $runStart"
+Write-Host (Get-ToolText "`nExchange-On-Premises-Dokumentation v3.2" "`nExchange On-Premises Documentation v3.2") -ForegroundColor White
+Write-Host (Get-ToolText "Organisation  : $Kunde"   "Organization  : $Kunde")
+Write-Host (Get-ToolText "Ausgabepfad   : $logpath" "Output path   : $logpath")
+Write-Host (Get-ToolText "Gestartet     : $runStart" "Started       : $runStart")
 Write-Host ("-" * 60)
 
 # All domains of the forest, not only the one of this server. Set back at the end.
@@ -502,7 +507,7 @@ Invoke-EXQuery 'Set-ADServerSettings' { Set-ADServerSettings -ViewEntireForest $
 # ============================================================
 #region Infrastructure
 # ============================================================
-Write-Host "`n## [1/9] Infrastructure ##" -ForegroundColor Cyan
+Write-Host (Get-ToolText "`n## [1/9] Infrastruktur ##" "`n## [1/9] Infrastructure ##") -ForegroundColor Cyan
 $sectionStart = Get-Date
 
 $exServers = Invoke-EXQuery 'Get-ExchangeServer' { Get-ExchangeServer }
@@ -568,13 +573,13 @@ foreach ($srv in $casServers) {
 }
 $vDirList | Export-EXData -FileName "Infrastructure_ClientAccessURLs.csv" -Query (@('Get-ExchangeServer', 'Get-ClientAccessService') + $vDirTypes.Cmd)
 
-Write-Host "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s"
+Write-Host (Get-ToolText "  Fertig in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s" "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s")
 #endregion Infrastructure
 
 # ============================================================
 #region HybridConfig
 # ============================================================
-Write-Host "`n## [2/9] Hybrid Configuration ##" -ForegroundColor Cyan
+Write-Host (Get-ToolText "`n## [2/9] Hybridkonfiguration ##" "`n## [2/9] Hybrid Configuration ##") -ForegroundColor Cyan
 $sectionStart = Get-Date
 
 $hybridConfig = Invoke-EXQuery 'Get-HybridConfiguration' { Get-HybridConfiguration }
@@ -621,13 +626,13 @@ $summaryLines += "Federation Trust          : $(Get-EXState $fedTrust 'Get-Feder
 $summaryLines | Out-File (Join-Path $logpath ($Kunde + "_Hybrid_Summary.txt")) -Encoding $csvEncoding -Force
 $summaryLines | ForEach-Object { Write-Host "  $_" }
 
-Write-Host "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s"
+Write-Host (Get-ToolText "  Fertig in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s" "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s")
 #endregion HybridConfig
 
 # ============================================================
 #region Organization
 # ============================================================
-Write-Host "`n## [3/9] Organization ##" -ForegroundColor Cyan
+Write-Host (Get-ToolText "`n## [3/9] Organisation ##" "`n## [3/9] Organization ##") -ForegroundColor Cyan
 $sectionStart = Get-Date
 
 # Full OrgConfig (all properties — ConvertTo-FlatObject handles the wide output)
@@ -687,13 +692,13 @@ foreach ($domain in $acceptedDomains) {
 }
 $mxList | Export-EXData -FileName "Org_MXRecords.csv" -Query 'Get-AcceptedDomain', 'Resolve-DnsName MX'
 
-Write-Host "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s"
+Write-Host (Get-ToolText "  Fertig in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s" "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s")
 #endregion Organization
 
 # ============================================================
 #region Transport
 # ============================================================
-Write-Host "`n## [4/9] Transport ##" -ForegroundColor Cyan
+Write-Host (Get-ToolText "`n## [4/9] Transport ##" "`n## [4/9] Transport ##") -ForegroundColor Cyan
 $sectionStart = Get-Date
 
 Invoke-EXQuery 'Get-ReceiveConnector' { Get-ReceiveConnector } |
@@ -719,13 +724,13 @@ if ($dbJournal) {
     Write-Host "    $(Get-EXState $null 'Get-MailboxDatabase' -No 'No per-database journaling configured')"
 }
 
-Write-Host "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s"
+Write-Host (Get-ToolText "  Fertig in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s" "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s")
 #endregion Transport
 
 # ============================================================
 #region Policies
 # ============================================================
-Write-Host "`n## [5/9] Policies ##" -ForegroundColor Cyan
+Write-Host (Get-ToolText "`n## [5/9] Richtlinien ##" "`n## [5/9] Policies ##") -ForegroundColor Cyan
 $sectionStart = Get-Date
 
 Invoke-EXQuery 'Get-OwaMailboxPolicy' { Get-OwaMailboxPolicy } |
@@ -743,18 +748,18 @@ Invoke-EXQuery 'Get-IRMConfiguration' { Get-IRMConfiguration } |
 Invoke-EXQuery 'Get-RMSTemplate' { Get-RMSTemplate } |
     ConvertTo-FlatObject | Export-EXData -FileName "Policies_RMSTemplates.csv" -Query 'Get-RMSTemplate'
 
-Write-Host "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s"
+Write-Host (Get-ToolText "  Fertig in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s" "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s")
 #endregion Policies
 
 # ============================================================
 #region Mailboxes
 # ============================================================
-Write-Host "`n## [6/9] Mailboxes ##" -ForegroundColor Cyan
+Write-Host (Get-ToolText "`n## [6/9] Postfächer ##" "`n## [6/9] Mailboxes ##") -ForegroundColor Cyan
 $sectionStart = Get-Date
 
-Write-Host "  Loading all mailboxes..." -NoNewline
+Write-Host (Get-ToolText "  Lade alle Postfächer..." "  Loading all mailboxes...") -NoNewline
 $users = @(Invoke-EXQuery 'Get-Mailbox' { Get-Mailbox -ResultSize Unlimited })
-Write-Host " $($users.Count) found."
+Write-Host (Get-ToolText " $($users.Count) gefunden." " $($users.Count) found.")
 
 $users | Select-Object `
     UserPrincipalName, Identity, DisplayName, Alias,
@@ -801,7 +806,7 @@ foreach ($q in 'Get-Mailbox', 'Get-Mailbox -GroupMailbox', 'Get-Mailbox -PublicF
 Write-Host "    -> $($Kunde)_Mailboxes_CountByType.csv"
 
 # --- Mailbox Permissions ---
-Write-Host "  Collecting mailbox permissions (FullAccess, SendAs, SendOnBehalf, Forwarding)..."
+Write-Host (Get-ToolText "  Sammle Postfachberechtigungen (FullAccess, SendAs, SendOnBehalf, Weiterleitung)..." "  Collecting mailbox permissions (FullAccess, SendAs, SendOnBehalf, Forwarding)...")
 $total = $users.Count
 $i     = 0
 
@@ -856,7 +861,7 @@ $users |
     Export-EXData -FileName "Mailboxes_ForwardTo.csv" -Query 'Get-Mailbox'
 
 # --- Mailbox Statistics ---
-Write-Host "  Collecting mailbox statistics..."
+Write-Host (Get-ToolText "  Sammle Postfachstatistiken..." "  Collecting mailbox statistics...")
 $i = 0
 $mbxStatList = [System.Collections.Generic.List[PSObject]]::new()
 $arcStatList = [System.Collections.Generic.List[PSObject]]::new()
@@ -901,18 +906,18 @@ $arcStatList | Select-Object UserPrincipalName, DisplayName, MailboxType, Mailbo
     ItemCount, TotalItemSize, TotalItemSizeBytes, LastLoggedOnUserAccount, LastLogonTime |
     Export-EXData -FileName "Mailboxes_MailboxStatistics_Archive.csv" -Query 'Get-Mailbox', 'Get-MailboxStatistics -Archive'
 
-Write-Host "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s"
+Write-Host (Get-ToolText "  Fertig in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s" "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s")
 #endregion Mailboxes
 
 # ============================================================
 #region Groups
 # ============================================================
-Write-Host "`n## [7/9] Groups ##" -ForegroundColor Cyan
+Write-Host (Get-ToolText "`n## [7/9] Gruppen ##" "`n## [7/9] Groups ##") -ForegroundColor Cyan
 $sectionStart = Get-Date
 
-Write-Host "  Loading distribution / mail-enabled security groups..." -NoNewline
+Write-Host (Get-ToolText "  Lade Verteiler- / E-Mail-aktivierte Sicherheitsgruppen..." "  Loading distribution / mail-enabled security groups...") -NoNewline
 $allGroups = @(Invoke-EXQuery 'Get-DistributionGroup' { Get-DistributionGroup -ResultSize Unlimited })
-Write-Host " $($allGroups.Count) found."
+Write-Host (Get-ToolText " $($allGroups.Count) gefunden." " $($allGroups.Count) found.")
 
 $allGroups | Select-Object `
     Name, DisplayName, Alias, PrimarySmtpAddress,
@@ -930,7 +935,7 @@ $allGroups | Select-Object `
     | Export-EXData -FileName "Groups_DistributionGroups.csv" -Query 'Get-DistributionGroup'
 
 # Members
-Write-Host "  Collecting group members..."
+Write-Host (Get-ToolText "  Sammle Gruppenmitglieder..." "  Collecting group members...")
 $memberList = [System.Collections.Generic.List[PSObject]]::new()
 $gi = 0
 foreach ($grp in $allGroups) {
@@ -955,9 +960,9 @@ Write-Progress -Activity "Get-DistributionGroupMember" -Completed
 $memberList | Export-EXData -FileName "Groups_DistributionGroupMembers.csv" -Query 'Get-DistributionGroup', 'Get-DistributionGroupMember'
 
 # Dynamic distribution groups
-Write-Host "  Loading dynamic distribution groups..." -NoNewline
+Write-Host (Get-ToolText "  Lade dynamische Verteilergruppen..." "  Loading dynamic distribution groups...") -NoNewline
 $dynGroups = @(Invoke-EXQuery 'Get-DynamicDistributionGroup' { Get-DynamicDistributionGroup -ResultSize Unlimited })
-Write-Host " $($dynGroups.Count) found."
+Write-Host (Get-ToolText " $($dynGroups.Count) gefunden." " $($dynGroups.Count) found.")
 $dynGroups | Select-Object `
     Name, DisplayName, Alias, PrimarySmtpAddress,
     @{N="EmailAddresses";E={ ($_.EmailAddresses | ForEach-Object {"$_"}) -join $sep }},
@@ -966,18 +971,18 @@ $dynGroups | Select-Object `
     HiddenFromAddressListsEnabled `
     | Export-EXData -FileName "Groups_DynamicDistributionGroups.csv" -Query 'Get-DynamicDistributionGroup'
 
-Write-Host "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s"
+Write-Host (Get-ToolText "  Fertig in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s" "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s")
 #endregion Groups
 
 # ============================================================
 #region Other Recipients
 # ============================================================
-Write-Host "`n## [8/9] Other Recipients ##" -ForegroundColor Cyan
+Write-Host (Get-ToolText "`n## [8/9] Weitere Empfänger ##" "`n## [8/9] Other Recipients ##") -ForegroundColor Cyan
 $sectionStart = Get-Date
 
-Write-Host "  Mail contacts..." -NoNewline
+Write-Host (Get-ToolText "  E-Mail-Kontakte..." "  Mail contacts...") -NoNewline
 $contacts = @(Invoke-EXQuery 'Get-MailContact' { Get-MailContact -ResultSize Unlimited })
-Write-Host " $($contacts.Count) found."
+Write-Host (Get-ToolText " $($contacts.Count) gefunden." " $($contacts.Count) found.")
 $contacts | Select-Object `
     Name, Alias, DisplayName, ExternalEmailAddress,
     @{N="EmailAddresses";E={ ($_.EmailAddresses | ForEach-Object {"$_"}) -join $sep }},
@@ -985,9 +990,9 @@ $contacts | Select-Object `
     CustomAttribute1, CustomAttribute2, CustomAttribute3 `
     | Export-EXData -FileName "Recipients_MailContacts.csv" -Query 'Get-MailContact'
 
-Write-Host "  Mail users..." -NoNewline
+Write-Host (Get-ToolText "  E-Mail-Benutzer..." "  Mail users...") -NoNewline
 $mailUsers = @(Invoke-EXQuery 'Get-MailUser' { Get-MailUser -ResultSize Unlimited })
-Write-Host " $($mailUsers.Count) found."
+Write-Host (Get-ToolText " $($mailUsers.Count) gefunden." " $($mailUsers.Count) found.")
 $mailUsers | Select-Object `
     Name, Alias, DisplayName, UserPrincipalName, ExternalEmailAddress,
     @{N="EmailAddresses";E={ ($_.EmailAddresses | ForEach-Object {"$_"}) -join $sep }},
@@ -995,9 +1000,9 @@ $mailUsers | Select-Object `
     | Export-EXData -FileName "Recipients_MailUsers.csv" -Query 'Get-MailUser'
 
 # Resource mailboxes + CalendarProcessing
-Write-Host "  Resource mailboxes (Room + Equipment) + CalendarProcessing..." -NoNewline
+Write-Host (Get-ToolText "  Ressourcenpostfächer (Raum + Ausstattung) + CalendarProcessing..." "  Resource mailboxes (Room + Equipment) + CalendarProcessing...") -NoNewline
 $resourceMBX = $users | Where-Object { $_.RecipientTypeDetails -in "RoomMailbox","EquipmentMailbox" }
-Write-Host " $($resourceMBX.Count) found."
+Write-Host (Get-ToolText " $($resourceMBX.Count) gefunden." " $($resourceMBX.Count) found.")
 $calProcList = [System.Collections.Generic.List[PSObject]]::new()
 foreach ($r in $resourceMBX) {
     $cp = Invoke-EXQuery 'Get-CalendarProcessing' { Get-CalendarProcessing -Identity (Get-EXKey $r) } $r.UserPrincipalName | ConvertTo-FlatObject
@@ -1010,13 +1015,13 @@ foreach ($r in $resourceMBX) {
 }
 $calProcList | Export-EXData -FileName "Recipients_ResourceMBX_CalendarProcessing.csv" -Query 'Get-Mailbox', 'Get-CalendarProcessing'
 
-Write-Host "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s"
+Write-Host (Get-ToolText "  Fertig in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s" "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s")
 #endregion Other Recipients
 
 # ============================================================
 #region Public Folders
 # ============================================================
-Write-Host "`n## [9/9] Public Folders ##" -ForegroundColor Cyan
+Write-Host (Get-ToolText "`n## [9/9] Öffentliche Ordner ##" "`n## [9/9] Public Folders ##") -ForegroundColor Cyan
 $sectionStart = Get-Date
 
 $PF = $null
@@ -1071,20 +1076,20 @@ catch {
         Add-EXQueryError 'Get-PublicFolder' '\' $_.Exception.Message
         Export-EXData -FileName "PF_Structure.csv" -Query 'Get-PublicFolder'
     } elseif (-not $PF) {
-        Write-Host "  No public folders found." -ForegroundColor Yellow
+        Write-Host (Get-ToolText "  Keine öffentlichen Ordner gefunden." "  No public folders found.") -ForegroundColor Yellow
         [pscustomobject]@{ Info = "No public folders found" } | Export-EXData -FileName "PF_Structure.csv"
     } else {
-        Write-Host "  Error: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host (Get-ToolText "  Fehler: $($_.Exception.Message)" "  Error: $($_.Exception.Message)") -ForegroundColor Red
     }
 }
-Write-Host "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s"
+Write-Host (Get-ToolText "  Fertig in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s" "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s")
 #endregion Public Folders
 
 # ============================================================
 #region Optional — Inbox Rules
 # ============================================================
 if ($includeInboxRules) {
-    Write-Host "`n## [Opt] Inbox Rules ##" -ForegroundColor Cyan
+    Write-Host (Get-ToolText "`n## [Opt] Posteingangsregeln ##" "`n## [Opt] Inbox Rules ##") -ForegroundColor Cyan
     $sectionStart = Get-Date
     $inboxRulesDir = Join-Path $logpath "InboxRules"
     if (-not (Test-Path $inboxRulesDir)) { New-Item -ItemType Directory -Path $inboxRulesDir | Out-Null }
@@ -1102,7 +1107,7 @@ if ($includeInboxRules) {
         }
     }
     Write-Progress -Activity "Get-InboxRule" -Completed
-    Write-Host "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s"
+    Write-Host (Get-ToolText "  Fertig in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s" "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s")
 }
 #endregion Optional — Inbox Rules
 
@@ -1110,7 +1115,7 @@ if ($includeInboxRules) {
 #region Optional — Mobile Devices
 # ============================================================
 if ($includeMobileDevices) {
-    Write-Host "`n## [Opt] Mobile Devices ##" -ForegroundColor Cyan
+    Write-Host (Get-ToolText "`n## [Opt] Mobilgeräte ##" "`n## [Opt] Mobile Devices ##") -ForegroundColor Cyan
     $sectionStart = Get-Date
     $mobileList = [System.Collections.Generic.List[PSObject]]::new()
     $total = $users.Count; $i = 0
@@ -1136,7 +1141,7 @@ if ($includeMobileDevices) {
     }
     Write-Progress -Activity "Get-MobileDeviceStatistics" -Completed
     $mobileList | Export-EXData -FileName "Optional_MobileDevices.csv" -Query 'Get-Mailbox', 'Get-MobileDeviceStatistics'
-    Write-Host "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s"
+    Write-Host (Get-ToolText "  Fertig in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s" "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s")
 }
 #endregion Optional — Mobile Devices
 
@@ -1144,7 +1149,7 @@ if ($includeMobileDevices) {
 #region Optional — Mailbox Folder Permissions
 # ============================================================
 if ($includeMailboxFolderPermissions) {
-    Write-Host "`n## [Opt] Mailbox Folder Permissions ##" -ForegroundColor Cyan
+    Write-Host (Get-ToolText "`n## [Opt] Postfachordner-Berechtigungen ##" "`n## [Opt] Mailbox Folder Permissions ##") -ForegroundColor Cyan
     $sectionStart = Get-Date
     $mbxPermsDir = Join-Path $logpath "MBXPerms"
     if (-not (Test-Path $mbxPermsDir)) { New-Item -ItemType Directory -Path $mbxPermsDir | Out-Null }
@@ -1161,14 +1166,14 @@ if ($includeMailboxFolderPermissions) {
         }
     }
     Write-Progress -Activity "Mailbox folder permissions" -Completed -Id 1
-    Write-Host "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s"
+    Write-Host (Get-ToolText "  Fertig in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s" "  Done in $([math]::Round(((Get-Date)-$sectionStart).TotalSeconds))s")
 }
 #endregion Optional — Mailbox Folder Permissions
 
 # ============================================================
 #region Merge & Summary
 # ============================================================
-Write-Host "`n## Merge & Summary ##" -ForegroundColor Cyan
+Write-Host (Get-ToolText "`n## Zusammenführung & Übersicht ##" "`n## Merge & Summary ##") -ForegroundColor Cyan
 
 $mbxInfos     = @(Import-Csv (Join-Path $logpath ($Kunde + "_Mailboxes_Mailboxes.csv"))             -Delimiter $csvDelim | Where-Object { -not $_.PSObject.Properties['Info'] })
 $mbxStatInfos = Import-Csv (Join-Path $logpath ($Kunde + "_Mailboxes_MailboxStatistics.csv"))       -Delimiter $csvDelim
@@ -1241,11 +1246,11 @@ Pop-Location
 
 $totalSecs = [math]::Round(((Get-Date) - $runStart).TotalSeconds)
 Write-Host "`n$("=" * 60)" -ForegroundColor White
-Write-Host "All done.  Total runtime: ${totalSecs}s" -ForegroundColor Green
+Write-Host (Get-ToolText "Fertig.  Gesamtlaufzeit: ${totalSecs}s" "All done.  Total runtime: ${totalSecs}s") -ForegroundColor Green
 if ($notDetermined) {
-    Write-Host "Incomplete: these queries failed, details in $($Kunde)_NotDetermined.csv" -ForegroundColor Yellow
-    foreach ($g in ($notDetermined | Group-Object Query)) { Write-Host "  - $($g.Name): $(($g.Group | Measure-Object Count -Sum).Sum) error(s)" -ForegroundColor Yellow }
+    Write-Host (Get-ToolText "Unvollständig: diese Abfragen scheiterten, Details in $($Kunde)_NotDetermined.csv" "Incomplete: these queries failed, details in $($Kunde)_NotDetermined.csv") -ForegroundColor Yellow
+    foreach ($g in ($notDetermined | Group-Object Query)) { Write-Host (Get-ToolText "  - $($g.Name): $(($g.Group | Measure-Object Count -Sum).Sum) Fehler" "  - $($g.Name): $(($g.Group | Measure-Object Count -Sum).Sum) error(s)") -ForegroundColor Yellow }
 }
-Write-Host "Output: $logpath" -ForegroundColor Green
+Write-Host (Get-ToolText "Ausgabe: $logpath" "Output: $logpath") -ForegroundColor Green
 if ($asked) { Open-ToolResult $logpath }
 Wait-RunEnd
