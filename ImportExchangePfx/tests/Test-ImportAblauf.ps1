@@ -19,6 +19,10 @@ $script:pass = 0; $script:fail = 0
 function Check([string]$Name, $Ok) {
     if ($Ok) { $script:pass++; Write-Output "  OK   $Name" } else { $script:fail++; Write-Output "  FEHL $Name" }
 }
+# Der Prolog (mit Get-ToolText) wird hier nicht geladen - nur einzelne Funktionen. Darum die
+# gleiche Zweisprachigkeits-Attrappe wie im Prolog, umschaltbar über $script:TestLang.
+$script:TestLang = 'de'
+function Get-ToolText([string]$De, [string]$En) { if ($script:TestLang -eq 'en') { $En } else { $De } }
 $baum = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $Quelle 'import-ExchangePFX.ps1'), [ref]$null, [ref]$null)
 foreach ($fn in 'Get-PfxInfo', 'Invoke-PfxImportDialog') {
     $def = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq $fn }, $true)
@@ -67,6 +71,13 @@ try {
     Check 'abgelaufen: steht in der Frage' ($W.Frage -match 'ABGELAUFEN')
     Lauf @{ Scheitert = $true }
     Check 'Import scheitert: keine Erfolgsmeldung' ($fehler -match 'RPC-Fehler' -and -not $W.Meldungen.Count)
+
+    # Zweisprachigkeit: bei englischer Anzeigesprache wechseln Frage und Meldung mit.
+    $script:TestLang = 'en'
+    Lauf @{}
+    Check 'Englisch: Frage und Meldung wechseln mit der Anzeigesprache' (
+        $W.Frage -match 'Import on' -and $W.Frage -notmatch 'importieren' -and "$($W.Meldungen)" -match 'not assigned to any service')
+    $script:TestLang = 'de'
 } finally { Remove-Item $datei -Force }
 
 Write-Output ("  {0} bestanden, {1} fehlgeschlagen" -f $script:pass, $script:fail)

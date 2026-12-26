@@ -18,11 +18,12 @@ param([string]$PfxPath)
 # Voraussetzungen. Der Block zwischen den Markern stammt aus build/Prolog.OnPrem.ps1
 # und wird von build/Sync-Prolog.ps1 gepflegt - nicht von Hand ändern.
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.1.0'
+$script:Version = '1.2.0'
 
 $script:RequiredCmdlets = @('Import-ExchangeCertificate')
 $script:ToolIsGui       = $true
-$script:ToolLanguage = 'de'
+# Sprache automatisch aus der Windows-Anzeigesprache: Deutsch auf deutschem Windows, sonst Englisch.
+$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'de') { 'de' } else { 'en' })
 # <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
 #                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
 # Erwartet davor gesetzt:
@@ -226,26 +227,30 @@ Initialize-OnPremPrerequisite
 # Alle Meldungen sind Dialoge: Die EXE hat keine Konsole.
 Add-Type -AssemblyName System.Windows.Forms
 
+# Titelzeile aller Dialoge: Werkzeugname in der gewählten Sprache plus Blog-Adresse.
+$script:BlogUrl = 'https://blog.zarenko.net'
+$script:Caption = (Get-ToolText 'PFX importieren' 'Import PFX') + "  -  $script:BlogUrl"
+
 function Show-Message([string]$Text, [string]$Icon = 'Information') {
-    [void][System.Windows.Forms.MessageBox]::Show($Text, 'PFX importieren', 'OK', $Icon)
+    [void][System.Windows.Forms.MessageBox]::Show($Text, $script:Caption, 'OK', $Icon)
 }
 
 function Confirm-Import([string]$Text) {
     # Die Vorgabe ist Nein: Ein versehentliches Enter importiert nichts.
-    [System.Windows.Forms.MessageBox]::Show($Text, 'PFX importieren', 'YesNo', 'Question', 'Button2') -eq 'Yes'
+    [System.Windows.Forms.MessageBox]::Show($Text, $script:Caption, 'YesNo', 'Question', 'Button2') -eq 'Yes'
 }
 
 function Select-PfxFile {
     $ofd = New-Object System.Windows.Forms.OpenFileDialog
-    $ofd.Title = "PFX für den Import auf $env:COMPUTERNAME wählen"
-    $ofd.Filter = 'PFX-Datei (*.pfx;*.p12)|*.pfx;*.p12|Alle Dateien (*.*)|*.*'
+    $ofd.Title = Get-ToolText "PFX für den Import auf $env:COMPUTERNAME wählen" "Choose a PFX to import on $env:COMPUTERNAME"
+    $ofd.Filter = Get-ToolText 'PFX-Datei (*.pfx;*.p12)|*.pfx;*.p12|Alle Dateien (*.*)|*.*' 'PFX file (*.pfx;*.p12)|*.pfx;*.p12|All files (*.*)|*.*'
     $ofd.CheckFileExists = $true
     if ($ofd.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $ofd.FileName }
 }
 
 function Read-PfxPassword([string]$File) {
     # Der Benutzername im Dialog wird nicht verwendet. Abbrechen liefert nichts.
-    $cred = $Host.UI.PromptForCredential('PFX importieren', "Kennwort für $(Split-Path $File -Leaf) (Benutzername wird nicht verwendet)", 'PFX', '')
+    $cred = $Host.UI.PromptForCredential($script:Caption, (Get-ToolText "Kennwort für $(Split-Path $File -Leaf) (Benutzername wird nicht verwendet)" "Password for $(Split-Path $File -Leaf) (user name is not used)"), 'PFX', '')
     if ($cred) { $cred.Password }
 }
 
@@ -262,7 +267,7 @@ function Get-PfxInfo {
         $grund = $_.Exception
         while ($grund.InnerException) { $grund = $grund.InnerException }
         if ($grund.HResult -eq 0x80070056) { return $null }   # ERROR_INVALID_PASSWORD
-        throw "Die Datei ist kein lesbares PFX: $($grund.Message)"
+        throw (Get-ToolText "Die Datei ist kein lesbares PFX: $($grund.Message)" "The file is not a readable PFX: $($grund.Message)")
     }
     finally { $plain = $null }
     try {
@@ -278,7 +283,7 @@ function Invoke-PfxImportDialog {
     param([string]$Path)
     if (-not $Path) { $Path = Select-PfxFile }
     if (-not $Path) { return }
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Datei nicht gefunden: $Path" }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw (Get-ToolText "Datei nicht gefunden: $Path" "File not found: $Path") }
     $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $Path).ProviderPath)
 
     $info = $null
@@ -286,25 +291,31 @@ function Invoke-PfxImportDialog {
         $password = Read-PfxPassword $Path
         if (-not $password) { return }
         $info = Get-PfxInfo -Bytes $bytes -Password $password
-        if (-not $info) { Show-Message 'Das Kennwort passt nicht zu dieser Datei. Bitte noch einmal eingeben.' 'Warning' }
+        if (-not $info) { Show-Message (Get-ToolText 'Das Kennwort passt nicht zu dieser Datei. Bitte noch einmal eingeben.' 'The password does not match this file. Please enter it again.') 'Warning' }
     }
     if (-not $info.HasPrivateKey) {
-        Show-Message ("Diese Datei enthält keinen privaten Schlüssel. Exchange kann das Zertifikat damit nicht verwenden.`n`n" +
-                      'Bitte das PFX mit privatem Schlüssel exportieren. Es wurde nichts importiert.') 'Warning'
+        Show-Message (Get-ToolText ("Diese Datei enthält keinen privaten Schlüssel. Exchange kann das Zertifikat damit nicht verwenden.`n`n" +
+                      'Bitte das PFX mit privatem Schlüssel exportieren. Es wurde nichts importiert.') `
+                     ("This file contains no private key. Exchange cannot use the certificate without it.`n`n" +
+                      'Please export the PFX with its private key. Nothing was imported.')) 'Warning'
         return
     }
 
-    $ablauf = $info.NotAfter.ToString('dd.MM.yyyy')
-    if ($info.NotAfter -lt (Get-Date)) { $ablauf += '  (ABGELAUFEN)' }
-    $frage = "Name: $($info.Subject)`nGültig bis: $ablauf`nFingerabdruck: $($info.Thumbprint)`nPrivater Schlüssel: vorhanden, bleibt exportierbar`n`n" +
-             "Auf $env:COMPUTERNAME importieren? Dienste werden noch nicht zugewiesen."
+    $ablauf = $info.NotAfter.ToString((Get-ToolText 'dd.MM.yyyy' 'yyyy-MM-dd'))
+    if ($info.NotAfter -lt (Get-Date)) { $ablauf += (Get-ToolText '  (ABGELAUFEN)' '  (EXPIRED)') }
+    $frage = Get-ToolText `
+        "Name: $($info.Subject)`nGültig bis: $ablauf`nFingerabdruck: $($info.Thumbprint)`nPrivater Schlüssel: vorhanden, bleibt exportierbar`n`nAuf $env:COMPUTERNAME importieren? Dienste werden noch nicht zugewiesen." `
+        "Name: $($info.Subject)`nValid until: $ablauf`nThumbprint: $($info.Thumbprint)`nPrivate key: present, stays exportable`n`nImport on $env:COMPUTERNAME? Services are not assigned yet."
     if (-not (Confirm-Import $frage)) { return }
 
     $neu = Import-ExchangeCertificate -Server $env:COMPUTERNAME -FileData $bytes -Password $password -PrivateKeyExportable $true -ErrorAction Stop
     $befehl = "Enable-ExchangeCertificate -Thumbprint $($info.Thumbprint) -Services IIS,SMTP"
-    $kopiert = try { [System.Windows.Forms.Clipboard]::SetText($befehl); "`n`nDer Befehl liegt in der Zwischenablage." } catch { '' }
-    Show-Message ("Importiert. Das Zertifikat ist noch keinem Dienst zugewiesen.`n`nNächster Schritt in der Exchange Management Shell:`n$befehl$kopiert`n`n" +
-                  'Fragt Exchange, ob das Standard-SMTP-Zertifikat überschrieben werden soll, ist Nein meist richtig.')
+    $kopiert = try { [System.Windows.Forms.Clipboard]::SetText($befehl); (Get-ToolText "`n`nDer Befehl liegt in der Zwischenablage." "`n`nThe command is on the clipboard.") } catch { '' }
+    Show-Message (Get-ToolText `
+        ("Importiert. Das Zertifikat ist noch keinem Dienst zugewiesen.`n`nNächster Schritt in der Exchange Management Shell:`n$befehl$kopiert`n`n" +
+                  'Fragt Exchange, ob das Standard-SMTP-Zertifikat überschrieben werden soll, ist Nein meist richtig.') `
+        ("Imported. The certificate is not assigned to any service yet.`n`nNext step in the Exchange Management Shell:`n$befehl$kopiert`n`n" +
+                  'If Exchange asks whether to overwrite the default SMTP certificate, No is usually right.'))
     if ($PSCommandPath) { $neu }   # für die Konsole; die EXE hat schon alles gezeigt
 }
 
@@ -321,9 +332,9 @@ if (-not $ich.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) 
     Start-Process @start
     return
 }
-if (-not [Environment]::UserInteractive) { throw 'Der Import braucht jemanden, der Datei, Kennwort und Rückfrage beantwortet. Unbeaufsichtigt: AcmeExchange mit -ImportPfx.' }
+if (-not [Environment]::UserInteractive) { throw (Get-ToolText 'Der Import braucht jemanden, der Datei, Kennwort und Rückfrage beantwortet. Unbeaufsichtigt: AcmeExchange mit -ImportPfx.' 'The import needs someone to answer file, password and prompt. Unattended: AcmeExchange with -ImportPfx.') }
 try { Invoke-PfxImportDialog -Path $PfxPath }
 catch {
-    Show-Message "Der Import ist gescheitert:`n`n$($_.Exception.Message)" 'Error'
+    Show-Message (Get-ToolText "Der Import ist gescheitert:`n`n$($_.Exception.Message)" "The import failed:`n`n$($_.Exception.Message)") 'Error'
     throw
 }
