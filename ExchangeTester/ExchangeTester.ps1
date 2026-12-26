@@ -131,7 +131,7 @@ $pnlModernSub.Size     = New-Object System.Drawing.Size(358, 42)
 $form.Controls.Add($pnlModernSub)
 
 $radDCF = New-Object System.Windows.Forms.RadioButton
-$radDCF.Text     = Get-ToolText 'Oeffentliche Office-App und Geraetecode-Fluss' 'Public Office app and Device Code Flow'
+$radDCF.Text     = Get-ToolText 'Öffentliche Office-App und Gerätecode-Fluss' 'Public Office app and Device Code Flow'
 $radDCF.Location = New-Object System.Drawing.Point(2, 1)
 $radDCF.Size     = New-Object System.Drawing.Size(354, 18)
 $radDCF.Checked  = $true
@@ -180,7 +180,7 @@ $chkIgnoreCert.TabIndex = 5
 $form.Controls.Add($chkIgnoreCert)
 
 $chkUseSCP = New-Object System.Windows.Forms.CheckBox
-$chkUseSCP.Text     = Get-ToolText 'SCP verwenden (Domaenenmitglied)' 'Use SCP (domain-joined)'
+$chkUseSCP.Text     = Get-ToolText 'SCP verwenden (Domänenmitglied)' 'Use SCP (domain-joined)'
 $chkUseSCP.Location = New-Object System.Drawing.Point(390, 133)
 $chkUseSCP.Size     = New-Object System.Drawing.Size(200, 20)
 $chkUseSCP.Checked  = $false
@@ -233,12 +233,12 @@ $form.Controls.Add($txtTenantId)
 
 $toolTip = New-Object System.Windows.Forms.ToolTip
 $clientIdTip = Get-ToolText "Anwendungs-(Client-)ID deiner 'Exchange Tester'-App-Registrierung in Entra ID." "Application (client) ID of your 'Exchange Tester' app registration in Entra ID."
-$tenantIdTip = Get-ToolText 'Verzeichnis-(Mandant-)ID - GUID oder Domaene, z. B. contoso.onmicrosoft.com.' 'Directory (tenant) ID — GUID or domain, e.g. contoso.onmicrosoft.com.'
+$tenantIdTip = Get-ToolText 'Verzeichnis-(Mandant-)ID - GUID oder Domäne, z. B. contoso.onmicrosoft.com.' 'Directory (tenant) ID — GUID or domain, e.g. contoso.onmicrosoft.com.'
 $toolTip.SetToolTip($lblClientId, $clientIdTip)
 $toolTip.SetToolTip($txtClientId, $clientIdTip)
 $toolTip.SetToolTip($lblTenantId, $tenantIdTip)
 $toolTip.SetToolTip($txtTenantId, $tenantIdTip)
-$ignoreCertTip = Get-ToolText 'Nicht vertrauenswuerdige / selbstsignierte Zertifikate der geprueften Server annehmen und zusaetzlich TLS 1.0/1.1 fuer sehr alte Exchange-Server erlauben. Ohne Haken: nur TLS 1.2, Zertifikate werden geprueft.' "Accept untrusted / self-signed certificates on the probed servers and also allow TLS 1.0/1.1 for very old Exchange servers. Unchecked: TLS 1.2 only, certificates validated."
+$ignoreCertTip = Get-ToolText 'Nicht vertrauenswürdige / selbstsignierte Zertifikate der geprüften Server annehmen und zusätzlich TLS 1.0/1.1 für sehr alte Exchange-Server erlauben. Ohne Haken: nur TLS 1.2, Zertifikate werden geprüft.' "Accept untrusted / self-signed certificates on the probed servers and also allow TLS 1.0/1.1 for very old Exchange servers. Unchecked: TLS 1.2 only, certificates validated."
 $toolTip.SetToolTip($chkIgnoreCert, $ignoreCertTip)
 #endregion
 
@@ -315,7 +315,7 @@ $tabXml.Controls.Add($rtbXml)
 $ctxLog = New-Object System.Windows.Forms.ContextMenuStrip
 $miLogCopy = New-Object System.Windows.Forms.ToolStripMenuItem((Get-ToolText 'Kopieren' 'Copy'))
 $miLogCopy.ShortcutKeyDisplayString = "Ctrl+C"
-$miLogSelAll = New-Object System.Windows.Forms.ToolStripMenuItem((Get-ToolText 'Alles auswaehlen' 'Select All'))
+$miLogSelAll = New-Object System.Windows.Forms.ToolStripMenuItem((Get-ToolText 'Alles auswählen' 'Select All'))
 $miLogSelAll.ShortcutKeyDisplayString = "Ctrl+A"
 $miLogClear = New-Object System.Windows.Forms.ToolStripMenuItem((Get-ToolText 'Protokoll leeren' 'Clear Log'))
 [void]$ctxLog.Items.Add($miLogCopy)
@@ -335,7 +335,7 @@ $miLogClear.Add_Click({ $rtbLog.Clear() })
 $ctxXml = New-Object System.Windows.Forms.ContextMenuStrip
 $miXmlCopy   = New-Object System.Windows.Forms.ToolStripMenuItem((Get-ToolText 'Kopieren' 'Copy'))
 $miXmlCopy.ShortcutKeyDisplayString = "Ctrl+C"
-$miXmlSelAll = New-Object System.Windows.Forms.ToolStripMenuItem((Get-ToolText 'Alles auswaehlen' 'Select All'))
+$miXmlSelAll = New-Object System.Windows.Forms.ToolStripMenuItem((Get-ToolText 'Alles auswählen' 'Select All'))
 $miXmlSelAll.ShortcutKeyDisplayString = "Ctrl+A"
 $miXmlSave   = New-Object System.Windows.Forms.ToolStripMenuItem((Get-ToolText 'XML speichern unter...' 'Save XML As...'))
 [void]$ctxXml.Items.Add($miXmlCopy)
@@ -937,7 +937,7 @@ function Show-EndpointTestDialog {
     $miCsvCtx.Add_Click({ $btnCopyCsv.PerformClick() })
 
     $btnDlgClose = New-Object System.Windows.Forms.Button
-    $btnDlgClose.Text     = Get-ToolText 'Schliessen' 'Close'
+    $btnDlgClose.Text     = Get-ToolText 'Schließen' 'Close'
     $btnDlgClose.Location = New-Object System.Drawing.Point(864, 453)
     $btnDlgClose.Size     = New-Object System.Drawing.Size(80, 26)
     $btnDlgClose.Anchor   = ([System.Windows.Forms.AnchorStyles]::Right -bor [System.Windows.Forms.AnchorStyles]::Bottom)
@@ -1085,11 +1085,11 @@ function Show-EndpointTestDialog {
                 $item.ForeColor = $col
             }
         }
-        $lblProg.Text = Get-ToolText "$($uSync.Tested) von $($uSync.Total) geprueft…" "Tested $($uSync.Tested) of $($uSync.Total)…"
+        $lblProg.Text = Get-ToolText "$($uSync.Tested) von $($uSync.Total) geprüft…" "Tested $($uSync.Tested) of $($uSync.Total)…"
         Complete-AbortedRun $uPs $uSync
         if ($uSync.Done) {
             $uTimer.Stop()
-            $lblProg.Text      = if ($uSync.RunError) { Get-ToolText "Abgebrochen nach $($uSync.Tested) von $($uSync.Total): $($uSync.RunError)" "Aborted after $($uSync.Tested) of $($uSync.Total): $($uSync.RunError)" } else { Get-ToolText "Fertig  —  $($uSync.Total) URL(s) geprueft." "Done  —  $($uSync.Total) URL(s) tested." }
+            $lblProg.Text      = if ($uSync.RunError) { Get-ToolText "Abgebrochen nach $($uSync.Tested) von $($uSync.Total): $($uSync.RunError)" "Aborted after $($uSync.Tested) of $($uSync.Total): $($uSync.RunError)" } else { Get-ToolText "Fertig  —  $($uSync.Total) URL(s) geprüft." "Done  —  $($uSync.Total) URL(s) tested." }
             $lblProg.ForeColor = if ($uSync.RunError) { [System.Drawing.Color]::DarkRed } else { [System.Drawing.Color]::Black }
             try { $uPs.Dispose() } catch {}
             try { $uRs.Close(); $uRs.Dispose() } catch {}
@@ -2135,7 +2135,7 @@ $btnCreateApp.Add_Click({
         return
     }
     if (-not $adminToken) {
-        [System.Windows.Forms.MessageBox]::Show((Get-ToolText 'Beim Tokenaustausch kam kein Zugriffstoken zurueck.' 'Token exchange returned no access token.'), (Get-ToolText 'Anmeldefehler' 'Auth Error'),
+        [System.Windows.Forms.MessageBox]::Show((Get-ToolText 'Beim Tokenaustausch kam kein Zugriffstoken zurück.' 'Token exchange returned no access token.'), (Get-ToolText 'Anmeldefehler' 'Auth Error'),
             [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
         return
     }
@@ -2291,7 +2291,7 @@ $btnTest.Add_Click({
     $email = $txtEmail.Text.Trim()
     if ($email -notmatch '^[^@\s]+@[^@\s]+\.[^@\s]+$') {
         [System.Windows.Forms.MessageBox]::Show(
-            (Get-ToolText 'Bitte eine gueltige E-Mail-Adresse eingeben.' 'Please enter a valid e-mail address.'),
+            (Get-ToolText 'Bitte eine gültige E-Mail-Adresse eingeben.' 'Please enter a valid e-mail address.'),
             (Get-ToolText 'Eingabefehler' 'Input Error'),
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Warning
@@ -2403,7 +2403,7 @@ $btnAddTests.Add_Click({
     $urlList = Get-AutodiscoverUrls -RawXml $script:LastXml
     if ($urlList.Count -eq 0) {
         [System.Windows.Forms.MessageBox]::Show(
-            (Get-ToolText 'In der AutoDiscover-Antwort wurden keine pruefbaren URLs gefunden.' 'No testable URLs found in the AutoDiscover response.'),
+            (Get-ToolText 'In der AutoDiscover-Antwort wurden keine prüfbaren URLs gefunden.' 'No testable URLs found in the AutoDiscover response.'),
             (Get-ToolText 'Weitere Tests' 'Additional Tests'),
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
@@ -2443,7 +2443,7 @@ $btnAddTests.Add_Click({
                 $acfTid = $txtTenantId.Text.Trim()
                 if (-not $acfCid -or -not $acfTid) {
                     [System.Windows.Forms.MessageBox]::Show(
-                        (Get-ToolText 'Fuer den Auth-Code-Fluss sind Client-ID und Mandant-ID erforderlich.' 'Client ID and Tenant ID are required for Auth Code Flow.'),
+                        (Get-ToolText 'Für den Auth-Code-Fluss sind Client-ID und Mandant-ID erforderlich.' 'Client ID and Tenant ID are required for Auth Code Flow.'),
                         (Get-ToolText 'Konfiguration erforderlich' 'Config Required'), [System.Windows.Forms.MessageBoxButtons]::OK,
                         [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
                     return
@@ -2546,7 +2546,7 @@ $btnAddTests.Add_Click({
                     return
                 }
                 if (-not $a3Tok) {
-                    [System.Windows.Forms.MessageBox]::Show((Get-ToolText 'Beim Tokenaustausch kam kein Zugriffstoken zurueck.' 'Token exchange returned no access token.'), (Get-ToolText 'Anmeldefehler' 'Auth Error'),
+                    [System.Windows.Forms.MessageBox]::Show((Get-ToolText 'Beim Tokenaustausch kam kein Zugriffstoken zurück.' 'Token exchange returned no access token.'), (Get-ToolText 'Anmeldefehler' 'Auth Error'),
                         [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
                     return
                 }
@@ -2705,11 +2705,11 @@ $hybBtnCancel.TabIndex = 7
 $hybBtnCancel.Anchor   = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right)
 $hybForm.Controls.Add($hybBtnCancel)
 
-$toolTip.SetToolTip($hybTxtEmail, (Get-ToolText 'Primaere SMTP-Adresse eines On-Prem-Postfachs. Dient der Endpunkt-Ermittlung per AutoDiscover, wenn das FQDN-Feld leer ist.' 'Primary SMTP address of an on-premises mailbox. Used for AutoDiscover-based endpoint discovery when the FQDN field is empty.'))
+$toolTip.SetToolTip($hybTxtEmail, (Get-ToolText 'Primäre SMTP-Adresse eines On-Prem-Postfachs. Dient der Endpunkt-Ermittlung per AutoDiscover, wenn das FQDN-Feld leer ist.' 'Primary SMTP address of an on-premises mailbox. Used for AutoDiscover-based endpoint discovery when the FQDN field is empty.'))
 $toolTip.SetToolTip($hybTxtFqdn,  (Get-ToolText 'Externer FQDN des On-Prem-MRS-Endpunkts, z. B. mail.contoso.com (der Host mit /EWS/mrsproxy.svc). Leer lassen, um ihn per AutoDiscover zu ermitteln.' 'External FQDN of the on-prem MRS endpoint, e.g. mail.contoso.com (the host serving /EWS/mrsproxy.svc). Leave empty to discover it via AutoDiscover.'))
-$toolTip.SetToolTip($hybTxtUser,  (Get-ToolText 'On-Prem-Konto, DOMAENE\Benutzer oder UPN. Leer lassen, um den angemeldeten Windows-Benutzer zu verwenden (nur lokale Pruefungen).' 'On-premises account, DOMAIN\user or UPN. Leave empty to use the logged-in Windows user (local probes only).'))
+$toolTip.SetToolTip($hybTxtUser,  (Get-ToolText 'On-Prem-Konto, DOMAENE\Benutzer oder UPN. Leer lassen, um den angemeldeten Windows-Benutzer zu verwenden (nur lokale Prüfungen).' 'On-premises account, DOMAIN\user or UPN. Leave empty to use the logged-in Windows user (local probes only).'))
 $toolTip.SetToolTip($hybChkIgnoreCert, $ignoreCertTip)
-$toolTip.SetToolTip($hybChkExo,   (Get-ToolText "Zusaetzlich Test-MigrationServerAvailability in Exchange Online ausfuehren (AdminAPI, Geraetecode-Anmeldung als Exchange-Administrator). Dies ist die einzige Pruefung, die belegt, dass das Rechenzentrum von Microsoft den Endpunkt erreicht." "Additionally run Test-MigrationServerAvailability inside Exchange Online (AdminAPI, device code sign-in as an Exchange admin). This is the only check that proves Microsoft's datacenter can reach the endpoint."))
+$toolTip.SetToolTip($hybChkExo,   (Get-ToolText "Zusätzlich Test-MigrationServerAvailability in Exchange Online ausführen (AdminAPI, Gerätecode-Anmeldung als Exchange-Administrator). Dies ist die einzige Prüfung, die belegt, dass das Rechenzentrum von Microsoft den Endpunkt erreicht." "Additionally run Test-MigrationServerAvailability inside Exchange Online (AdminAPI, device code sign-in as an Exchange admin). This is the only check that proves Microsoft's datacenter can reach the endpoint."))
 #endregion
 
 #region --- Separator + progress bar + tabs ---
@@ -2778,7 +2778,7 @@ $hybTabLog.Controls.Add($hybRtbLog)
 $ctxHybLog = New-Object System.Windows.Forms.ContextMenuStrip
 $miHybCopy = New-Object System.Windows.Forms.ToolStripMenuItem((Get-ToolText 'Kopieren' 'Copy'))
 $miHybCopy.ShortcutKeyDisplayString = "Ctrl+C"
-$miHybSelAll = New-Object System.Windows.Forms.ToolStripMenuItem((Get-ToolText 'Alles auswaehlen' 'Select All'))
+$miHybSelAll = New-Object System.Windows.Forms.ToolStripMenuItem((Get-ToolText 'Alles auswählen' 'Select All'))
 $miHybSelAll.ShortcutKeyDisplayString = "Ctrl+A"
 $miHybClear = New-Object System.Windows.Forms.ToolStripMenuItem((Get-ToolText 'Protokoll leeren' 'Clear Log'))
 [void]$ctxHybLog.Items.Add($miHybCopy)
@@ -3439,7 +3439,7 @@ function Complete-HybridTest {
         $hybForm.Text = $script:HybBase + '  —  ' + (Get-ToolText 'Probleme gefunden' 'Issues found')
         $hybRtbLog.AppendText("`r`nMigration endpoint test finished with issues.`r`n")
     } elseif ($script:HybSync.Open) {
-        $hybForm.Text = $script:HybBase + '  —  ' + (Get-ToolText 'Nicht vollstaendig bestaetigt' 'Not fully confirmed')
+        $hybForm.Text = $script:HybBase + '  —  ' + (Get-ToolText 'Nicht vollständig bestätigt' 'Not fully confirmed')
         $hybRtbLog.AppendText("`r`nNo step failed, but not everything could be confirmed: see the rows WARN, INFO and SKIP.`r`n")
     } else {
         $hybForm.Text = $script:HybBase + '  —  OK'
@@ -3462,7 +3462,7 @@ $hybBtnTest.Add_Click({
 
     if (-not $fqdn -and $email -notmatch '^[^@\s]+@[^@\s]+\.[^@\s]+$') {
         [System.Windows.Forms.MessageBox]::Show(
-            (Get-ToolText 'Den FQDN des MRS-Endpunkts eingeben oder eine gueltige On-Prem-E-Mail-Adresse fuer die Ermittlung per AutoDiscover.' 'Enter the MRS endpoint FQDN, or a valid on-prem e-mail address for AutoDiscover-based discovery.'),
+            (Get-ToolText 'Den FQDN des MRS-Endpunkts eingeben oder eine gültige On-Prem-E-Mail-Adresse für die Ermittlung per AutoDiscover.' 'Enter the MRS endpoint FQDN, or a valid on-prem e-mail address for AutoDiscover-based discovery.'),
             (Get-ToolText 'Eingabefehler' 'Input Error'),
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
@@ -3470,7 +3470,7 @@ $hybBtnTest.Add_Click({
     }
     if ($hybChkExo.Checked -and (-not $user -or -not $pass)) {
         [System.Windows.Forms.MessageBox]::Show(
-            (Get-ToolText ('Fuer die Pruefung aus Exchange Online sind ausdrueckliche On-Prem-Anmeldedaten (Benutzer + Kennwort) erforderlich' +
+            (Get-ToolText ('Für die Prüfung aus Exchange Online sind ausdrückliche On-Prem-Anmeldedaten (Benutzer + Kennwort) erforderlich' +
             ' — Test-MigrationServerAvailability reicht sie an den On-Prem-Endpunkt weiter.') ('Explicit on-prem credentials (user + password) are required for the Exchange Online verification' +
             ' — Test-MigrationServerAvailability passes them to the on-prem endpoint.')),
             (Get-ToolText 'Anmeldedaten erforderlich' 'Credentials Required'),
@@ -3635,7 +3635,7 @@ $hybLblEmailHint.Text = $onPremHint
 #==============================================================================
 
 $hcForm = New-Object System.Windows.Forms.Form
-$hcForm.Text            = Get-ToolText 'Hybrid-Konnektivitaet  —  AutoDiscover · OAuth · Frei/Gebucht · Health' 'Hybrid Connectivity  —  AutoDiscover · OAuth · Free/Busy · Health'
+$hcForm.Text            = Get-ToolText 'Hybrid-Konnektivität  —  AutoDiscover · OAuth · Frei/Gebucht · Health' 'Hybrid Connectivity  —  AutoDiscover · OAuth · Free/Busy · Health'
 $hcForm.ClientSize      = New-Object System.Drawing.Size(620, 150)
 $hcForm.StartPosition   = [System.Windows.Forms.FormStartPosition]::CenterScreen
 $hcForm.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
@@ -3669,7 +3669,7 @@ $hcTxtHost.TabIndex = 1
 $hcForm.Controls.Add($hcTxtHost)
 
 $hcLblHostHint = New-Object System.Windows.Forms.Label
-$hcLblHostHint.Text      = Get-ToolText '(optional; Vorgabe autodiscover.<Domaene>)' '(optional; defaults to autodiscover.<domain>)'
+$hcLblHostHint.Text      = Get-ToolText '(optional; Vorgabe autodiscover.<Domäne>)' '(optional; defaults to autodiscover.<domain>)'
 $hcLblHostHint.Location  = New-Object System.Drawing.Point(420, 42)
 $hcLblHostHint.Size      = New-Object System.Drawing.Size(192, 20)
 $hcLblHostHint.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
@@ -3685,7 +3685,7 @@ $hcForm.Controls.Add($hcChkIgnore)
 $toolTip.SetToolTip($hcChkIgnore, $ignoreCertTip)
 
 $hcLblInfo = New-Object System.Windows.Forms.Label
-$hcLblInfo.Text      = Get-ToolText 'Prueft On-Prem- und Exchange-Online-Endpunkte mit dem aktuellen Windows-Benutzer.' 'Probes on-prem + Exchange Online endpoints with the current Windows user.'
+$hcLblInfo.Text      = Get-ToolText 'Prüft On-Prem- und Exchange-Online-Endpunkte mit dem aktuellen Windows-Benutzer.' 'Probes on-prem + Exchange Online endpoints with the current Windows user.'
 $hcLblInfo.Location  = New-Object System.Drawing.Point(8, 100)
 $hcLblInfo.Size      = New-Object System.Drawing.Size(430, 34)
 $hcLblInfo.ForeColor = [System.Drawing.Color]::Gray
@@ -3700,7 +3700,7 @@ $hcForm.Controls.Add($hcBtnTest)
 $hcForm.AcceptButton = $hcBtnTest
 
 $hcBtnClose = New-Object System.Windows.Forms.Button
-$hcBtnClose.Text     = Get-ToolText 'Schliessen' 'Close'
+$hcBtnClose.Text     = Get-ToolText 'Schließen' 'Close'
 $hcBtnClose.Location = New-Object System.Drawing.Point(536, 112)
 $hcBtnClose.Size     = New-Object System.Drawing.Size(76, 26)
 $hcBtnClose.TabIndex = 4
@@ -3708,14 +3708,14 @@ $hcBtnClose.Add_Click({ $hcForm.Close() })
 $hcForm.Controls.Add($hcBtnClose)
 $hcForm.CancelButton = $hcBtnClose
 
-$toolTip.SetToolTip($hcTxtEmail, (Get-ToolText 'Primaere SMTP-Adresse / UPN. Ihre Domaene steuert On-Prem-AutoDiscover, OAuth-Metadaten und die OpenID-Abfrage des Mandanten.' 'Primary SMTP / UPN. Its domain drives on-prem AutoDiscover, OAuth metadata and the tenant OpenID lookup.'))
-$toolTip.SetToolTip($hcTxtHost,  (Get-ToolText 'Externer FQDN des On-Prem-Exchange-Hosts (z. B. mail.contoso.com). Leer lassen fuer autodiscover.<Domaene>.' 'External FQDN of the on-prem Exchange host (e.g. mail.contoso.com). Leave empty to use autodiscover.<domain>.'))
+$toolTip.SetToolTip($hcTxtEmail, (Get-ToolText 'Primäre SMTP-Adresse / UPN. Ihre Domäne steuert On-Prem-AutoDiscover, OAuth-Metadaten und die OpenID-Abfrage des Mandanten.' 'Primary SMTP / UPN. Its domain drives on-prem AutoDiscover, OAuth metadata and the tenant OpenID lookup.'))
+$toolTip.SetToolTip($hcTxtHost,  (Get-ToolText 'Externer FQDN des On-Prem-Exchange-Hosts (z. B. mail.contoso.com). Leer lassen für autodiscover.<Domäne>.' 'External FQDN of the on-prem Exchange host (e.g. mail.contoso.com). Leave empty to use autodiscover.<domain>.'))
 
 $hcBtnTest.Add_Click({
     $e = $hcTxtEmail.Text.Trim()
     if ($e -notmatch '^[^@\s]+@[^@\s]+\.[^@\s]+$') {
         [System.Windows.Forms.MessageBox]::Show(
-            (Get-ToolText 'Bitte eine gueltige E-Mail-Adresse eingeben.' 'Please enter a valid e-mail address.'), (Get-ToolText 'Eingabefehler' 'Input Error'),
+            (Get-ToolText 'Bitte eine gültige E-Mail-Adresse eingeben.' 'Please enter a valid e-mail address.'), (Get-ToolText 'Eingabefehler' 'Input Error'),
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
         return
@@ -3723,12 +3723,12 @@ $hcBtnTest.Add_Click({
     $entries = Get-HybridConnectivityEndpoints -Email $e -OnPremHost $hcTxtHost.Text.Trim()
     if ($entries.Count -eq 0) {
         [System.Windows.Forms.MessageBox]::Show(
-            (Get-ToolText 'Es konnten keine Endpunkte abgeleitet werden.' 'No endpoints could be derived.'), (Get-ToolText 'Hybrid-Konnektivitaet' 'Hybrid Connectivity'),
+            (Get-ToolText 'Es konnten keine Endpunkte abgeleitet werden.' 'No endpoints could be derived.'), (Get-ToolText 'Hybrid-Konnektivität' 'Hybrid Connectivity'),
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
         return
     }
-    Show-EndpointTestDialog -Title ((Get-ToolText 'Hybrid-Konnektivitaet' 'Hybrid Connectivity') + "  —  $e") -Entries $entries `
+    Show-EndpointTestDialog -Title ((Get-ToolText 'Hybrid-Konnektivität' 'Hybrid Connectivity') + "  —  $e") -Entries $entries `
         -AuthHeader $null -UseWinAuth $true -NetCred $null `
         -IgnoreCert $hcChkIgnore.Checked -Owner $hcForm -CsvName 'hybrid-connectivity.csv'
 })
@@ -4155,7 +4155,7 @@ function Get-FbGraphToken {
 }
 
 $fbForm = New-Object System.Windows.Forms.Form
-$fbForm.Text            = Get-ToolText 'Frei/Gebucht  —  uebergreifende Verfuegbarkeit' 'Free/Busy  —  Cross-Premises Availability'
+$fbForm.Text            = Get-ToolText 'Frei/Gebucht  —  übergreifende Verfügbarkeit' 'Free/Busy  —  Cross-Premises Availability'
 $fbForm.ClientSize      = New-Object System.Drawing.Size(860, 520)
 $fbForm.StartPosition   = [System.Windows.Forms.FormStartPosition]::CenterScreen
 $fbForm.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::Sizable
@@ -4189,13 +4189,13 @@ $fbForm.Controls.Add($fbLblExoHint)
 $fbChkIgnore = New-Object System.Windows.Forms.CheckBox
 $fbChkIgnore.Text = Get-ToolText 'Zertifikatfehler ignorieren' 'Ignore certificate errors'; $fbChkIgnore.Location = New-Object System.Drawing.Point(152, 68); $fbChkIgnore.Size = New-Object System.Drawing.Size(220, 20); $fbChkIgnore.TabIndex = 2
 $fbForm.Controls.Add($fbChkIgnore)
-$toolTip.SetToolTip($fbChkIgnore, (Get-ToolText 'Nicht vertrauenswuerdige / selbstsignierte Zertifikate der geprueften EWS-Endpunkte annehmen (WinHTTP; TLS-Versionen folgen den Windows-Einstellungen).' 'Accept untrusted / self-signed certificates on the probed EWS endpoints (WinHTTP; TLS versions follow the Windows settings).'))
+$toolTip.SetToolTip($fbChkIgnore, (Get-ToolText 'Nicht vertrauenswürdige / selbstsignierte Zertifikate der geprüften EWS-Endpunkte annehmen (WinHTTP; TLS-Versionen folgen den Windows-Einstellungen).' 'Accept untrusted / self-signed certificates on the probed EWS endpoints (WinHTTP; TLS versions follow the Windows settings).'))
 
 $fbBtnTest = New-Object System.Windows.Forms.Button
 $fbBtnTest.Text = "Test"; $fbBtnTest.Location = New-Object System.Drawing.Point(692, 64); $fbBtnTest.Size = New-Object System.Drawing.Size(76, 26); $fbBtnTest.Anchor = $fbAnchTR; $fbBtnTest.TabIndex = 3
 $fbForm.Controls.Add($fbBtnTest); $fbForm.AcceptButton = $fbBtnTest
 $fbBtnClose = New-Object System.Windows.Forms.Button
-$fbBtnClose.Text = Get-ToolText 'Schliessen' 'Close'; $fbBtnClose.Location = New-Object System.Drawing.Point(776, 64); $fbBtnClose.Size = New-Object System.Drawing.Size(76, 26); $fbBtnClose.Anchor = $fbAnchTR; $fbBtnClose.TabIndex = 4
+$fbBtnClose.Text = Get-ToolText 'Schließen' 'Close'; $fbBtnClose.Location = New-Object System.Drawing.Point(776, 64); $fbBtnClose.Size = New-Object System.Drawing.Size(76, 26); $fbBtnClose.Anchor = $fbAnchTR; $fbBtnClose.TabIndex = 4
 $fbBtnClose.Add_Click({ $fbForm.Close() }); $fbForm.CancelButton = $fbBtnClose
 $fbForm.Controls.Add($fbBtnClose)
 
@@ -4232,7 +4232,7 @@ $fbMiCopy.Add_Click({
     if (-not $t) { $t = $fbRtbLog.Text }
     if ($t) { try { [System.Windows.Forms.Clipboard]::SetText($t) } catch {} }
 })
-$fbMiSel = $fbCtxLog.Items.Add((Get-ToolText 'Alles auswaehlen' 'Select All'))
+$fbMiSel = $fbCtxLog.Items.Add((Get-ToolText 'Alles auswählen' 'Select All'))
 $fbMiSel.Add_Click({ $fbRtbLog.SelectAll() })
 $fbMiClr = $fbCtxLog.Items.Add((Get-ToolText 'Leeren' 'Clear'))
 $fbMiClr.Add_Click({ $fbRtbLog.Clear() })
@@ -4255,8 +4255,8 @@ $fbLvw.Add_DoubleClick({
 })
 $fbTabResults.Controls.Add($fbLvw)
 
-$toolTip.SetToolTip($fbTxtOnp, (Get-ToolText 'SMTP-Adresse eines On-Prem-Postfachs. Ziel fuer EXO → On-Prem; ihre Domaene dient zur Ermittlung des On-Prem-EWS-Endpunkts.' 'An on-premises mailbox SMTP address. Target for EXO → On-Prem, and its domain is used to auto-discover the on-prem EWS endpoint.'))
-$toolTip.SetToolTip($fbTxtExo, (Get-ToolText 'SMTP-Adresse eines Exchange-Online-Postfachs. Ziel fuer On-Prem → EXO.' 'An Exchange Online mailbox SMTP address. Target for On-Prem → EXO.'))
+$toolTip.SetToolTip($fbTxtOnp, (Get-ToolText 'SMTP-Adresse eines On-Prem-Postfachs. Ziel für EXO → On-Prem; ihre Domäne dient zur Ermittlung des On-Prem-EWS-Endpunkts.' 'An on-premises mailbox SMTP address. Target for EXO → On-Prem, and its domain is used to auto-discover the on-prem EWS endpoint.'))
+$toolTip.SetToolTip($fbTxtExo, (Get-ToolText 'SMTP-Adresse eines Exchange-Online-Postfachs. Ziel für On-Prem → EXO.' 'An Exchange Online mailbox SMTP address. Target for On-Prem → EXO.'))
 
 # Add one result row (interpreting a probe result)
 function Add-FbRow {
@@ -4333,7 +4333,7 @@ $fbBtnTest.Add_Click({
     $exoMbx = $fbTxtExo.Text.Trim()
     $ign    = $fbChkIgnore.Checked
     if (-not $onpMbx -or -not $exoMbx) {
-        [System.Windows.Forms.MessageBox]::Show((Get-ToolText 'Beide Postfaecher eingeben — eines On-Prem und eines in Exchange Online.' 'Enter both mailboxes — one on-premises and one Exchange Online.'), (Get-ToolText 'Eingabe erforderlich' 'Input Required'), 0, 48) | Out-Null
+        [System.Windows.Forms.MessageBox]::Show((Get-ToolText 'Beide Postfächer eingeben — eines On-Prem und eines in Exchange Online.' 'Enter both mailboxes — one on-premises and one Exchange Online.'), (Get-ToolText 'Eingabe erforderlich' 'Input Required'), 0, 48) | Out-Null
         return
     }
     $fbLvw.Items.Clear()
@@ -4355,7 +4355,7 @@ $fbBtnTest.Add_Click({
             $fbForm.Cursor = [System.Windows.Forms.Cursors]::Default
             $dom = ''; if ($onpMbx -match '@([^@\s]+)$') { $dom = $Matches[1] }
             $ans = [Microsoft.VisualBasic.Interaction]::InputBox(
-                (Get-ToolText "AutoDiscover konnte den On-Prem-EWS-Host fuer $onpMbx nicht ermitteln.`r`nDen On-Prem-Exchange-Host eingeben (z. B. mail.contoso.com):" "AutoDiscover could not determine the on-prem EWS host for $onpMbx.`r`nEnter the on-prem Exchange host (e.g. mail.contoso.com):"),
+                (Get-ToolText "AutoDiscover konnte den On-Prem-EWS-Host für $onpMbx nicht ermitteln.`r`nDen On-Prem-Exchange-Host eingeben (z. B. mail.contoso.com):" "AutoDiscover could not determine the on-prem EWS host for $onpMbx.`r`nEnter the on-prem Exchange host (e.g. mail.contoso.com):"),
                 (Get-ToolText 'On-Prem-EWS-Host' 'On-Prem EWS Host'), "mail.$dom")
             $fbForm.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
             $ans = ($ans -replace '^https?://', '') -replace '/.*$', ''
@@ -4427,21 +4427,21 @@ $lLbl.Font     = New-Object System.Drawing.Font($lForm.Font, [System.Drawing.Fon
 $lForm.Controls.Add($lLbl)
 
 $lBtnAuto = New-Object System.Windows.Forms.Button
-$lBtnAuto.Text     = Get-ToolText "Outlook findet Exchange nicht`nAutoDiscover, Schritt fuer Schritt wie Outlook" "Outlook cannot find Exchange`nAutoDiscover, step by step like Outlook does it"
+$lBtnAuto.Text     = Get-ToolText "Outlook findet Exchange nicht`nAutoDiscover, Schritt für Schritt wie Outlook" "Outlook cannot find Exchange`nAutoDiscover, step by step like Outlook does it"
 $lBtnAuto.Location = New-Object System.Drawing.Point(12, 40)
 $lBtnAuto.Size     = New-Object System.Drawing.Size(384, 58)
 $lBtnAuto.TabIndex = 0
 $lForm.Controls.Add($lBtnAuto)
 
 $lBtnHyb = New-Object System.Windows.Forms.Button
-$lBtnHyb.Text     = Get-ToolText "Postfachmigration zu oder von Exchange Online schlaegt fehl`nMigrationsendpunkt des On-Prem-Servers (MRS-Proxy)" "Mailbox migration to or from Exchange Online fails`nMigration endpoint of the on-prem server (MRS proxy)"
+$lBtnHyb.Text     = Get-ToolText "Postfachmigration zu oder von Exchange Online schlägt fehl`nMigrationsendpunkt des On-Prem-Servers (MRS-Proxy)" "Mailbox migration to or from Exchange Online fails`nMigration endpoint of the on-prem server (MRS proxy)"
 $lBtnHyb.Location = New-Object System.Drawing.Point(12, 104)
 $lBtnHyb.Size     = New-Object System.Drawing.Size(384, 58)
 $lBtnHyb.TabIndex = 1
 $lForm.Controls.Add($lBtnHyb)
 
 $lBtnHcon = New-Object System.Windows.Forms.Button
-$lBtnHcon.Text     = Get-ToolText "Nicht sicher? Alle Endpunkte pruefen`nOn-Prem und Exchange Online: AutoDiscover, OAuth, EWS, Health-Seiten" "Not sure? Check all endpoints`nOn-prem and Exchange Online: AutoDiscover, OAuth, EWS, health pages"
+$lBtnHcon.Text     = Get-ToolText "Nicht sicher? Alle Endpunkte prüfen`nOn-Prem und Exchange Online: AutoDiscover, OAuth, EWS, Health-Seiten" "Not sure? Check all endpoints`nOn-prem and Exchange Online: AutoDiscover, OAuth, EWS, health pages"
 $lBtnHcon.Location = New-Object System.Drawing.Point(12, 248)
 $lBtnHcon.Size     = New-Object System.Drawing.Size(384, 58)
 $lBtnHcon.TabIndex = 3
