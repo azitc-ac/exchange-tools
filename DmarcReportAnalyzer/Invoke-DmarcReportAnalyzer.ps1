@@ -14,6 +14,10 @@
 
     Report-Inhalte sind Fremddaten: Alles, was in den Bericht geht, wird HTML-kodiert.
 
+    Ausgabe, Rückfragen und der HTML-Bericht erscheinen auf Deutsch oder Englisch, je nach
+    Windows-Anzeigesprache. Fachbegriffe und Protokoll-Token (DMARC, SPF, DKIM, p=reject,
+    pass/fail) bleiben in beiden Sprachen englisch.
+
 .PARAMETER Path
     Ordner mit Reports (.xml, .gz, .zip), Unterordner eingeschlossen, oder eine einzelne Datei.
     Ohne -Path, -GroupMailbox und -Mailbox fragt das Skript nach der Quelle.
@@ -97,10 +101,11 @@ param(
 )
 
 # Einzige Stelle für die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.5.0'
+$script:Version = '1.6.0'
 
 # Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
-$script:ToolLanguage = 'de'
+# Sprache automatisch nach der Windows-Anzeigesprache (de sonst en)
+$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'de') { 'de' } else { 'en' })
 $script:ToolIsGui    = $false
 # <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
 #                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
@@ -309,7 +314,7 @@ function ConvertFrom-DmarcXml {
 
     # Namespace (RFC 7489 ohne, RFC 9990: urn:ietf:params:xml:ns:dmarc-2.0) ignorieren: über local-name() lesen.
     $fb = $doc.SelectSingleNode("/*[local-name()='feedback']")
-    if (-not $fb) { throw 'Kein DMARC-Report (Wurzelelement <feedback> fehlt).' }
+    if (-not $fb) { throw (Get-ToolText 'Kein DMARC-Report (Wurzelelement <feedback> fehlt).' 'Not a DMARC report (root element <feedback> missing).') }
     function V($node, [string]$path) {
         $parts = $path -split '/'
         $x = '.'
@@ -480,12 +485,12 @@ function Resolve-PtrBatch {
             $out = @(try { $j.Ps.EndInvoke($j.H) } catch { })
             $script:PtrCache[$j.Ip] = if ($out.Count) { "$($out[0])" } else { '' }
             $i++
-            Show-Progress -Activity 'Rückwärtsnamen (PTR)' -Status ("IP {0} von {1}" -f $i, $todo.Count) -Current $i -Total $todo.Count
+            Show-Progress -Activity (Get-ToolText 'Rückwärtsnamen (PTR)' 'Reverse names (PTR)') -Status ((Get-ToolText "IP {0} von {1}" "IP {0} of {1}") -f $i, $todo.Count) -Current $i -Total $todo.Count
         }
     } finally {
         foreach ($j in $jobs) { $j.Ps.Dispose() }
         $pool.Close(); $pool.Dispose()
-        Show-Progress -Activity 'Rückwärtsnamen (PTR)' -Completed
+        Show-Progress -Activity (Get-ToolText 'Rückwärtsnamen (PTR)' 'Reverse names (PTR)') -Completed
     }
 }
 
@@ -523,15 +528,47 @@ function Get-DmarcRowFinding {
     return ''
 }
 
+# Anzeige-Label je Befund-Schlüssel. Der Schlüssel selbst bleibt der stabile Code (Logik, CSV-Keys,
+# Tests); hier wird nur die für Menschen sichtbare Beschriftung zweisprachig. DMARC/DKIM/SPF bleiben englisch.
 function Get-FindingLabel {
     param([string]$Key)
     switch ($Key) {
-        'Weiterleitung' { 'Weiterleitung' }
+        'Weiterleitung' { Get-ToolText 'Weiterleitung' 'Forwarding' }
         'Fail'          { 'DMARC fail' }
-        'DkimGebrochen' { 'DKIM gebrochen, nur SPF' }
-        'NurSpf'        { 'kein DKIM, nur SPF' }
-        'ZweitSignatur' { 'gültig signiert, alte Signatur ungültig' }
+        'DkimGebrochen' { Get-ToolText 'DKIM gebrochen, nur SPF' 'DKIM broken, SPF only' }
+        'NurSpf'        { Get-ToolText 'kein DKIM, nur SPF' 'no DKIM, SPF only' }
+        'ZweitSignatur' { Get-ToolText 'gültig signiert, alte Signatur ungültig' 'validly signed, old signature invalid' }
         default         { $Key }
+    }
+}
+
+# Dienstname für die ANZEIGE: der in Get-SenderService vergebene Name ist ein stabiler Logik-Sentinel
+# ("Weiterleitung*" erkennt Get-DmarcRowFinding wieder), deshalb wird nur das sichtbare Wort übersetzt.
+function Format-ServiceName {
+    param([string]$Service)
+    if ($script:ToolLanguage -eq 'en' -and "$Service" -like 'Weiterleitung*') { return ($Service -replace '^Weiterleitung', 'Forwarding') }
+    $Service
+}
+
+# Anzeige der Dringlichkeits-Stufe. Der Wert selbst (Hoch/Mittel/Info) bleibt der stabile Code.
+function Format-Level {
+    param([string]$Level)
+    switch ($Level) {
+        'Hoch'   { Get-ToolText 'Hoch' 'High' }
+        'Mittel' { Get-ToolText 'Mittel' 'Medium' }
+        'Info'   { Get-ToolText 'Info' 'Info' }
+        default  { $Level }
+    }
+}
+
+# Anzeige des Ortes. Der Wert selbst (bei dir/beim Empfänger/unklar) bleibt der stabile Code.
+function Format-Place {
+    param([string]$Place)
+    switch ($Place) {
+        'bei dir'        { Get-ToolText 'bei dir' 'at your end' }
+        'beim Empfänger' { Get-ToolText 'beim Empfänger' 'at the recipient' }
+        'unklar'         { Get-ToolText 'unklar' 'unclear' }
+        default          { $Place }
     }
 }
 
@@ -540,7 +577,7 @@ function Format-DayList {
     param([string[]]$Days)
     $d = @($Days | Sort-Object -Unique)
     $s = (@($d | Select-Object -First 5 | ForEach-Object { ([datetime]$_).ToString('dd.MM.') }) -join ', ')
-    if ($d.Count -gt 5) { $s += " … (zuletzt $(([datetime]$d[-1]).ToString('dd.MM.')))" }
+    if ($d.Count -gt 5) { $s += (Get-ToolText ' … (zuletzt {0})' ' … (last {0})') -f ([datetime]$d[-1]).ToString('dd.MM.') }
     return $s
 }
 
@@ -566,7 +603,7 @@ function Get-DmarcSources {
         [pscustomobject]@{
             FirstDay     = $days[0]
             LastDay      = $days[-1]
-            DkimResults  = (@($g | ForEach-Object { if ($_.DkimAuth) { $_.DkimAuth } else { '(keine Signatur)' } } | Sort-Object -Unique) -join ' | ')
+            DkimResults  = (@($g | ForEach-Object { if ($_.DkimAuth) { $_.DkimAuth } else { Get-ToolText '(keine Signatur)' '(no signature)' } } | Sort-Object -Unique) -join ' | ')
             Findings     = $findings
             FindingDays  = $findingDays
             Domain       = $g[0].Domain
@@ -616,7 +653,7 @@ function Get-DmarcDomainSummary {
     }
 }
 
-function Format-MailCount { param([int]$Count) if ($Count -eq 1) { '1 Mail' } else { "$Count Mails" } }
+function Format-MailCount { param([int]$Count) if ($Count -eq 1) { Get-ToolText '1 Mail' '1 email' } else { Get-ToolText "$Count Mails" "$Count emails" } }
 
 function Get-DmarcCauses {
     <#
@@ -636,10 +673,10 @@ function Get-DmarcCauses {
             $tage = @($betroffen | ForEach-Object { & $tag $_ } | Sort-Object -Unique)
             $a = @($betroffen | ForEach-Object { $ids["$($_.Domain)|$($_.SourceIp)"] } | Where-Object { $_ } | Select-Object -Unique)
             [pscustomobject]@{ Domain = $dg.Name; Key = $key; Ort = $ort; Stufe = $stufe; Count = (& $sum $betroffen); Days = $tage; Rows = @($betroffen)
-                               Kurz = $kurz; Text = $text.Replace('{tage}', "(am $(Format-DayList $tage))"); Anchors = $a; Anchor = "$($a | Select-Object -First 1)" } }
+                               Kurz = $kurz; Text = $text.Replace('{tage}', (Get-ToolText "(am $(Format-DayList $tage))" "(on $(Format-DayList $tage))")); Anchors = $a; Anchor = "$($a | Select-Object -First 1)" } }
         # Dienst, sonst die einzelne Adresse: zehn Adressen von Microsoft 365 sind eine Quelle.
         $jeQuelle = { param($r) $r | Group-Object { if ($_.Service) { $_.Service } else { $_.SourceIp } } }
-        $name = { param($r) if ($r.Service) { $r.Service } elseif ($r.Ptr) { "$($r.Ptr) ($($r.SourceIp))" } else { $r.SourceIp } }
+        $name = { param($r) if ($r.Service) { Format-ServiceName $r.Service } elseif ($r.Ptr) { "$($r.Ptr) ($($r.SourceIp))" } else { $r.SourceIp } }
 
         # ---- nicht bestanden
         foreach ($g in @(& $jeQuelle $nach['Fail'] | Where-Object { $_.Name })) {
@@ -650,16 +687,26 @@ function Get-DmarcCauses {
             if ($signiert) {
                 $an = @($signiert.EnvelopeTo | Where-Object { $_ } | Sort-Object -Unique) -join ', '
                 $n = Format-MailCount (& $sum $signiert)
-                & $neu 'Fail' 'unklar' 'Mittel' $signiert "$n von $wer nicht bestanden, vermutlich weitergeleitet" ("$n von $wer {tage}$(if ($an) { " an $an" }) ohne DMARC-Pass, aber mit einer ungültigen Signatur deiner Domain. " +
-                    "Das spricht für eine echte Mail von dir, die unterwegs weitergeleitet und verändert wurde, eher nicht für Missbrauch. Ein Beweis ist es nicht, denn eine Signatur lässt sich kopieren. Prüfen: Ging an diesem Tag eine Mail dorthin (-MessageTrace)?")
+                & $neu 'Fail' 'unklar' 'Mittel' $signiert `
+                    (Get-ToolText "$n von $wer nicht bestanden, vermutlich weitergeleitet" "$n from $wer failed, probably forwarded") `
+                    (Get-ToolText ("$n von $wer {tage}$(if ($an) { " an $an" }) ohne DMARC-Pass, aber mit einer ungültigen Signatur deiner Domain. " +
+                        "Das spricht für eine echte Mail von dir, die unterwegs weitergeleitet und verändert wurde, eher nicht für Missbrauch. Ein Beweis ist es nicht, denn eine Signatur lässt sich kopieren. Prüfen: Ging an diesem Tag eine Mail dorthin (-MessageTrace)?") `
+                        ("$n from $wer {tage}$(if ($an) { " to $an" }) without a DMARC pass, but with an invalid signature of your domain. " +
+                        "This points to a genuine mail from you that was forwarded and altered in transit, rather than abuse. It is not proof, because a signature can be copied. Check: did a mail go there on that day (-MessageTrace)?"))
             }
             if ($ohne) {
                 $n = & $sum $ohne; $alle = & $sum @($dg.Group | Where-Object { if ($svc) { $_.Service -eq $svc } else { $_.SourceIp -eq $g.Name } })
                 $stufe = if ($n / $alle -ge 0.5) { 'Hoch' } else { 'Mittel' }
                 if ($svc) {
-                    & $neu 'Fail' 'bei dir' $stufe $ohne "$svc`: $(Format-MailCount $n) nicht bestanden" "$svc sendet $(Format-MailCount $alle), davon $n ohne DMARC-Pass {tage}. Ist der Dienst gewollt: DKIM mit der eigenen Domain einrichten (bevorzugt) oder den Dienst in den SPF-Eintrag aufnehmen."
+                    & $neu 'Fail' 'bei dir' $stufe $ohne `
+                        (Get-ToolText "$svc`: $(Format-MailCount $n) nicht bestanden" "$svc`: $(Format-MailCount $n) failed") `
+                        (Get-ToolText "$svc sendet $(Format-MailCount $alle), davon $n ohne DMARC-Pass {tage}. Ist der Dienst gewollt: DKIM mit der eigenen Domain einrichten (bevorzugt) oder den Dienst in den SPF-Eintrag aufnehmen." `
+                                      "$svc sends $(Format-MailCount $alle), of which $n without a DMARC pass {tage}. If the service is wanted: set up DKIM with your own domain (preferred) or add the service to the SPF record.")
                 } else {
-                    & $neu 'Fail' 'unklar' $stufe $ohne "$(Format-MailCount $n) von $wer nicht bestanden, Absender unbekannt" "$wer sendet $(Format-MailCount $n) ohne DMARC-Pass {tage} und ist keinem bekannten Dienst zuzuordnen. Prüfen: vergessener eigener Dienst oder Missbrauch der Domain."
+                    & $neu 'Fail' 'unklar' $stufe $ohne `
+                        (Get-ToolText "$(Format-MailCount $n) von $wer nicht bestanden, Absender unbekannt" "$(Format-MailCount $n) from $wer failed, sender unknown") `
+                        (Get-ToolText "$wer sendet $(Format-MailCount $n) ohne DMARC-Pass {tage} und ist keinem bekannten Dienst zuzuordnen. Prüfen: vergessener eigener Dienst oder Missbrauch der Domain." `
+                                      "$wer sends $(Format-MailCount $n) without a DMARC pass {tage} and cannot be matched to any known service. Check: a forgotten service of your own or abuse of the domain.")
                 }
             }
         }
@@ -679,36 +726,54 @@ function Get-DmarcCauses {
             $allein = $empfaenger.Count -eq 1 -and $andere.Count -ge 3 -and -not @($kaputt | Where-Object { -not $_.EnvelopeTo }).Count
             if (-not $paar -and -not $allein) { continue }
             $rest = @($rest | Where-Object { $b -notcontains $_ })
-            $warum = if ($paar) { "An denselben Tagen meldet dieser Empfänger genauso viele Mails mit gültiger Signatur. Vermutlich zählt er jede Mail zweimal: beim Eintreffen und noch einmal, nachdem ein System auf seiner Seite sie verändert hat." }
-                     else { 'Nur dieser Empfänger meldet das. Vermutlich verändert ein System auf seiner Seite die Mail, bevor geprüft wird.' }
-            $sonst = if ($andere.Count) { " Bei $($andere.Count) anderen Empfängerdomains war die Signatur gültig." } else { '' }
-            & $neu 'DkimGebrochen' 'beim Empfänger' 'Info' $b "$(Format-MailCount $n) an $z mit ungültiger Signatur, vermutlich dort verändert" "$(Format-MailCount $n) an $z mit ungültiger DKIM-Signatur {tage}, DMARC bestand über SPF. $warum$sonst Für dich nichts zu tun. Zur Kontrolle: Zahl der Mails dorthin im Message Trace vergleichen (-MessageTrace)."
+            $warum = if ($paar) { Get-ToolText "An denselben Tagen meldet dieser Empfänger genauso viele Mails mit gültiger Signatur. Vermutlich zählt er jede Mail zweimal: beim Eintreffen und noch einmal, nachdem ein System auf seiner Seite sie verändert hat." `
+                                               "On the same days this recipient reports just as many mails with a valid signature. It probably counts each mail twice: on arrival and again after a system on its side altered it." }
+                     else { Get-ToolText 'Nur dieser Empfänger meldet das. Vermutlich verändert ein System auf seiner Seite die Mail, bevor geprüft wird.' `
+                                         'Only this recipient reports it. A system on its side probably alters the mail before it is checked.' }
+            $sonst = if ($andere.Count) { Get-ToolText " Bei $($andere.Count) anderen Empfängerdomains war die Signatur gültig." " At $($andere.Count) other recipient domains the signature was valid." } else { '' }
+            & $neu 'DkimGebrochen' 'beim Empfänger' 'Info' $b `
+                (Get-ToolText "$(Format-MailCount $n) an $z mit ungültiger Signatur, vermutlich dort verändert" "$(Format-MailCount $n) to $z with an invalid signature, probably altered there") `
+                (Get-ToolText "$(Format-MailCount $n) an $z mit ungültiger DKIM-Signatur {tage}, DMARC bestand über SPF. $warum$sonst Für dich nichts zu tun. Zur Kontrolle: Zahl der Mails dorthin im Message Trace vergleichen (-MessageTrace)." `
+                              "$(Format-MailCount $n) to $z with an invalid DKIM signature {tage}, DMARC passed via SPF. $warum$sonst Nothing to do for you. To verify: compare the number of mails sent there in the message trace (-MessageTrace).")
         }
         if ($rest) {
             $ziele = @($rest.EnvelopeTo | Where-Object { $_ } | Sort-Object -Unique); $n = & $sum $rest
             $ort = if ($ziele.Count -ge 3) { 'bei dir' } else { 'unklar' }
-            $wo = if ($ziele.Count -ge 3) { "Betroffen sind $($ziele.Count) Empfängerdomains ($(@($ziele | Select-Object -First 5) -join ', ')$(if ($ziele.Count -gt 5) { ', …' })). Das spricht für eine Ursache auf deiner Seite, etwa ein Signatur- oder Disclaimer-Gateway oder einen Virenscanner hinter dem Signieren. Diesen Schritt vor das Signieren legen." }
-                  else { "Die Mail wurde nach dem Signieren verändert: entweder auf deiner Seite (Signatur- oder Disclaimer-Gateway, Virenscanner, Verteiler) oder beim Empfänger. Aus diesen Berichten lässt sich das nicht entscheiden$(if ($ziele) { " (gemeldet von: $($ziele -join ', '))" }). Prüfen: Testmail an ein anderes Postfach schicken und dort im Kopf nach dkim=pass sehen." }
-            & $neu 'DkimGebrochen' $ort 'Mittel' $rest "$(Format-MailCount $n) mit ungültiger Signatur" "$(Format-MailCount $n) mit ungültiger DKIM-Signatur {tage}, DMARC bestand nur über SPF. $wo"
+            $wo = if ($ziele.Count -ge 3) { Get-ToolText "Betroffen sind $($ziele.Count) Empfängerdomains ($(@($ziele | Select-Object -First 5) -join ', ')$(if ($ziele.Count -gt 5) { ', …' })). Das spricht für eine Ursache auf deiner Seite, etwa ein Signatur- oder Disclaimer-Gateway oder einen Virenscanner hinter dem Signieren. Diesen Schritt vor das Signieren legen." `
+                                                       "$($ziele.Count) recipient domains are affected ($(@($ziele | Select-Object -First 5) -join ', ')$(if ($ziele.Count -gt 5) { ', …' })). This points to a cause on your side, e.g. a signature or disclaimer gateway or a virus scanner after signing. Move that step before signing." }
+                  else { Get-ToolText "Die Mail wurde nach dem Signieren verändert: entweder auf deiner Seite (Signatur- oder Disclaimer-Gateway, Virenscanner, Verteiler) oder beim Empfänger. Aus diesen Berichten lässt sich das nicht entscheiden$(if ($ziele) { " (gemeldet von: $($ziele -join ', '))" }). Prüfen: Testmail an ein anderes Postfach schicken und dort im Kopf nach dkim=pass sehen." `
+                                      "The mail was altered after signing: either on your side (signature or disclaimer gateway, virus scanner, distribution list) or at the recipient. These reports cannot decide which$(if ($ziele) { " (reported by: $($ziele -join ', '))" }). Check: send a test mail to another mailbox and look for dkim=pass in its header." }
+            & $neu 'DkimGebrochen' $ort 'Mittel' $rest `
+                (Get-ToolText "$(Format-MailCount $n) mit ungültiger Signatur" "$(Format-MailCount $n) with an invalid signature") `
+                (Get-ToolText "$(Format-MailCount $n) mit ungültiger DKIM-Signatur {tage}, DMARC bestand nur über SPF. $wo" "$(Format-MailCount $n) with an invalid DKIM signature {tage}, DMARC passed via SPF only. $wo")
         }
 
         # ---- gar nicht signiert, nur SPF
         foreach ($g in @(& $jeQuelle $nach['NurSpf'] | Where-Object { $_.Name })) {
             $n = Format-MailCount (& $sum $g.Group); $wer = & $name $g.Group[0]
-            & $neu 'NurSpf' 'bei dir' 'Mittel' $g.Group "$wer`: $n ohne DKIM-Signatur" "$wer`: $n ohne DKIM-Signatur deiner Domain {tage}, DMARC bestand nur über SPF. Die Adresse ist in deinem SPF-Eintrag erlaubt, gehört also zu einem deiner Versandwege. Bei Weiterleitungen geht SPF verloren: für diesen Weg DKIM mit der eigenen Domain einrichten oder ihn über einen signierenden Dienst leiten."
+            & $neu 'NurSpf' 'bei dir' 'Mittel' $g.Group `
+                (Get-ToolText "$wer`: $n ohne DKIM-Signatur" "$wer`: $n without a DKIM signature") `
+                (Get-ToolText "$wer`: $n ohne DKIM-Signatur deiner Domain {tage}, DMARC bestand nur über SPF. Die Adresse ist in deinem SPF-Eintrag erlaubt, gehört also zu einem deiner Versandwege. Bei Weiterleitungen geht SPF verloren: für diesen Weg DKIM mit der eigenen Domain einrichten oder ihn über einen signierenden Dienst leiten." `
+                              "$wer`: $n without a DKIM signature of your domain {tage}, DMARC passed via SPF only. The address is allowed in your SPF record, so it belongs to one of your sending paths. SPF is lost on forwarding: set up DKIM with your own domain for this path or route it through a signing service.")
         }
 
         # ---- zwei eigene Signaturen, eine gültig
         $zwei = @($nach['ZweitSignatur'] | Where-Object { $_ })
         if ($zwei) {
             $n = Format-MailCount (& $sum $zwei)
-            & $neu 'ZweitSignatur' 'bei dir' 'Info' $zwei "$n mit einer zusätzlichen, veralteten Signatur" "$n mit zwei Signaturen deiner Domain {tage}, eine gültig, eine ungültig. DMARC besteht, es ist nichts zu tun. Meist entsteht das so: Exchange Online signiert, ein Gateway verändert die Mail und gibt sie zurück, am Ausgang wird neu signiert. Sauberer ist es, wenn das Gateway die alte Signatur vorher entfernt."
+            & $neu 'ZweitSignatur' 'bei dir' 'Info' $zwei `
+                (Get-ToolText "$n mit einer zusätzlichen, veralteten Signatur" "$n with an additional, outdated signature") `
+                (Get-ToolText "$n mit zwei Signaturen deiner Domain {tage}, eine gültig, eine ungültig. DMARC besteht, es ist nichts zu tun. Meist entsteht das so: Exchange Online signiert, ein Gateway verändert die Mail und gibt sie zurück, am Ausgang wird neu signiert. Sauberer ist es, wenn das Gateway die alte Signatur vorher entfernt." `
+                              "$n with two signatures of your domain {tage}, one valid, one invalid. DMARC passes, nothing to do. It usually arises like this: Exchange Online signs, a gateway alters the mail and returns it, and it is signed again on the way out. It is cleaner if the gateway removes the old signature first.")
         }
 
         # ---- Weiterleitungen sind vom Absender aus nicht zu beheben, nur melden, wenn etwas durchfiel
         foreach ($g in @(& $jeQuelle @($nach['Weiterleitung'] | Where-Object { $_ -and -not $_.DmarcPass }) | Where-Object { $_.Name })) {
             $n = Format-MailCount (& $sum $g.Group); $wer = & $name $g.Group[0]
-            & $neu 'Weiterleitung' 'beim Empfänger' 'Info' $g.Group "$n nach einer Weiterleitung nicht bestanden" "$wer hat $n ohne DMARC-Pass weitergeleitet {tage}. Die Weiterleitung hat dabei die DKIM-Signatur verändert; vom Absender aus nicht zu beheben, nur zur Kenntnis."
+            & $neu 'Weiterleitung' 'beim Empfänger' 'Info' $g.Group `
+                (Get-ToolText "$n nach einer Weiterleitung nicht bestanden" "$n failed after forwarding") `
+                (Get-ToolText "$wer hat $n ohne DMARC-Pass weitergeleitet {tage}. Die Weiterleitung hat dabei die DKIM-Signatur verändert; vom Absender aus nicht zu beheben, nur zur Kenntnis." `
+                              "$wer forwarded $n without a DMARC pass {tage}. The forwarding altered the DKIM signature; cannot be fixed from the sender side, for information only.")
         }
     }
 }
@@ -728,29 +793,30 @@ function Get-DmarcRecommendation {
         # Was beim Empfänger entsteht, zählt nicht mit: Daran lässt sich hier nichts ändern.
         $spfUrsachen = @($ursachen | Where-Object { $_.Domain -eq $d.Domain -and $_.Key -in 'DkimGebrochen', 'NurSpf' -and $_.Ort -ne 'beim Empfänger' })
         $spfOnly = [int](($spfUrsachen | Measure-Object Count -Sum).Sum); $spfDays = @($spfUrsachen | ForEach-Object { $_.Days })
-        $vorher = if ($spfOnly) { "Vor dem nächsten Schritt erst die Punkte der Stufen Hoch und Mittel klären: $(Format-MailCount $spfOnly) nur über SPF bestanden (zuletzt am $(([datetime](@($spfDays | Sort-Object)[-1])).ToString('dd.MM.yyyy'))). Unter einer strengeren Policy würden solche Mails nach einer Weiterleitung abgewiesen." }
+        $vorher = if ($spfOnly) { Get-ToolText "Vor dem nächsten Schritt erst die Punkte der Stufen Hoch und Mittel klären: $(Format-MailCount $spfOnly) nur über SPF bestanden (zuletzt am $(([datetime](@($spfDays | Sort-Object)[-1])).ToString('dd.MM.yyyy'))). Unter einer strengeren Policy würden solche Mails nach einer Weiterleitung abgewiesen." `
+                                                "Before the next step, first resolve the High and Medium items: $(Format-MailCount $spfOnly) passed via SPF only (last on $(([datetime](@($spfDays | Sort-Object)[-1])).ToString('dd.MM.yyyy'))). Under a stricter policy such mails would be rejected after forwarding." }
         # Stufen nach RFC 9989 (kein prozentualer Teilrollout mehr):
         # p=none -> p=quarantine; t=y -> p=quarantine -> p=reject; t=y -> p=reject.
         # t=y heißt: keine Durchsetzung, Empfänger wenden eine Stufe milder an.
         $test = ($d.Testing -eq 'y')
         $policyText = "p=$($d.Policy)$(if ($test) { '; t=y' })"
         $stufe = { param($schritt)
-            $kopf = "Policy ist $policyText, $($d.PassPct) % bestehen DMARC über $([int]$tage) Tage."
-            $text = if ($spfOnly) { "$kopf $vorher Danach: $schritt" } else { "$kopf Nächster Schritt: $schritt" }
-            [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Ort = ''; Kurz = ''; Anchors = @(); Text = $text; Schritt = "Im DNS den TXT-Eintrag _dmarc.$($d.Domain) anpassen: $schritt Die übrigen Felder (rua= usw.) unverändert lassen."; Anchor = '' } }
+            $kopf = Get-ToolText "Policy ist $policyText, $($d.PassPct) % bestehen DMARC über $([int]$tage) Tage." "Policy is $policyText, $($d.PassPct) % pass DMARC over $([int]$tage) days."
+            $text = if ($spfOnly) { Get-ToolText "$kopf $vorher Danach: $schritt" "$kopf $vorher Then: $schritt" } else { Get-ToolText "$kopf Nächster Schritt: $schritt" "$kopf Next step: $schritt" }
+            [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Ort = ''; Kurz = ''; Anchors = @(); Text = $text; Schritt = (Get-ToolText "Im DNS den TXT-Eintrag _dmarc.$($d.Domain) anpassen: $schritt Die übrigen Felder (rua= usw.) unverändert lassen." "Adjust the TXT record _dmarc.$($d.Domain) in DNS: $schritt Leave the other fields (rua= etc.) unchanged."); Anchor = '' } }
         switch ($d.Policy) {
             'none' {
-                if ($d.PassPct -ge 98 -and $tage -ge 14) { & $stufe 'p=quarantine; t=y (Testmodus, noch keine Durchsetzung).' }
+                if ($d.PassPct -ge 98 -and $tage -ge 14) { & $stufe (Get-ToolText 'p=quarantine; t=y (Testmodus, noch keine Durchsetzung).' 'p=quarantine; t=y (test mode, no enforcement yet).') }
                 else {
-                    [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Ort = ''; Kurz = ''; Anchors = @(); Text = "Policy ist p=none (nur beobachten). Für eine strengere Stufe sollten über mindestens 14 Tage mindestens 98 % bestehen - aktuell $($d.PassPct) % über $([int]$tage) Tage."; Anchor = '' }
+                    [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Ort = ''; Kurz = ''; Anchors = @(); Text = (Get-ToolText "Policy ist p=none (nur beobachten). Für eine strengere Stufe sollten über mindestens 14 Tage mindestens 98 % bestehen - aktuell $($d.PassPct) % über $([int]$tage) Tage." "Policy is p=none (observe only). For a stricter level, at least 98 % should pass over at least 14 days - currently $($d.PassPct) % over $([int]$tage) days."); Anchor = '' }
                 }
             }
             'quarantine' {
-                if ($test) { if ($d.PassPct -ge 98 -and $tage -ge 14) { & $stufe 't=y entfernen, dann gilt p=quarantine.' } }
-                elseif ($d.PassPct -ge 99 -and $tage -ge 14) { & $stufe 'p=reject; t=y. Das wirkt noch wie quarantine und kündigt reject nur an; bleibt alles unauffällig, später t=y entfernen.' }
+                if ($test) { if ($d.PassPct -ge 98 -and $tage -ge 14) { & $stufe (Get-ToolText 't=y entfernen, dann gilt p=quarantine.' 'remove t=y, then p=quarantine applies.') } }
+                elseif ($d.PassPct -ge 99 -and $tage -ge 14) { & $stufe (Get-ToolText 'p=reject; t=y. Das wirkt noch wie quarantine und kündigt reject nur an; bleibt alles unauffällig, später t=y entfernen.' 'p=reject; t=y. This still acts like quarantine and only announces reject; if all stays clean, remove t=y later.') }
             }
             'reject' {
-                if ($test -and $d.PassPct -ge 99 -and $tage -ge 14) { & $stufe 't=y entfernen, dann gilt p=reject.' }
+                if ($test -and $d.PassPct -ge 99 -and $tage -ge 14) { & $stufe (Get-ToolText 't=y entfernen, dann gilt p=reject.' 'remove t=y, then p=reject applies.') }
             }
         }
         # sp gilt für Subdomains ohne eigenen DMARC-Eintrag; fehlt es, gilt p (RFC 7489, 6.3).
@@ -759,21 +825,21 @@ function Get-DmarcRecommendation {
         $istSub = @($Domains | Where-Object { $d.Domain -like "*.$($_.Domain)" }).Count -gt 0
         if (-not $istSub -and $d.SubPolicy -and $rang["$($d.Policy)"] -gt [int]$rang["$($d.SubPolicy)"]) {
             # sp gilt nach RFC 9989 nur für BESTEHENDE Subdomains. Nicht existierende regelt np (eigener Befund unten).
-            [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Mittel'; Ort = 'bei dir'; Kurz = "Lücke bei Subdomains: p=$($d.Policy), aber sp=$($d.SubPolicy)"; Anchors = @(); Anchor = ''
-                Text = "p=$($d.Policy) gilt nur für $($d.Domain) selbst. Für bestehende Subdomains ohne eigenen DMARC-Eintrag gilt sp=$($d.SubPolicy). Sind die Versandwege deiner Subdomains geprüft: sp aus dem Eintrag entfernen, dann gilt dort ebenfalls p=$($d.Policy)."; Schritt = "DNS-TXT-Eintrag _dmarc.$($d.Domain) bearbeiten und den Teil sp=$($d.SubPolicy) entfernen." }
+            [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Mittel'; Ort = 'bei dir'; Kurz = (Get-ToolText "Lücke bei Subdomains: p=$($d.Policy), aber sp=$($d.SubPolicy)" "Gap for subdomains: p=$($d.Policy), but sp=$($d.SubPolicy)"); Anchors = @(); Anchor = ''
+                Text = (Get-ToolText "p=$($d.Policy) gilt nur für $($d.Domain) selbst. Für bestehende Subdomains ohne eigenen DMARC-Eintrag gilt sp=$($d.SubPolicy). Sind die Versandwege deiner Subdomains geprüft: sp aus dem Eintrag entfernen, dann gilt dort ebenfalls p=$($d.Policy)." "p=$($d.Policy) applies only to $($d.Domain) itself. For existing subdomains without their own DMARC record, sp=$($d.SubPolicy) applies. Once the sending paths of your subdomains are checked: remove sp from the record, then p=$($d.Policy) applies there too."); Schritt = (Get-ToolText "DNS-TXT-Eintrag _dmarc.$($d.Domain) bearbeiten und den Teil sp=$($d.SubPolicy) entfernen." "Edit the DNS TXT record _dmarc.$($d.Domain) and remove the sp=$($d.SubPolicy) part.") }
         }
         # np gilt nach RFC 9989 für NICHT existierende Subdomains. Wirksam ist np, sonst sp, sonst p.
         # Gewarnt wird nach derselben Rang-Regel wie bei sp: wirksames np schwächer als p.
         if (-not $istSub) {
             $npWirk     = if ($d.Np) { $d.Np } elseif ($d.SubPolicy) { $d.SubPolicy } else { $d.Policy }
-            $npHerkunft = if ($d.Np) { "np=$($d.Np)" } elseif ($d.SubPolicy) { "np fehlt, erbt sp=$($d.SubPolicy)" } else { "np und sp fehlen, erbt p=$($d.Policy)" }
+            $npHerkunft = if ($d.Np) { "np=$($d.Np)" } elseif ($d.SubPolicy) { Get-ToolText "np fehlt, erbt sp=$($d.SubPolicy)" "np missing, inherits sp=$($d.SubPolicy)" } else { Get-ToolText "np und sp fehlen, erbt p=$($d.Policy)" "np and sp missing, inherit p=$($d.Policy)" }
             if ($rang["$($d.Policy)"] -gt [int]$rang["$npWirk"]) {
-                [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Mittel'; Ort = 'bei dir'; Kurz = "Lücke bei erfundenen Subdomains: p=$($d.Policy), aber np wirksam=$npWirk"; Anchors = @(); Anchor = ''
-                    Text = "Für nicht existierende Subdomains von $($d.Domain) (erfundene wie rechnung.$($d.Domain)) gilt $npHerkunft. Angreifer fälschen gern solche Namen. Für vollen Schutz np=reject in den DMARC-Eintrag setzen."; Schritt = "DNS-TXT-Eintrag _dmarc.$($d.Domain) bearbeiten und np=reject ergänzen, z.B. v=DMARC1; p=$($d.Policy); np=reject; rua=..." }
+                [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Mittel'; Ort = 'bei dir'; Kurz = (Get-ToolText "Lücke bei erfundenen Subdomains: p=$($d.Policy), aber np wirksam=$npWirk" "Gap for made-up subdomains: p=$($d.Policy), but effective np=$npWirk"); Anchors = @(); Anchor = ''
+                    Text = (Get-ToolText "Für nicht existierende Subdomains von $($d.Domain) (erfundene wie rechnung.$($d.Domain)) gilt $npHerkunft. Angreifer fälschen gern solche Namen. Für vollen Schutz np=reject in den DMARC-Eintrag setzen." "For non-existent subdomains of $($d.Domain) (made-up ones like rechnung.$($d.Domain)) $npHerkunft applies. Attackers like to forge such names. For full protection, set np=reject in the DMARC record."); Schritt = (Get-ToolText "DNS-TXT-Eintrag _dmarc.$($d.Domain) bearbeiten und np=reject ergänzen, z.B. v=DMARC1; p=$($d.Policy); np=reject; rua=..." "Edit the DNS TXT record _dmarc.$($d.Domain) and add np=reject, e.g. v=DMARC1; p=$($d.Policy); np=reject; rua=...") }
             }
         }
         if ($d.Pct -and $d.Pct -ne '100') {
-            [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Ort = ''; Kurz = ''; Anchors = @(); Text = "pct=$($d.Pct) ist nach RFC 9989 historisch und wird ignoriert. Für eine Testphase t=y verwenden, pct aus dem Eintrag entfernen. Empfänger, die noch nach RFC 7489 arbeiten, werten pct gegebenenfalls weiter aus."; Schritt = "DNS-TXT-Eintrag _dmarc.$($d.Domain) bearbeiten: pct=$($d.Pct) entfernen; für eine Testphase stattdessen t=y setzen."; Anchor = '' }
+            [pscustomobject]@{ Domain = $d.Domain; Stufe = 'Info'; Ort = ''; Kurz = ''; Anchors = @(); Text = (Get-ToolText "pct=$($d.Pct) ist nach RFC 9989 historisch und wird ignoriert. Für eine Testphase t=y verwenden, pct aus dem Eintrag entfernen. Empfänger, die noch nach RFC 7489 arbeiten, werten pct gegebenenfalls weiter aus." "pct=$($d.Pct) is historical under RFC 9989 and is ignored. For a test phase use t=y and remove pct from the record. Receivers still following RFC 7489 may still evaluate pct."); Schritt = (Get-ToolText "DNS-TXT-Eintrag _dmarc.$($d.Domain) bearbeiten: pct=$($d.Pct) entfernen; für eine Testphase stattdessen t=y setzen." "Edit the DNS TXT record _dmarc.$($d.Domain): remove pct=$($d.Pct); for a test phase set t=y instead."); Anchor = '' }
         }
     }
 }
@@ -804,8 +870,8 @@ function Get-DmarcRuaFinding {
             $name = "$dom._report._dmarc.$ziel"
             $ok = @(& $Resolver $name | Where-Object { $_ -match '^\s*v\s*=\s*DMARC1\s*(;|$)' }).Count -gt 0
             if (-not $ok) {
-                [pscustomobject]@{ Domain = $dom; Stufe = 'Mittel'; Ort = 'bei dir'; Anchor = ''; Anchors = @(); Kurz = "Freigabe für Berichte an $ziel fehlt im DNS"
-                    Text = "Deine Berichte gehen an eine fremde Domain ($ziel), und die hat dem nicht zugestimmt. Manche Anbieter schicken deshalb keine Berichte, die Auswertung kann also Lücken haben. Dein Mailversand ist nicht betroffen. Es fehlt der DNS-Eintrag $name (TXT ""v=DMARC1""; RFC 9990, Abschnitt 4), setzen muss ihn $ziel. Geht das nicht, etwa unter onmicrosoft.com, im DMARC-Eintrag (rua) ein Postfach auf der eigenen Domain angeben." }
+                [pscustomobject]@{ Domain = $dom; Stufe = 'Mittel'; Ort = 'bei dir'; Anchor = ''; Anchors = @(); Kurz = (Get-ToolText "Freigabe für Berichte an $ziel fehlt im DNS" "Authorization for reports to $ziel is missing in DNS")
+                    Text = (Get-ToolText "Deine Berichte gehen an eine fremde Domain ($ziel), und die hat dem nicht zugestimmt. Manche Anbieter schicken deshalb keine Berichte, die Auswertung kann also Lücken haben. Dein Mailversand ist nicht betroffen. Es fehlt der DNS-Eintrag $name (TXT ""v=DMARC1""; RFC 9990, Abschnitt 4), setzen muss ihn $ziel. Geht das nicht, etwa unter onmicrosoft.com, im DMARC-Eintrag (rua) ein Postfach auf der eigenen Domain angeben." "Your reports go to a foreign domain ($ziel), and it has not agreed to this. Some providers therefore send no reports, so the evaluation may have gaps. Your mail delivery is not affected. The DNS record $name is missing (TXT ""v=DMARC1""; RFC 9990, section 4); $ziel must set it. If that is not possible, e.g. under onmicrosoft.com, specify a mailbox on your own domain in the DMARC record (rua).") }
             }
         }
     }
@@ -838,7 +904,7 @@ function Get-Microsoft365Ranges {
         $liste = Invoke-RestMethod -Uri $url -TimeoutSec 20 -ErrorAction Stop
         return @($liste | Where-Object { $_.ips } | ForEach-Object { $_.ips } | Sort-Object -Unique)
     } catch {
-        Write-Warning "Adressbereiche von Microsoft nicht abrufbar ($($_.Exception.Message)) - Microsoft 365 nur über den Rückwärtsnamen erkannt."
+        Write-Warning (Get-ToolText "Adressbereiche von Microsoft nicht abrufbar ($($_.Exception.Message)) - Microsoft 365 nur über den Rückwärtsnamen erkannt." "Microsoft address ranges not retrievable ($($_.Exception.Message)) - Microsoft 365 recognized only via the reverse name.")
         return @()
     }
 }
@@ -911,28 +977,28 @@ function Get-TraceCandidates {
                 $key = "$von|$($t.ToString('yyyy-MM-dd'))"; $schluessel += $key
                 if ($cache.ContainsKey($key)) { continue }
                 $start = [datetime]::SpecifyKind($t, [DateTimeKind]::Utc)
-                if ($start -lt $Now.AddDays(-90)) { $cache[$key] = @{ Mails = @(); Grund = 'älter als 90 Tage, so weit reicht der Message Trace nicht zurück' }; continue }
+                if ($start -lt $Now.AddDays(-90)) { $cache[$key] = @{ Mails = @(); Grund = (Get-ToolText 'älter als 90 Tage, so weit reicht der Message Trace nicht zurück' 'older than 90 days, the message trace does not reach back that far') }; continue }
                 if ($abfragen -ge $MaxAbfragen) {
-                    if (-not $grenze) { $grenze = $true; Write-Warning "Message Trace: höchstens $MaxAbfragen Abfragen je Lauf, weitere Tage ausgelassen." }
-                    $cache[$key] = @{ Mails = @(); Grund = "Grenze von $MaxAbfragen Abfragen je Lauf erreicht" }; continue
+                    if (-not $grenze) { $grenze = $true; Write-Warning (Get-ToolText "Message Trace: höchstens $MaxAbfragen Abfragen je Lauf, weitere Tage ausgelassen." "Message trace: at most $MaxAbfragen queries per run, further days skipped.") }
+                    $cache[$key] = @{ Mails = @(); Grund = (Get-ToolText "Grenze von $MaxAbfragen Abfragen je Lauf erreicht" "reached the limit of $MaxAbfragen queries per run") }; continue
                 }
                 $abfragen++
                 try {
                     $m = @(Get-MessageTraceV2 -SenderAddress "*@$von" -StartDate $start -EndDate $start.AddDays(1) -ResultSize 5000 -ErrorAction Stop)
-                    $cache[$key] = @{ Mails = $m; Grund = $(if ($m.Count -ge 5000) { 'an dem Tag mehr als 5000 Mails, die Abfrage ist unvollständig' } else { '' }) }
+                    $cache[$key] = @{ Mails = $m; Grund = $(if ($m.Count -ge 5000) { Get-ToolText 'an dem Tag mehr als 5000 Mails, die Abfrage ist unvollständig' 'more than 5000 mails on that day, the query is incomplete' } else { '' }) }
                 } catch {
-                    Write-Warning "Message Trace für $von am $($t.ToString('dd.MM.yyyy')) gescheitert: $($_.Exception.Message)"
-                    $cache[$key] = @{ Mails = @(); Grund = 'die Abfrage ist gescheitert' }
+                    Write-Warning (Get-ToolText "Message Trace für $von am $($t.ToString('dd.MM.yyyy')) gescheitert: $($_.Exception.Message)" "Message trace for $von on $($t.ToString('dd.MM.yyyy')) failed: $($_.Exception.Message)")
+                    $cache[$key] = @{ Mails = @(); Grund = (Get-ToolText 'die Abfrage ist gescheitert' 'the query failed') }
                 }
             }
             $alleTage += $schluessel
 
             $ziele = @(if ($r.EnvelopeTo) { $r.EnvelopeTo } else { Get-ReporterTargets $r.Reporter }) | Where-Object { $_ }
-            if (-not $ziele) { $offen = $true; Set-TraceStatus $r 'NichtPruefbar' "$($r.Reporter) nennt keine Empfängerdomain"; continue }
+            if (-not $ziele) { $offen = $true; Set-TraceStatus $r 'NichtPruefbar' (Get-ToolText "$($r.Reporter) nennt keine Empfängerdomain" "$($r.Reporter) does not give a recipient domain"); continue }
             $alleZiele += $ziele
             # Mails an die eigene Domain stehen auch dann im Trace, wenn ein Fremder sie geschickt hat.
             $fremd = @($ziele | Where-Object { -not (Test-DomainRelated $_ $r.Domain) })
-            if (-not $fremd) { Set-TraceStatus $r 'NichtPruefbar' 'Empfänger ist die eigene Domain, dort stehen auch eingehende Fälschungen im Trace'; continue }
+            if (-not $fremd) { Set-TraceStatus $r 'NichtPruefbar' (Get-ToolText 'Empfänger ist die eigene Domain, dort stehen auch eingehende Fälschungen im Trace' 'recipient is your own domain, where incoming forgeries also appear in the trace'); continue }
             $mails = @($schluessel | ForEach-Object { $cache[$_].Mails })
             $treffer = @(Select-TraceCandidates -Trace $mails -Targets $fremd -Max ([int]::MaxValue) | Where-Object Passt).Count
             $grund = @($schluessel | ForEach-Object { $cache[$_].Grund } | Where-Object { $_ } | Select-Object -Unique) -join '; '
@@ -959,14 +1025,14 @@ function Get-TraceVerdict {
         $g = @($mit | Where-Object TraceStatus -eq $st)
         if (-not $g) { continue }
         $n = [int](($g | Measure-Object Count -Sum).Sum)
-        $n = if ($n -eq 1) { '1 gemeldete Mail' } else { "$n gemeldete Mails" }
+        $n = if ($n -eq 1) { Get-ToolText '1 gemeldete Mail' '1 reported email' } else { Get-ToolText "$n gemeldete Mails" "$n reported emails" }
         switch ($st) {
-            'Gefunden' { [pscustomobject]@{ Status = $st; Titel = "Passende Mail im eigenen Message Trace ($n)"
-                Text = 'An den gemeldeten Tagen steht dort mindestens eine passende Mail: Absender deiner Domain, Empfänger beim Melder. Das spricht dafür, dass die Mails aus deiner Organisation kamen.' } }
-            'NichtGefunden' { [pscustomobject]@{ Status = $st; Titel = "Nicht im eigenen Message Trace gefunden ($n)"
-                Text = 'Das ist kein Beweis für eine Fälschung. Die Mails können auch über einen Dienst gegangen sein, der nicht durch deinen Tenant läuft (Newsletter, Webserver, eigener Mailserver), oder unterwegs weitergeleitet worden sein.' } }
-            'NichtPruefbar' { [pscustomobject]@{ Status = $st; Titel = "Im Message Trace nicht prüfbar ($n)"
-                Text = "Grund: $(@($g.TraceGrund | Sort-Object -Unique) -join '; ')." } }
+            'Gefunden' { [pscustomobject]@{ Status = $st; Titel = (Get-ToolText "Passende Mail im eigenen Message Trace ($n)" "Matching mail in your own message trace ($n)")
+                Text = (Get-ToolText 'An den gemeldeten Tagen steht dort mindestens eine passende Mail: Absender deiner Domain, Empfänger beim Melder. Das spricht dafür, dass die Mails aus deiner Organisation kamen.' 'On the reported days there is at least one matching mail: sender from your domain, recipient at the reporter. This suggests the mails came from your organization.') } }
+            'NichtGefunden' { [pscustomobject]@{ Status = $st; Titel = (Get-ToolText "Nicht im eigenen Message Trace gefunden ($n)" "Not found in your own message trace ($n)")
+                Text = (Get-ToolText 'Das ist kein Beweis für eine Fälschung. Die Mails können auch über einen Dienst gegangen sein, der nicht durch deinen Tenant läuft (Newsletter, Webserver, eigener Mailserver), oder unterwegs weitergeleitet worden sein.' 'This is not proof of forgery. The mails may also have gone through a service that does not run via your tenant (newsletter, web server, your own mail server), or have been forwarded in transit.') } }
+            'NichtPruefbar' { [pscustomobject]@{ Status = $st; Titel = (Get-ToolText "Im Message Trace nicht prüfbar ($n)" "Not verifiable in the message trace ($n)")
+                Text = (Get-ToolText "Grund: $(@($g.TraceGrund | Sort-Object -Unique) -join '; ')." "Reason: $(@($g.TraceGrund | Sort-Object -Unique) -join '; ').") } }
         }
     }
 }
@@ -982,12 +1048,14 @@ function Connect-MessageTrace {
         Import-Module ExchangeOnlineManagement -MinimumVersion 3.7.0 -ErrorAction Stop
         Connect-ExchangeOnline -ShowBanner:$false -ErrorAction Stop
     } catch {
-        Write-Warning "Der Bericht entsteht ohne Message Trace. Exchange Online ist nicht erreichbar: $($_.Exception.Message)"
+        Write-Warning (Get-ToolText "Der Bericht entsteht ohne Message Trace. Exchange Online ist nicht erreichbar: $($_.Exception.Message)" "The report is created without a message trace. Exchange Online is not reachable: $($_.Exception.Message)")
         return $false
     }
     if (Get-Command Get-MessageTraceV2 -ErrorAction SilentlyContinue) { return $true }
-    Write-Warning ('Der Bericht entsteht ohne Message Trace. Angemeldet, aber Get-MessageTraceV2 fehlt: ' +
-                   'Dem Konto fehlt das Leserecht auf den Message Trace, oder das Modul ist zu alt (Update-Module ExchangeOnlineManagement).')
+    Write-Warning (Get-ToolText ('Der Bericht entsteht ohne Message Trace. Angemeldet, aber Get-MessageTraceV2 fehlt: ' +
+                   'Dem Konto fehlt das Leserecht auf den Message Trace, oder das Modul ist zu alt (Update-Module ExchangeOnlineManagement).') `
+                   ('The report is created without a message trace. Signed in, but Get-MessageTraceV2 is missing: ' +
+                   'the account lacks read access to the message trace, or the module is too old (Update-Module ExchangeOnlineManagement).'))
     return $false
 }
 
@@ -1004,7 +1072,7 @@ function New-DmarcHtmlReport {
     $fmtDate = { param($d) if ($d) { $d.ToString('dd.MM.yyyy') } else { '' } }
 
     [void]$sb.Append(@"
-<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="$(Get-ToolText 'de' 'en')"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>$(& $e $Title)</title><style>
 :root{--bg:#fff;--fg:#1f2328;--mut:#59636e;--line:#d1d9e0;--ok:#1a7f37;--bad:#cf222e;--warn:#9a6700;--card:#f6f8fa;--hl:#fff8c5}
 @media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#9198a1;--line:#3d444d;--ok:#3fb950;--bad:#f85149;--warn:#d29922;--card:#151b23;--hl:#2e2a14}}
@@ -1025,37 +1093,37 @@ th{font-weight:600;color:var(--mut)}td.n{text-align:right;font-variant-numeric:t
 td.dkim{overflow-wrap:anywhere;min-width:8em}td.auff{min-width:7em}td.wo{min-width:5.5em}td.dom{min-width:6em}td.dom,td.hin{overflow-wrap:anywhere}details.q{margin:4px 0;padding:2px 10px}details.q summary{font-weight:400;font-size:12px}
 @media (max-width:1100px){table{font-size:13px}th,td{padding:4px 5px}}@media (max-width:700px){body{padding:10px}}
 </style></head><body>
-<h1>$(& $e $Title)</h1><div class="mut">Quelle: $(& $e $Origin) · erstellt $(Get-Date -Format 'dd.MM.yyyy HH:mm') · DmarcReportAnalyzer $script:Version</div>
+<h1>$(& $e $Title)</h1><div class="mut">$(Get-ToolText 'Quelle' 'Source'): $(& $e $Origin) · $(Get-ToolText 'erstellt' 'created') $(Get-Date -Format 'dd.MM.yyyy HH:mm') · DmarcReportAnalyzer $script:Version · blog.zarenko.net</div>
 "@)
 
     # Fazit: je Domain, was zu tun ist und was nicht - offen und vor allen Zahlen.
-    [void]$sb.Append('<h2>Fazit</h2>')
+    [void]$sb.Append((Get-ToolText '<h2>Fazit</h2>' '<h2>Summary</h2>'))
     foreach ($d in $Domains) {
         $durch = $d.Count - $d.Pass; $hart = [int]$d.Quarantined + [int]$d.Rejected
         $mit = @($Recommendations | Where-Object { $_ -and $_.Domain -eq $d.Domain -and $_.Kurz })
         $offen = @($mit | Where-Object Stufe -ne 'Info')
-        $satz = if ($durch) { "$durch von $(Format-MailCount $d.Count) nicht bestanden$(if ($hart) { ", $hart in Quarantäne oder abgewiesen" })." }
-                elseif ($d.Count -eq 1) { 'Die eine gemeldete Mail hat DMARC bestanden.' } else { "Alle $($d.Count) gemeldeten Mails haben DMARC bestanden." }
+        $satz = if ($durch) { Get-ToolText "$durch von $(Format-MailCount $d.Count) nicht bestanden$(if ($hart) { ", $hart in Quarantäne oder abgewiesen" })." "$durch of $(Format-MailCount $d.Count) failed$(if ($hart) { ", $hart in quarantine or rejected" })." }
+                elseif ($d.Count -eq 1) { Get-ToolText 'Die eine gemeldete Mail hat DMARC bestanden.' 'The single reported mail passed DMARC.' } else { Get-ToolText "Alle $($d.Count) gemeldeten Mails haben DMARC bestanden." "All $($d.Count) reported mails passed DMARC." }
         # Ein-Satz-Einordnung fuer Eilige, vor der Aufschlüsselung.
-        $gesamt = if (-not $offen) { ' Insgesamt: Die Domain ist sauber aufgestellt.' }
+        $gesamt = if (-not $offen) { Get-ToolText ' Insgesamt: Die Domain ist sauber aufgestellt.' ' Overall: the domain is set up cleanly.' }
                   else {
-                    $zustand = if ($d.PassPct -ge 98) { 'steht im Großen sauber' } elseif ($d.PassPct -ge 90) { 'ist überwiegend in Ordnung' } else { 'hat erkennbaren Handlungsbedarf' }
+                    $zustand = if ($d.PassPct -ge 98) { Get-ToolText 'steht im Großen sauber' 'is largely clean' } elseif ($d.PassPct -ge 90) { Get-ToolText 'ist überwiegend in Ordnung' 'is mostly in order' } else { Get-ToolText 'hat erkennbaren Handlungsbedarf' 'has clear action items' }
                     $nb = @($offen | Where-Object Ort -eq 'bei dir').Count; $nk = @($offen | Where-Object Ort -ne 'bei dir').Count
-                    $punkte = @(); if ($nb) { $punkte += "$nb bei dir" }; if ($nk) { $punkte += "$nk zu klären" }
-                    " Insgesamt: Die Domain $zustand - $($punkte -join ', ') (siehe unten)." }
+                    $punkte = @(); if ($nb) { $punkte += Get-ToolText "$nb bei dir" "$nb at your end" }; if ($nk) { $punkte += Get-ToolText "$nk zu klären" "$nk to clarify" }
+                    Get-ToolText " Insgesamt: Die Domain $zustand - $($punkte -join ', ') (siehe unten)." " Overall: the domain $zustand - $($punkte -join ', ') (see below)." }
         [void]$sb.Append("<div class='fazit'><b>$(& $e $d.Domain)</b> $(& $e $satz)$(& $e $gesamt)")
         $teile = @(
-            @{ Titel = 'Bei dir zu tun'; Klasse = 'warn'; Liste = @($offen | Where-Object Ort -eq 'bei dir') }
-            @{ Titel = 'Zu klären'; Klasse = 'warn'; Liste = @($offen | Where-Object Ort -ne 'bei dir') }
-            @{ Titel = 'Nichts zu tun'; Klasse = 'mut'; Liste = @($mit | Where-Object Stufe -eq 'Info') })
-        if (-not $offen) { [void]$sb.Append("<div class='ok'>Für dich ist nichts zu tun.</div>") }
+            @{ Titel = (Get-ToolText 'Bei dir zu tun' 'To do at your end'); Klasse = 'warn'; Liste = @($offen | Where-Object Ort -eq 'bei dir') }
+            @{ Titel = (Get-ToolText 'Zu klären' 'To clarify'); Klasse = 'warn'; Liste = @($offen | Where-Object Ort -ne 'bei dir') }
+            @{ Titel = (Get-ToolText 'Nichts zu tun' 'Nothing to do'); Klasse = 'mut'; Liste = @($mit | Where-Object Stufe -eq 'Info') })
+        if (-not $offen) { [void]$sb.Append("<div class='ok'>$(Get-ToolText 'Für dich ist nichts zu tun.' 'Nothing to do for you.')</div>") }
         foreach ($t in $teile) {
             if ($t.Liste.Count) { [void]$sb.Append("<div class='$($t.Klasse)'>$($t.Titel):</div><ul>$(-join @($t.Liste | ForEach-Object { "<li>$(& $e $_.Kurz)</li>" }))</ul>") }
         }
         [void]$sb.Append('</div>')
     }
 
-    [void]$sb.Append(@'
+    [void]$sb.Append((Get-ToolText @'
 <details><summary>So liest du den Bericht</summary><ul>
 <li><b>Woher die Zahlen kommen:</b> Empfänger wie Microsoft oder Google schicken täglich eine Zusammenfassung: welche IP-Adresse wie viele Mails mit deiner Domain im Absender geschickt hat und ob sie die Prüfungen bestanden. Betreff, Inhalt und Empfängeradresse stehen nicht drin, höchstens die Domain des Empfängers. Nicht jeder Empfänger schickt Reports - die Zahlen sind eine Stichprobe, keine Gesamtmenge.</li>
 <li><b>DMARC-Pass</b> heißt: SPF <i>oder</i> DKIM hat bestanden <i>und</i> passt zur Absenderdomain (in den Berichten &bdquo;aligned&ldquo;). Damit ist bestätigt, dass die Mail wirklich von dir kommt.</li>
@@ -1070,11 +1138,26 @@ td.dkim{overflow-wrap:anywhere;min-width:8em}td.auff{min-width:7em}td.wo{min-wid
 <li><b>Policy-Stufen:</b> p=none beobachtet nur, p=quarantine schickt Fehlschläge in den Junk-Ordner, p=reject weist sie ab. Eine Stufe weiter erst, wenn über mindestens 14 Tage nahezu alles besteht und keine Mail mehr allein an SPF hängt.</li>
 <li><b>Wie oft:</b> wöchentlich, solange du an der Policy drehst; sonst monatlich und nach jeder Änderung am Mailfluss (Connector, Gateway, neuer Versanddienst).</li>
 </ul></details>
-'@)
+'@ @'
+<details><summary>How to read this report</summary><ul>
+<li><b>Where the numbers come from:</b> receivers such as Microsoft or Google send a daily summary: which IP address sent how many mails with your domain in the From header and whether they passed the checks. Subject, content and recipient address are not included, at most the recipient's domain. Not every receiver sends reports - the numbers are a sample, not the total.</li>
+<li><b>DMARC pass</b> means: SPF <i>or</i> DKIM passed <i>and</i> matches the sender domain (&bdquo;aligned&ldquo; in the reports). This confirms the mail really comes from you.</li>
+<li><b>DKIM matters more:</b> the signature survives forwarding, SPF does not. The goal is for DKIM to match at every source of your own. A mail that passes via SPF only fails after forwarding. Conversely, it is normal for forwarded mails to pass via DKIM only.</li>
+<li><b>Column &bdquo;Where&ldquo;:</b> <i>at your end</i> - to be fixed on your side; <i>at the recipient</i> - the pattern in the data points to a cause there; <i>unclear</i> - cannot be decided from the reports. This is an assessment, not proof.</li>
+<li><b>Column &bdquo;Noticeable&ldquo;</b> (rows highlighted yellow): <i>no DKIM, SPF only</i> - the sending path does not sign; <i>DKIM broken, SPF only</i> - signed, but the mail was altered afterwards, at your end or at the recipient; <i>validly signed, old signature invalid</i> - DMARC passes, nothing to do; <i>Forwarding</i> - someone forwarded your mail, not a foreign sender; <i>DMARC fail</i> - did not pass: foreign service, a forgotten service of your own, or abuse.</li>
+<li><b>Column &bdquo;DKIM result&ldquo;:</b> one combination per row as it occurred in the records (signing domain=result). If a mail carried several signatures, they are joined with &bdquo;+&ldquo;.</li>
+<li><b>Overview per domain:</b> &bdquo;evaluated&ldquo; is the number of reported mails; how many of them actually went to quarantine or were rejected is shown below. The policy is only the published rule.</li>
+<li><b>Details</b> below a noticeable source: per record day, reporter, count, recipient domain (if reported), SPF, DKIM with selector, return path and reason (e.g. <i>forwarded</i>). With <code>-MessageTrace</code> the matching mails from your own tenant's message trace are shown below, and each recommendation says whether the mails were found there.</li>
+<li><b>Recommendations</b> group what has the same cause, name the days and link the affected sources. All individual records (per report and day) are in the CSV next to it, with the same column &bdquo;Auffaellig&ldquo;.</li>
+<li><b>Terms:</b> <i>Selector</i> - name of the key used to sign; <i>Return-Path</i> - technical sender address to which error messages go and that SPF checks; <i>rua</i> - address in the DMARC record to which the reports go; <i>Message Trace</i> - message tracking in Exchange Online.</li>
+<li><b>Policy levels:</b> p=none only observes, p=quarantine sends failures to the junk folder, p=reject rejects them. One level further only once nearly everything passes over at least 14 days and no mail depends on SPF alone.</li>
+<li><b>How often:</b> weekly while you are adjusting the policy; otherwise monthly and after every change to mail flow (connector, gateway, new sending service).</li>
+</ul></details>
+'@))
 
-    [void]$sb.Append('<h2>Übersicht je Domain</h2><div class="cards">')
+    [void]$sb.Append((Get-ToolText '<h2>Übersicht je Domain</h2><div class="cards">' '<h2>Overview per domain</h2><div class="cards">'))
     # r=relaxed (Standard, erlaubt Subdomains), s=strict (verlangt exakt dieselbe Domain). Fehlt der Wert, gilt relaxed.
-    $align = { param($v) if ("$v" -eq 's') { 'strict (streng)' } else { 'relaxed (locker)' } }
+    $align = { param($v) if ("$v" -eq 's') { Get-ToolText 'strict (streng)' 'strict' } else { Get-ToolText 'relaxed (locker)' 'relaxed' } }
     foreach ($d in $Domains) {
         # Menge und Policy getrennt, sonst liest sich "40 Mails · p=quarantine" wie "40 Mails in Quarantäne".
         $hart = [int]$d.Quarantined + [int]$d.Rejected
@@ -1082,25 +1165,25 @@ td.dkim{overflow-wrap:anywhere;min-width:8em}td.auff{min-width:7em}td.wo{min-wid
         # sonst (z.B. nur Weiterleitungen, nichts hart abgewiesen) gelb statt alarmierendem Rot.
         $cls = if ($d.PassPct -ge 98) { 'ok' } elseif ($d.PassPct -ge 90) { 'warn' } elseif ($hart -gt 0 -or $d.PassPct -lt 70) { 'bad' } else { 'warn' }
         $hartCls = if ($hart -gt 0) { 'bad' } else { 'mut' }
-        [void]$sb.Append("<div class='card'><span class='mut'>$(& $e $d.Domain)</span><b class='$cls'>$($d.PassPct) % Pass</b>$(Format-MailCount $d.Count) ausgewertet<br><span class='$hartCls'>davon $hart in Quarantäne/abgewiesen</span><br>Policy: p=$(& $e $d.Policy)$(if ($d.SubPolicy -and $d.SubPolicy -ne $d.Policy) { "; sp=$(& $e $d.SubPolicy)" })$(if ($d.Testing -eq 'y') { "; t=y (Test)" })$(if ($d.Np) { "; np=$(& $e $d.Np)" })$(if ($d.Pct -and $d.Pct -ne '100') { ", pct=$(& $e $d.Pct) (historisch)" })<br><span class='mut'>$(& $fmtDate $d.From) – $(& $fmtDate $d.To) · $($d.Reports) Report$(if ($d.Reports -ne 1) { 's' }) · $($d.Sources) Quelle$(if ($d.Sources -ne 1) { 'n' })</span><br><span class='mut'>Berichtet von: $(& $e $d.Reporters)</span><details class='tech'><summary>Technische Details</summary><span class='mut small'>Ausrichtung (Alignment): DKIM $(& $align $d.Adkim), SPF $(& $align $d.Aspf). Strict verlangt exakt dieselbe Domain, relaxed erlaubt Subdomains.<br>Veröffentlichte Richtlinie: p=$(& $e $d.Policy)$(if ($d.SubPolicy) { "; sp=$(& $e $d.SubPolicy)" })$(if ($d.Np) { "; np=$(& $e $d.Np)" })$(if ($d.Testing -eq 'y') { '; t=y' })$(if ($d.Pct) { "; pct=$(& $e $d.Pct)" }).</span></details></div>")
+        [void]$sb.Append("<div class='card'><span class='mut'>$(& $e $d.Domain)</span><b class='$cls'>$($d.PassPct) % Pass</b>$(Format-MailCount $d.Count) $(Get-ToolText 'ausgewertet' 'evaluated')<br><span class='$hartCls'>$(Get-ToolText "davon $hart in Quarantäne/abgewiesen" "$hart of them in quarantine/rejected")</span><br>Policy: p=$(& $e $d.Policy)$(if ($d.SubPolicy -and $d.SubPolicy -ne $d.Policy) { "; sp=$(& $e $d.SubPolicy)" })$(if ($d.Testing -eq 'y') { Get-ToolText '; t=y (Test)' '; t=y (test)' })$(if ($d.Np) { "; np=$(& $e $d.Np)" })$(if ($d.Pct -and $d.Pct -ne '100') { ", pct=$(& $e $d.Pct) $(Get-ToolText '(historisch)' '(historical)')" })<br><span class='mut'>$(& $fmtDate $d.From) – $(& $fmtDate $d.To) · $($d.Reports) Report$(if ($d.Reports -ne 1) { 's' }) · $($d.Sources) $(Get-ToolText "Quelle$(if ($d.Sources -ne 1) { 'n' })" "source$(if ($d.Sources -ne 1) { 's' })")</span><br><span class='mut'>$(Get-ToolText 'Berichtet von' 'Reported by'): $(& $e $d.Reporters)</span><details class='tech'><summary>$(Get-ToolText 'Technische Details' 'Technical details')</summary><span class='mut small'>$(Get-ToolText "Ausrichtung (Alignment): DKIM $(& $align $d.Adkim), SPF $(& $align $d.Aspf). Strict verlangt exakt dieselbe Domain, relaxed erlaubt Subdomains." "Alignment: DKIM $(& $align $d.Adkim), SPF $(& $align $d.Aspf). Strict requires exactly the same domain, relaxed allows subdomains.")<br>$(Get-ToolText 'Veröffentlichte Richtlinie' 'Published policy'): p=$(& $e $d.Policy)$(if ($d.SubPolicy) { "; sp=$(& $e $d.SubPolicy)" })$(if ($d.Np) { "; np=$(& $e $d.Np)" })$(if ($d.Testing -eq 'y') { '; t=y' })$(if ($d.Pct) { "; pct=$(& $e $d.Pct)" }).</span></details></div>")
     }
     [void]$sb.Append('</div>')
 
-    [void]$sb.Append('<h2>Empfehlungen</h2>')
-    if (-not $Recommendations) { [void]$sb.Append('<p class="ok">Keine Auffälligkeiten.</p>') }
+    [void]$sb.Append((Get-ToolText '<h2>Empfehlungen</h2>' '<h2>Recommendations</h2>'))
+    if (-not $Recommendations) { [void]$sb.Append((Get-ToolText '<p class="ok">Keine Auffälligkeiten.</p>' '<p class="ok">No findings.</p>')) }
     else {
-        [void]$sb.Append('<div class="wrap"><table><tr><th>Stufe</th><th>Domain</th><th>Wo</th><th>Hinweis</th></tr>')
+        [void]$sb.Append((Get-ToolText '<div class="wrap"><table><tr><th>Stufe</th><th>Domain</th><th>Wo</th><th>Hinweis</th></tr>' '<div class="wrap"><table><tr><th>Level</th><th>Domain</th><th>Where</th><th>Note</th></tr>'))
         foreach ($r in ($Recommendations | Sort-Object @{ Expression = { @{ Hoch = 0; Mittel = 1; Info = 2 }[$_.Stufe] } }, Domain)) {
             $cls = @{ Hoch = 'bad'; Mittel = 'warn'; Info = 'mut' }[$r.Stufe]
             $a = @($r.Anchors | Where-Object { $_ })
-            $link = if ($a.Count -eq 1) { " <a class='small' href='#$(& $e $a[0])'>&rarr; Zeile</a>" }
+            $link = if ($a.Count -eq 1) { " <a class='small' href='#$(& $e $a[0])'>&rarr; $(Get-ToolText 'Zeile' 'row')</a>" }
                     elseif ($a.Count) { $ip = @{}; foreach ($q in $Sources) { $ip[$q.Id] = $q.SourceIp }
-                        "<details class='q'><summary>$($a.Count) Quellen</summary>$(@($a | ForEach-Object { "<a class='small' href='#$(& $e $_)'>$(& $brk $ip[$_])</a>" }) -join '<br>')</details>" } else { '' }
+                        "<details class='q'><summary>$($a.Count) $(Get-ToolText 'Quellen' 'sources')</summary>$(@($a | ForEach-Object { "<a class='small' href='#$(& $e $_)'>$(& $brk $ip[$_])</a>" }) -join '<br>')</details>" } else { '' }
             $abgleich = -join @(Get-TraceVerdict $r.Rows | ForEach-Object { "<div class='small trace'><b>$(& $e $_.Titel):</b> $(& $e $_.Text)</div>" })
-            # Ist abgeglichen, beantwortet das Ergebnis darunter die Frage nach der Mail.
-            $text = if ($abgleich) { $r.Text -replace ' Prüfen: Ging an diesem Tag eine Mail dorthin \(-MessageTrace\)\?', '' } else { $r.Text }
-            $schrittBox = if ($r.Schritt) { "<div class='schritt small'><b>Nächster Schritt:</b> $(& $e $r.Schritt)</div>" } else { '' }
-            [void]$sb.Append("<tr><td class='$cls'>$(& $e $r.Stufe)</td><td class='dom'>$(& $e $r.Domain)</td><td class='wo'>$(& $e $r.Ort)</td><td class='hin'>$(& $e $text)$link$schrittBox$abgleich</td></tr>")
+            # Ist abgeglichen, beantwortet das Ergebnis darunter die Frage nach der Mail (beide Sprachen).
+            $text = if ($abgleich) { $r.Text -replace ' Prüfen: Ging an diesem Tag eine Mail dorthin \(-MessageTrace\)\?', '' -replace ' Check: did a mail go there on that day \(-MessageTrace\)\?', '' } else { $r.Text }
+            $schrittBox = if ($r.Schritt) { "<div class='schritt small'><b>$(Get-ToolText 'Nächster Schritt' 'Next step'):</b> $(& $e $r.Schritt)</div>" } else { '' }
+            [void]$sb.Append("<tr><td class='$cls'>$(& $e (Format-Level $r.Stufe))</td><td class='dom'>$(& $e $r.Domain)</td><td class='wo'>$(& $e (Format-Place $r.Ort))</td><td class='hin'>$(& $e $text)$link$schrittBox$abgleich</td></tr>")
         }
         [void]$sb.Append('</table></div>')
     }
@@ -1127,8 +1210,8 @@ td.dkim{overflow-wrap:anywhere;min-width:8em}td.auff{min-width:7em}td.wo{min-wid
         $format = if ($n -gt 180) { 'dd.MM.yy' } else { 'dd.MM.' }
         # Bei vielen Tagen ohne Lücke zwischen den Balken, sie wäre schmaler als ein Bildpunkt.
         $bx, $bw = if ($n -gt 120) { 0, 22 } else { 3, 16 }
-        [void]$sb.Append("<h2>Verlauf je Tag</h2><div class='verlauf' style='max-width:$($left + $n * $pitch + 28)px;padding-left:${left}px'><div class='balken'><span style='top:0'>$max</span><span style='top:100%'>0</span>")
-        [void]$sb.Append("<svg viewBox='0 0 $($n * $pitch) $h' preserveAspectRatio='none' role='img' aria-label='Mails je Tag'>")
+        [void]$sb.Append("<h2>$(Get-ToolText 'Verlauf je Tag' 'Daily trend')</h2><div class='verlauf' style='max-width:$($left + $n * $pitch + 28)px;padding-left:${left}px'><div class='balken'><span style='top:0'>$max</span><span style='top:100%'>0</span>")
+        [void]$sb.Append("<svg viewBox='0 0 $($n * $pitch) $h' preserveAspectRatio='none' role='img' aria-label='$(Get-ToolText 'Mails je Tag' 'Mails per day')'>")
         $marken = New-Object System.Text.StringBuilder
         $i = 0
         foreach ($t in $span) {
@@ -1140,16 +1223,16 @@ td.dkim{overflow-wrap:anywhere;min-width:8em}td.auff{min-width:7em}td.wo{min-wid
                 [void]$sb.Append("<rect x='$x' y='$($h - $hp - $hf)' width='$bw' height='$hf' fill='var(--bad)'><title>$label $($day.Fail) Fail</title></rect>")
                 [void]$sb.Append("<rect x='$x' y='$($h - $hp)' width='$bw' height='$hp' fill='var(--ok)'><title>$label $($day.Pass) Pass</title></rect>")
             } else {
-                [void]$sb.Append("<rect class='leer' x='$x' y='$($h - 3)' width='$bw' height='3' fill='var(--line)'><title>$label kein Report</title></rect>")
+                [void]$sb.Append("<rect class='leer' x='$x' y='$($h - 3)' width='$bw' height='3' fill='var(--line)'><title>$label $(Get-ToolText 'kein Report' 'no report')</title></rect>")
             }
             if ($i % $step -eq 0) { [void]$marken.Append("<span style='left:$([math]::Round(100 * ($i + 0.5) / $n, 2))%'>$label</span>") }
             $i++
         }
-        [void]$sb.Append("</svg></div><div class='tage'>$marken</div></div><div class='mut'><span class='ok'>■</span> DMARC-Pass &nbsp; <span class='bad'>■</span> DMARC-Fail &nbsp; <span style='color:var(--line)'>▬</span> Tag ohne Report</div>")
-        [void]$sb.Append("<div class='mut small'>$($first.ToString('dd.MM.yyyy')) bis $($last.ToString('dd.MM.yyyy')). Höhe: Mails je Tag nach Beginn des Report-Zeitraums, alle Domains zusammen; die gestrichelte Linie ist der höchste Tag ($max Mails).</div>")
+        [void]$sb.Append("</svg></div><div class='tage'>$marken</div></div><div class='mut'><span class='ok'>■</span> DMARC-Pass &nbsp; <span class='bad'>■</span> DMARC-Fail &nbsp; <span style='color:var(--line)'>▬</span> $(Get-ToolText 'Tag ohne Report' 'day without report')</div>")
+        [void]$sb.Append("<div class='mut small'>$(Get-ToolText "$($first.ToString('dd.MM.yyyy')) bis $($last.ToString('dd.MM.yyyy')). Höhe: Mails je Tag nach Beginn des Report-Zeitraums, alle Domains zusammen; die gestrichelte Linie ist der höchste Tag ($max Mails)." "$($first.ToString('dd.MM.yyyy')) to $($last.ToString('dd.MM.yyyy')). Height: mails per day by the start of the report period, all domains combined; the dashed line is the highest day ($max mails).")</div>")
     }
 
-    [void]$sb.Append('<h2>Quellen</h2><p class="mut small">&bdquo;Passt&ldquo; heißt: Prüfung bestanden, und die geprüfte Domain gehört zum Absender. Für DMARC genügt eins von beiden, DKIM oder SPF.</p><div class="wrap"><table><tr><th>Domain</th><th>Quelle</th><th>Dienst</th><th>Auffällig</th><th>Zeitraum</th><th class="n">Mails</th><th class="n">DMARC-Pass</th><th class="n">DKIM passt</th><th class="n">SPF passt</th><th class="n">Quarantäne/<wbr>Reject</th><th>DKIM-Ergebnis</th><th>Berichtet von</th></tr>')
+    [void]$sb.Append((Get-ToolText '<h2>Quellen</h2><p class="mut small">&bdquo;Passt&ldquo; heißt: Prüfung bestanden, und die geprüfte Domain gehört zum Absender. Für DMARC genügt eins von beiden, DKIM oder SPF.</p><div class="wrap"><table><tr><th>Domain</th><th>Quelle</th><th>Dienst</th><th>Auffällig</th><th>Zeitraum</th><th class="n">Mails</th><th class="n">DMARC-Pass</th><th class="n">DKIM passt</th><th class="n">SPF passt</th><th class="n">Quarantäne/<wbr>Reject</th><th>DKIM-Ergebnis</th><th>Berichtet von</th></tr>' '<h2>Sources</h2><p class="mut small">&bdquo;Matches&ldquo; means: the check passed and the checked domain belongs to the sender. For DMARC either one is enough, DKIM or SPF.</p><div class="wrap"><table><tr><th>Domain</th><th>Source</th><th>Service</th><th>Noticeable</th><th>Period</th><th class="n">Mails</th><th class="n">DMARC pass</th><th class="n">DKIM matches</th><th class="n">SPF matches</th><th class="n">Quarantine/<wbr>Reject</th><th>DKIM result</th><th>Reported by</th></tr>'))
     foreach ($s in $Sources) {
         $pct = if ($s.Count) { [math]::Round(100.0 * $s.DmarcPass / $s.Count) } else { 0 }
         $cls = if ($pct -ge 98) { 'ok' } elseif ($pct -ge 50) { 'warn' } else { 'bad' }
@@ -1168,34 +1251,34 @@ td.dkim{overflow-wrap:anywhere;min-width:8em}td.auff{min-width:7em}td.wo{min-wid
         $dkimCls = if ($s.DkimAligned -lt $s.Count -and "$($s.Service)" -notlike 'Weiterleitung*') { 'n warn' } else { 'n' }
         # DKIM: eine Zeile je vorgekommener Kombination, mehrere Signaturen derselben Mail mit "+".
         $dkimHtml = (@("$($s.DkimResults)" -split ' \| ' | ForEach-Object { & $e (($_ -split ';\s*') -join ' + ') }) -join '<br>')
-        [void]$sb.Append("<tr id='$(& $e $s.Id)'$trc><td>$(& $brk $s.Domain)</td><td>$src</td><td>$(& $e $s.Service)</td><td class='auff'>$($auff -join '<br>')</td><td>$zeit</td><td class='n'>$($s.Count)</td><td class='n $cls'>$pct %</td><td class='$dkimCls'>$($s.DkimAligned)</td><td class='n'>$($s.SpfAligned)</td><td class='n'>$($s.Quarantined + $s.Rejected)</td><td class='small dkim'>$dkimHtml</td><td>$(& $brk $s.Reporters)</td></tr>")
+        [void]$sb.Append("<tr id='$(& $e $s.Id)'$trc><td>$(& $brk $s.Domain)</td><td>$src</td><td>$(& $e (Format-ServiceName $s.Service))</td><td class='auff'>$($auff -join '<br>')</td><td>$zeit</td><td class='n'>$($s.Count)</td><td class='n $cls'>$pct %</td><td class='$dkimCls'>$($s.DkimAligned)</td><td class='n'>$($s.SpfAligned)</td><td class='n'>$($s.Quarantined + $s.Rejected)</td><td class='small dkim'>$dkimHtml</td><td>$(& $brk $s.Reporters)</td></tr>")
         # Einzelheiten: die auffälligen Datensätze dieser Quelle - wann, wer meldet, wohin, wie.
         $det = @($Rows | Where-Object { $_.Domain -eq $s.Domain -and $_.SourceIp -eq $s.SourceIp -and (Get-DmarcRowFinding $_) } | Sort-Object Begin -Descending)
         if ($det.Count) {
-            [void]$sb.Append("<tr class='det'><td colspan='12'><details><summary>Einzelheiten ($($det.Count) $(if ($det.Count -eq 1) { 'Datensatz' } else { 'Datensätze' }))</summary><ul class='small'>")
+            [void]$sb.Append("<tr class='det'><td colspan='12'><details><summary>$(Get-ToolText "Einzelheiten ($($det.Count) $(if ($det.Count -eq 1) { 'Datensatz' } else { 'Datensätze' }))" "Details ($($det.Count) $(if ($det.Count -eq 1) { 'record' } else { 'records' }))")</summary><ul class='small'>")
             foreach ($r in ($det | Select-Object -First 50)) {
-                $teile = @($r.Begin.ToString('dd.MM.yyyy'), $r.Reporter, "$($r.Count) Mails", (Get-FindingLabel (Get-DmarcRowFinding $r)))
-                $teile += $(if ($r.EnvelopeTo) { "an $($r.EnvelopeTo)" } else { 'Empfängerdomain nicht gemeldet' })
+                $teile = @($r.Begin.ToString('dd.MM.yyyy'), $r.Reporter, (Get-ToolText "$($r.Count) Mails" "$($r.Count) mails"), (Get-FindingLabel (Get-DmarcRowFinding $r)))
+                $teile += $(if ($r.EnvelopeTo) { Get-ToolText "an $($r.EnvelopeTo)" "to $($r.EnvelopeTo)" } else { Get-ToolText 'Empfängerdomain nicht gemeldet' 'recipient domain not reported' })
                 $teile += "SPF $($r.SpfAuth)"
                 # Mehrere Signaturen wie in der Tabelle mit "+" (in der CSV bleibt "; ").
-                $teile += $(if ($r.DkimAuth) { "DKIM $(($r.DkimAuth -split '\s*;\s*') -join ' + ')" } else { 'DKIM: keine Signatur' })
-                if ($r.DkimSelector) { $teile += "Selektor $(($r.DkimSelector -split '\s*;\s*') -join ' + ')" }
+                $teile += $(if ($r.DkimAuth) { "DKIM $(($r.DkimAuth -split '\s*;\s*') -join ' + ')" } else { Get-ToolText 'DKIM: keine Signatur' 'DKIM: no signature' })
+                if ($r.DkimSelector) { $teile += (Get-ToolText "Selektor $(($r.DkimSelector -split '\s*;\s*') -join ' + ')" "Selector $(($r.DkimSelector -split '\s*;\s*') -join ' + ')") }
                 if ($r.EnvelopeFrom) { $teile += "Return-Path $($r.EnvelopeFrom)" }
                 if ($r.Disposition -and $r.Disposition -ne 'none') { $teile += $r.Disposition }
-                if ($r.Reason) { $teile += "Grund $($r.Reason)" }
+                if ($r.Reason) { $teile += (Get-ToolText "Grund $($r.Reason)" "Reason $($r.Reason)") }
                 [void]$sb.Append("<li>$(& $e ($teile -join ' · '))</li>")
             }
             [void]$sb.Append('</ul>')
             $tr = $Trace[$s.Id]
             if ($tr) {
-                $wie = if ($tr.Eingrenzbar) { "davon $($tr.Passend) an Empfänger, die zum Melder passen$(if ($tr.Passend) { ' (oben)' })" } else { 'der Melder lässt sich keiner Empfängerdomain zuordnen' }
-                [void]$sb.Append("<p class='mut small'>Message Trace an diesen Tagen: $($tr.Anzahl) Mails von @$(& $e ($tr.Absender -join ', @')), $(& $e $wie). Kandidaten, kein Nachweis - der Report nennt keine einzelne Mail.</p>")
+                $wie = if ($tr.Eingrenzbar) { Get-ToolText "davon $($tr.Passend) an Empfänger, die zum Melder passen$(if ($tr.Passend) { ' (oben)' })" "of which $($tr.Passend) to recipients that match the reporter$(if ($tr.Passend) { ' (above)' })" } else { Get-ToolText 'der Melder lässt sich keiner Empfängerdomain zuordnen' 'the reporter cannot be matched to any recipient domain' }
+                [void]$sb.Append("<p class='mut small'>$(Get-ToolText "Message Trace an diesen Tagen: $($tr.Anzahl) Mails von @$(& $e ($tr.Absender -join ', @')), $(& $e $wie). Kandidaten, kein Nachweis - der Report nennt keine einzelne Mail." "Message trace on those days: $($tr.Anzahl) mails from @$(& $e ($tr.Absender -join ', @')), $(& $e $wie). Candidates, not proof - the report names no individual mail.")</p>")
                 if ($tr.Mails) {
                     [void]$sb.Append('<ul class="small">')
                     foreach ($m in $tr.Mails) {
                         $mc = if ($m.Passt) { '' } else { " class='mut'" }
                         $wann = if ($m.Received) { ([datetime]$m.Received).ToString('dd.MM.yyyy HH:mm') + ' UTC' } else { '' }
-                        [void]$sb.Append("<li$mc>$(& $e "$wann · $($m.Sender) → $($m.Recipient) · Betreff: $($m.Subject) · $($m.Status)")</li>")
+                        [void]$sb.Append("<li$mc>$(& $e (Get-ToolText "$wann · $($m.Sender) → $($m.Recipient) · Betreff: $($m.Subject) · $($m.Status)" "$wann · $($m.Sender) → $($m.Recipient) · Subject: $($m.Subject) · $($m.Status)"))</li>")
                     }
                     [void]$sb.Append('</ul>')
                 }
@@ -1204,7 +1287,7 @@ td.dkim{overflow-wrap:anywhere;min-width:8em}td.auff{min-width:7em}td.wo{min-wid
         }
     }
     [void]$sb.Append('</table></div>')
-    [void]$sb.Append("<p class='mut'>Alle Einzeldatensätze stehen in der CSV daneben.</p></body></html>")
+    [void]$sb.Append((Get-ToolText "<p class='mut'>Alle Einzeldatensätze stehen in der CSV daneben.</p></body></html>" "<p class='mut'>All individual records are in the CSV next to it.</p></body></html>"))
     return $sb.ToString()
 }
 
@@ -1257,9 +1340,9 @@ function ConvertFrom-AuthRedirect {
         $q[[uri]::UnescapeDataString($k.Replace('+', ' '))] = [uri]::UnescapeDataString("$v".Replace('+', ' '))
     }
     if (-not ($q.ContainsKey('code') -or $q.ContainsKey('error'))) { return $null }
-    if ($q['state'] -ne $ExpectedState) { throw 'Anmeldung verworfen: Die Antwort an den lokalen Port gehört nicht zu dieser Anmeldung (state passt nicht).' }
+    if ($q['state'] -ne $ExpectedState) { throw (Get-ToolText 'Anmeldung verworfen: Die Antwort an den lokalen Port gehört nicht zu dieser Anmeldung (state passt nicht).' 'Sign-in discarded: the response to the local port does not belong to this sign-in (state does not match).') }
     if ($q['error']) {
-        $txt = if ($q['error'] -eq 'access_denied') { 'Anmeldung abgelehnt oder abgebrochen' } else { 'Anmeldung fehlgeschlagen' }
+        $txt = if ($q['error'] -eq 'access_denied') { Get-ToolText 'Anmeldung abgelehnt oder abgebrochen' 'Sign-in declined or cancelled' } else { Get-ToolText 'Anmeldung fehlgeschlagen' 'Sign-in failed' }
         throw "$txt ($($q['error'])): $($q['error_description'])"
     }
     $q['code']
@@ -1289,13 +1372,13 @@ function Get-GraphTokenBrowser {
            "&state=$state&code_challenge=$(Get-PkceChallenge $verifier)&code_challenge_method=S256&prompt=select_account"
     $code = $null
     try {
-        Write-Host 'Anmeldung im Browser - falls sich keiner öffnet, diese Adresse aufrufen:' -ForegroundColor Yellow
+        Write-Host (Get-ToolText 'Anmeldung im Browser - falls sich keiner öffnet, diese Adresse aufrufen:' 'Sign-in in the browser - if none opens, go to this address:') -ForegroundColor Yellow
         Write-Host $url -ForegroundColor Yellow
-        try { Start-Process $url } catch { Write-Warning "Browser ließ sich nicht starten: $($_.Exception.Message)" }
+        try { Start-Process $url } catch { Write-Warning (Get-ToolText "Browser ließ sich nicht starten: $($_.Exception.Message)" "Browser could not be started: $($_.Exception.Message)") }
         $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
         while (-not $code) {
             if ((Get-Date) -ge $deadline) {
-                throw "Keine Anmeldung im Browser innerhalb von $([math]::Ceiling($TimeoutSeconds / 60)) Minuten. Skript neu starten - oder mit -UseDeviceCode per Gerätecode anmelden. Zeigte der Browser 'Administratorgenehmigung erforderlich'? Dann muss ein Administrator einmal zustimmen, siehe README, Abschnitt 'Einmalige Administratorzustimmung'."
+                throw (Get-ToolText "Keine Anmeldung im Browser innerhalb von $([math]::Ceiling($TimeoutSeconds / 60)) Minuten. Skript neu starten - oder mit -UseDeviceCode per Gerätecode anmelden. Zeigte der Browser 'Administratorgenehmigung erforderlich'? Dann muss ein Administrator einmal zustimmen, siehe README, Abschnitt 'Einmalige Administratorzustimmung'." "No browser sign-in within $([math]::Ceiling($TimeoutSeconds / 60)) minutes. Restart the script - or sign in by device code with -UseDeviceCode. Did the browser show 'Administrator approval required'? Then an administrator must consent once, see README, section 'One-time administrator consent'.")
             }
             $l = $listeners | Where-Object { $_.Pending() } | Select-Object -First 1
             if (-not $l) { Start-Sleep -Milliseconds 200; continue }
@@ -1306,8 +1389,8 @@ function Get-GraphTokenBrowser {
                 try { $line = (New-Object IO.StreamReader($stream, [Text.Encoding]::ASCII)).ReadLine() } catch { }
                 $err = $null
                 try { $code = ConvertFrom-AuthRedirect -RequestLine $line -ExpectedState $state } catch { $err = $_ }
-                $msg = if ($err) { 'Anmeldung fehlgeschlagen - Details im PowerShell-Fenster.' }
-                       elseif ($code) { 'Anmeldung abgeschlossen. Dieses Fenster kann geschlossen werden.' } else { $null }
+                $msg = if ($err) { Get-ToolText 'Anmeldung fehlgeschlagen - Details im PowerShell-Fenster.' 'Sign-in failed - details in the PowerShell window.' }
+                       elseif ($code) { Get-ToolText 'Anmeldung abgeschlossen. Dieses Fenster kann geschlossen werden.' 'Sign-in completed. You can close this window.' } else { $null }
                 $status = if ($msg) { '200 OK' } else { '404 Not Found' }
                 $body = [Text.Encoding]::UTF8.GetBytes("<!doctype html><meta charset=`"utf-8`"><title>DmarcReportAnalyzer</title><p style=`"font-family:sans-serif`">$msg</p>")
                 $head = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 $status`r`nContent-Type: text/html; charset=utf-8`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n")
@@ -1341,11 +1424,11 @@ function Get-GraphTokenDeviceCode {
             return $t.access_token
         } catch {
             if ("$_" -match 'expired_token|code_expired') { break }
-            if ("$_" -match 'authorization_declined') { throw 'Anmeldung abgelehnt.' }
+            if ("$_" -match 'authorization_declined') { throw (Get-ToolText 'Anmeldung abgelehnt.' 'Sign-in declined.') }
             if ("$_" -notmatch 'authorization_pending|slow_down') { throw }
         }
     }
-    throw "Keine Anmeldung innerhalb der Frist ($([int]([int]$dc.expires_in / 60)) Minuten) - der Code ist abgelaufen. Skript neu starten und mit dem neuen Code anmelden."
+    throw (Get-ToolText "Keine Anmeldung innerhalb der Frist ($([int]([int]$dc.expires_in / 60)) Minuten) - der Code ist abgelaufen. Skript neu starten und mit dem neuen Code anmelden." "No sign-in within the deadline ($([int]([int]$dc.expires_in / 60)) minutes) - the code has expired. Restart the script and sign in with the new code.")
 }
 
 function Invoke-Graph {
@@ -1375,12 +1458,12 @@ function Get-GroupReportAttachments {
     <# Gruppenpostfach: Unterhaltungen (neueste zuerst) -> Beiträge -> Anhänge mit Inhalt. #>
     param([string]$Group, [string]$Token, [datetime]$Since)
     $g = Invoke-Graph -Uri ("https://graph.microsoft.com/v1.0/groups?`$filter=mail eq '{0}'&`$select=id,displayName" -f $Group.Replace("'", "''")) -Token $Token
-    if (-not $g.value) { throw "Keine Microsoft-365-Gruppe mit der Adresse '$Group' gefunden (oder kein Zugriff)." }
+    if (-not $g.value) { throw (Get-ToolText "Keine Microsoft-365-Gruppe mit der Adresse '$Group' gefunden (oder kein Zugriff)." "No Microsoft 365 group with the address '$Group' found (or no access).") }
     $gid = $g.value[0].id
-    Write-Host "Gruppe: $($g.value[0].displayName)" -ForegroundColor Gray
-    Write-Host 'Lese Unterhaltungen und Anhänge ... (bei vielen Reports einige Minuten)' -ForegroundColor Gray
-    $akt = 'Gruppenpostfach lesen'
-    Show-Progress -Activity $akt -Status 'Unterhaltungen auflisten' -Force
+    Write-Host (Get-ToolText "Gruppe: $($g.value[0].displayName)" "Group: $($g.value[0].displayName)") -ForegroundColor Gray
+    Write-Host (Get-ToolText 'Lese Unterhaltungen und Anhänge ... (bei vielen Reports einige Minuten)' 'Reading conversations and attachments ... (several minutes with many reports)') -ForegroundColor Gray
+    $akt = Get-ToolText 'Gruppenpostfach lesen' 'Reading group mailbox'
+    Show-Progress -Activity $akt -Status (Get-ToolText 'Unterhaltungen auflisten' 'Listing conversations') -Force
     # Erst beim Server nach Datum filtern: große Gruppen haben Hunderte alter Unterhaltungen, deren
     # Auflisten allein schon spürbar dauert. /threads nimmt $filter nicht an; /conversations
     # unterstützt laut Learn $select und $filter. Abgelehnt oder leer -> alle Threads holen.
@@ -1390,25 +1473,25 @@ function Get-GroupReportAttachments {
     $all = @(); $serverFilter = $false; $sw = [Diagnostics.Stopwatch]::StartNew()
     try {
         $conv = @(Get-GraphPages -Uri "https://graph.microsoft.com/v1.0/groups/$gid/conversations?`$filter=lastDeliveredDateTime ge $sinceIso&`$select=id,lastDeliveredDateTime" -Token $Token)
-        Write-Verbose ("Datumsfilter auf conversations: {0} Treffer seit {1} ({2:N1} s)" -f $conv.Count, $sinceIso, $sw.Elapsed.TotalSeconds)
+        Write-Verbose ((Get-ToolText "Datumsfilter auf conversations: {0} Treffer seit {1} ({2:N1} s)" "Date filter on conversations: {0} hits since {1} ({2:N1} s)") -f $conv.Count, $sinceIso, $sw.Elapsed.TotalSeconds)
         if ($conv.Count) {
             $all = @(foreach ($c in $conv) { Get-GraphPages -Uri "https://graph.microsoft.com/v1.0/groups/$gid/conversations/$($c.id)/threads?`$select=id,topic,lastDeliveredDateTime,hasAttachments" -Token $Token })
             $serverFilter = $true
         }
     } catch {
         # Unter 5.1 steht die Antwort von Graph (Fehlercode, Text) in ErrorDetails, nicht in der Exception.
-        Write-Verbose ("Datumsfilter auf conversations abgelehnt: {0} {1}" -f $_.Exception.Message, $_.ErrorDetails.Message)
+        Write-Verbose ((Get-ToolText "Datumsfilter auf conversations abgelehnt: {0} {1}" "Date filter on conversations rejected: {0} {1}") -f $_.Exception.Message, $_.ErrorDetails.Message)
     }
     if (-not $serverFilter) {
         $sw.Restart(); $all = @(Get-GraphPages -Uri $base -Token $Token)
-        Write-Verbose ("Alle Threads gelistet: {0} ({1:N1} s)" -f $all.Count, $sw.Elapsed.TotalSeconds)
+        Write-Verbose ((Get-ToolText "Alle Threads gelistet: {0} ({1:N1} s)" "All threads listed: {0} ({1:N1} s)") -f $all.Count, $sw.Elapsed.TotalSeconds)
     }
     $inRange = @($all | Where-Object { -not $_.lastDeliveredDateTime -or ([datetime]$_.lastDeliveredDateTime) -ge $Since })
     $n = @{ Posts = 0; PostsMitAnhang = 0; Anhaenge = 0 }
     $i = 0
     foreach ($t in $inRange) {
         $i++
-        Show-Progress -Activity $akt -Status ("Unterhaltung {0} von {1}, Anhänge bisher {2}" -f $i, $inRange.Count, $n.Anhaenge) -Current $i -Total $inRange.Count
+        Show-Progress -Activity $akt -Status ((Get-ToolText "Unterhaltung {0} von {1}, Anhänge bisher {2}" "Conversation {0} of {1}, attachments so far {2}") -f $i, $inRange.Count, $n.Anhaenge) -Current $i -Total $inRange.Count
         # hasAttachments der Unterhaltung nicht als Filter nehmen - nur zählen, die Beiträge entscheiden.
         foreach ($p in (Get-GraphPages -Uri "https://graph.microsoft.com/v1.0/groups/$gid/threads/$($t.id)/posts?`$select=id,receivedDateTime,hasAttachments" -Token $Token)) {
             $n.Posts++
@@ -1420,8 +1503,8 @@ function Get-GroupReportAttachments {
         }
     }
     Show-Progress -Activity $akt -Completed
-    $gesamt = if ($serverFilter) { 'Filter beim Server' } else { "$($all.Count) gesamt" }
-    Write-Host ("Unterhaltungen: {0}, {1} seit {2:dd.MM.yyyy}; Beiträge: {3}, davon mit Anhang {4}; Anhänge: {5}" -f `
+    $gesamt = if ($serverFilter) { Get-ToolText 'Filter beim Server' 'filtered on the server' } else { Get-ToolText "$($all.Count) gesamt" "$($all.Count) total" }
+    Write-Host ((Get-ToolText "Unterhaltungen: {0}, {1} seit {2:dd.MM.yyyy}; Beiträge: {3}, davon mit Anhang {4}; Anhänge: {5}" "Conversations: {0}, {1} since {2:dd.MM.yyyy}; posts: {3}, with attachment {4}; attachments: {5}") -f `
         $gesamt, $inRange.Count, $Since, $n.Posts, $n.PostsMitAnhang, $n.Anhaenge) -ForegroundColor Gray
 }
 
@@ -1431,14 +1514,14 @@ function Get-MailboxReportAttachments {
     # Eigener Name: $since wäre derselbe Bezeichner wie der [datetime]-Parameter und würde zurückgewandelt.
     $sinceIso = $Since.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
     $uri = "https://graph.microsoft.com/v1.0/users/$([uri]::EscapeDataString($Mailbox))/messages?`$filter=receivedDateTime ge $sinceIso and hasAttachments eq true&`$select=id,receivedDateTime&`$top=50"
-    Write-Host 'Lese Nachrichten mit Anhang ... (bei vielen Reports einige Minuten)' -ForegroundColor Gray
-    $akt = 'Postfach lesen'
-    Show-Progress -Activity $akt -Status 'Nachrichten auflisten' -Force
+    Write-Host (Get-ToolText 'Lese Nachrichten mit Anhang ... (bei vielen Reports einige Minuten)' 'Reading messages with attachments ... (several minutes with many reports)') -ForegroundColor Gray
+    $akt = Get-ToolText 'Postfach lesen' 'Reading mailbox'
+    Show-Progress -Activity $akt -Status (Get-ToolText 'Nachrichten auflisten' 'Listing messages') -Force
     $msgs = @(Get-GraphPages -Uri $uri -Token $Token)
     $i = 0
     foreach ($m in $msgs) {
         $i++
-        Show-Progress -Activity $akt -Status ("Nachricht {0} von {1}" -f $i, $msgs.Count) -Current $i -Total $msgs.Count
+        Show-Progress -Activity $akt -Status ((Get-ToolText "Nachricht {0} von {1}" "Message {0} of {1}") -f $i, $msgs.Count) -Current $i -Total $msgs.Count
         foreach ($a in (Invoke-Graph -Uri "https://graph.microsoft.com/v1.0/users/$([uri]::EscapeDataString($Mailbox))/messages/$($m.id)/attachments" -Token $Token).value) {
             if ($a.contentBytes) { [pscustomobject]@{ Name = $a.name; Bytes = [Convert]::FromBase64String($a.contentBytes) } }
         }
@@ -1454,15 +1537,15 @@ function Get-NoDataText {
     <# Sagt, warum es nichts auszuwerten gibt und was hilft. $Reports: alle gelesenen, auch außerhalb des Zeitraums. #>
     param([int]$FileCount, [object[]]$Reports, [int]$Days, [string]$Origin)
     if ($FileCount -eq 0) {
-        if ($Origin -match '^(Ordner|Datei) ') { return "Keine .xml, .gz oder .zip gefunden: $Origin" }
-        return "Keine Anhänge in den letzten $Days Tagen: $Origin. Längerer Zeitraum mit -Days."
+        if ($Origin -match '^(Ordner|Datei|Folder|File) ') { return (Get-ToolText "Keine .xml, .gz oder .zip gefunden: $Origin" "No .xml, .gz or .zip found: $Origin") }
+        return (Get-ToolText "Keine Anhänge in den letzten $Days Tagen: $Origin. Längerer Zeitraum mit -Days." "No attachments in the last $Days days: $Origin. Use a longer period with -Days.")
     }
     $neuester = @($Reports | Where-Object { $_ -and $_.End } | Sort-Object End -Descending)
-    if (-not $neuester.Count) { return "$FileCount Dateien gelesen, darunter kein DMARC-Report: $Origin" }
+    if (-not $neuester.Count) { return (Get-ToolText "$FileCount Dateien gelesen, darunter kein DMARC-Report: $Origin" "$FileCount files read, none of them a DMARC report: $Origin") }
     $tage = [math]::Ceiling(((Get-Date).ToUniversalTime() - $neuester[0].End).TotalDays) + 1
-    $rat = if ($tage -gt $Days -and $tage -le 400) { " Zeitraum erweitern mit -Days $tage." }
-           elseif ($tage -gt 400) { " Die neuesten Daten sind älter als 400 Tage - so weit reicht der auswertbare Zeitraum nicht (Höchstwert 400 Tage). Das sind vermutlich alte Reports." } else { '' }
-    "Keine DMARC-Daten in den letzten $Days Tagen. $($neuester.Count) Reports gelesen, der neueste endet am $($neuester[0].End.ToString('dd.MM.yyyy')).$rat"
+    $rat = if ($tage -gt $Days -and $tage -le 400) { Get-ToolText " Zeitraum erweitern mit -Days $tage." " Extend the period with -Days $tage." }
+           elseif ($tage -gt 400) { Get-ToolText " Die neuesten Daten sind älter als 400 Tage - so weit reicht der auswertbare Zeitraum nicht (Höchstwert 400 Tage). Das sind vermutlich alte Reports." " The newest data is older than 400 days - the evaluable period does not reach that far (maximum 400 days). These are probably old reports." } else { '' }
+    Get-ToolText "Keine DMARC-Daten in den letzten $Days Tagen. $($neuester.Count) Reports gelesen, der neueste endet am $($neuester[0].End.ToString('dd.MM.yyyy')).$rat" "No DMARC data in the last $Days days. $($neuester.Count) reports read, the newest ends on $($neuester[0].End.ToString('dd.MM.yyyy')).$rat"
 }
 
 function Get-DefaultReportPath {
@@ -1479,42 +1562,46 @@ function Assert-ReportPath {
     <# Legt den Ordner an und schreibt zur Probe, bevor minutenlang gelesen wird. #>
     param([string]$File)
     if (Test-Path -LiteralPath $File -PathType Container) {
-        throw "-OutputPath zeigt auf einen vorhandenen Ordner: $File. Bitte einen Dateinamen angeben, z.B. einen Pfad wie $File\DMARC-Bericht.html."
+        throw (Get-ToolText "-OutputPath zeigt auf einen vorhandenen Ordner: $File. Bitte einen Dateinamen angeben, z.B. einen Pfad wie $File\DMARC-Bericht.html." "-OutputPath points to an existing folder: $File. Please give a file name, e.g. a path like $File\DMARC-Bericht.html.")
     }
     $dir = Split-Path $File -Parent
     try {
         $null = [IO.Directory]::CreateDirectory($dir)
         $probe = Join-Path $dir ('probe-' + [guid]::NewGuid().ToString('N') + '.tmp')
         [IO.File]::WriteAllText($probe, 'x'); [IO.File]::Delete($probe)
-    } catch { throw "In diesen Ordner lässt sich nicht schreiben: $dir ($($_.Exception.GetBaseException().Message)). Anderen Ort mit -OutputPath angeben." }
+    } catch { throw (Get-ToolText "In diesen Ordner lässt sich nicht schreiben: $dir ($($_.Exception.GetBaseException().Message)). Anderen Ort mit -OutputPath angeben." "This folder cannot be written to: $dir ($($_.Exception.GetBaseException().Message)). Choose another location with -OutputPath.") }
 }
 
 function Read-ReportSource {
     <# Fragt ab, wo die Reports liegen. Liefert Quelle (Folder, Group, Mailbox) und Wert. #>
     param([string]$Here)
-    $art = Read-ToolChoice -Prompt 'Wo liegen die DMARC-Reports?' -ParameterName '-Path, -GroupMailbox oder -Mailbox' -Options @(
-        'in einem Ordner auf diesem Rechner (.xml, .gz, .zip)'
-        'im Postfach einer Microsoft-365-Gruppe'
-        'in einem persönlichen oder freigegebenen Postfach')
+    $art = Read-ToolChoice -Prompt (Get-ToolText 'Wo liegen die DMARC-Reports?' 'Where are the DMARC reports?') -ParameterName (Get-ToolText '-Path, -GroupMailbox oder -Mailbox' '-Path, -GroupMailbox or -Mailbox') -Options @(
+        (Get-ToolText 'in einem Ordner auf diesem Rechner (.xml, .gz, .zip)' 'in a folder on this computer (.xml, .gz, .zip)')
+        (Get-ToolText 'im Postfach einer Microsoft-365-Gruppe' 'in the mailbox of a Microsoft 365 group')
+        (Get-ToolText 'in einem persönlichen oder freigegebenen Postfach' 'in a personal or shared mailbox'))
     if ($art -eq 0) {
         # Der aktuelle Ordner ist nur ein Vorschlag, wenn dort auch Reports liegen könnten.
         $da = @(Get-ChildItem -LiteralPath $Here -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '^\.(xml|gz|zip)$' })
-        $ask = @{ Prompt = 'Ordner oder Datei'; ParameterName = 'Path' }
+        $ask = @{ Prompt = (Get-ToolText 'Ordner oder Datei' 'Folder or file'); ParameterName = 'Path' }
         if ($da.Count) { $ask.Default = $Here }
         $wert = Read-ToolValue @ask -Check { param($v)
-            if (-not (Test-Path -LiteralPath $v)) { return "Nicht gefunden: $v" }
-            if (-not (Get-ChildItem -LiteralPath $v -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '^\.(xml|gz|zip)$' } | Select-Object -First 1)) { 'Dort liegt keine .xml, .gz oder .zip.' } }
+            if (-not (Test-Path -LiteralPath $v)) { return (Get-ToolText "Nicht gefunden: $v" "Not found: $v") }
+            if (-not (Get-ChildItem -LiteralPath $v -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '^\.(xml|gz|zip)$' } | Select-Object -First 1)) { Get-ToolText 'Dort liegt keine .xml, .gz oder .zip.' 'There is no .xml, .gz or .zip there.' } }
         return [pscustomobject]@{ Quelle = 'Folder'; Parameter = 'Path'; Wert = $wert }
     }
-    $wert = Read-ToolValue -Prompt 'E-Mail-Adresse' -ParameterName $(if ($art -eq 1) { 'GroupMailbox' } else { 'Mailbox' }) `
-        -Check { param($v) if ($v -notmatch '^[^@\s]+@[^@\s]+\.[^@\s]+$') { 'Das ist keine vollständige E-Mail-Adresse, Beispiel: dmarc@contoso.com' } }
+    $wert = Read-ToolValue -Prompt (Get-ToolText 'E-Mail-Adresse' 'Email address') -ParameterName $(if ($art -eq 1) { 'GroupMailbox' } else { 'Mailbox' }) `
+        -Check { param($v) if ($v -notmatch '^[^@\s]+@[^@\s]+\.[^@\s]+$') { Get-ToolText 'Das ist keine vollständige E-Mail-Adresse, Beispiel: dmarc@contoso.com' 'That is not a complete email address, example: dmarc@contoso.com' } }
     if ($art -eq 1) { return [pscustomobject]@{ Quelle = 'Group'; Parameter = 'GroupMailbox'; Wert = $wert } }
     [pscustomobject]@{ Quelle = 'Mailbox'; Parameter = 'Mailbox'; Wert = $wert }
 }
 
 $ErrorActionPreference = 'Stop'
-trap { Write-Host "Abbruch: $($_.Exception.Message)" -ForegroundColor Red; Wait-ToolWindow; exit 1 }
+trap { Write-Host (Get-ToolText "Abbruch: $($_.Exception.Message)" "Aborted: $($_.Exception.Message)") -ForegroundColor Red; Wait-ToolWindow; exit 1 }
 Add-Type -AssemblyName System.IO.Compression -ErrorAction SilentlyContinue
+
+# Titelzeile der Konsole: Werkzeugname in der gewählten Sprache plus Blog-Adresse.
+$script:BlogUrl = 'https://blog.zarenko.net'
+try { $Host.UI.RawUI.WindowTitle = (Get-ToolText 'DMARC-Berichte auswerten' 'DMARC report analyzer') + "  -  $script:BlogUrl" } catch { }
 
 $quelle = $PSCmdlet.ParameterSetName
 $abgefragt = $null
@@ -1523,11 +1610,11 @@ if ($quelle -eq 'Folder' -and -not $Path) {
     $quelle = $abgefragt.Quelle
     Set-Variable -Name $abgefragt.Parameter -Value $abgefragt.Wert
     if (-not $PSBoundParameters.ContainsKey('Days')) {
-        $Days = [int](Read-ToolValue -Prompt 'Zeitraum in Tagen' -Default 30 -ParameterName 'Days' `
-            -Check { param($v) $n = 0; if (-not [int]::TryParse($v, [ref]$n) -or $n -lt 1 -or $n -gt 400) { 'Bitte eine Zahl von 1 bis 400.' } })
+        $Days = [int](Read-ToolValue -Prompt (Get-ToolText 'Zeitraum in Tagen' 'Period in days') -Default 30 -ParameterName 'Days' `
+            -Check { param($v) $n = 0; if (-not [int]::TryParse($v, [ref]$n) -or $n -lt 1 -or $n -gt 400) { Get-ToolText 'Bitte eine Zahl von 1 bis 400.' 'Please enter a number from 1 to 400.' } })
     }
     if (-not $PSBoundParameters.ContainsKey('MessageTrace')) {
-        $MessageTrace = Read-ToolYesNo -Prompt 'Auffällige Mails im Message Trace deines Tenants suchen? Dazu meldest du dich an Exchange Online an.'
+        $MessageTrace = Read-ToolYesNo -Prompt (Get-ToolText 'Auffällige Mails im Message Trace deines Tenants suchen? Dazu meldest du dich an Exchange Online an.' 'Search noticeable mails in your tenant''s message trace? This signs you in to Exchange Online.')
     }
 }
 
@@ -1547,43 +1634,44 @@ function Get-PhaseTime { $s = '({0:N0} s)' -f $phase.Elapsed.TotalSeconds; $phas
 $files = @()
 switch ($quelle) {
     'Folder' {
-        if (-not (Test-Path -LiteralPath $Path)) { throw "Ordner oder Datei nicht gefunden: $Path" }
-        $origin = if (Test-Path -LiteralPath $Path -PathType Container) { "Ordner $Path" } else { "Datei $Path" }
+        if (-not (Test-Path -LiteralPath $Path)) { throw (Get-ToolText "Ordner oder Datei nicht gefunden: $Path" "Folder or file not found: $Path") }
+        $origin = if (Test-Path -LiteralPath $Path -PathType Container) { Get-ToolText "Ordner $Path" "Folder $Path" } else { Get-ToolText "Datei $Path" "File $Path" }
         $files = @(Get-ChildItem -LiteralPath $Path -Recurse -File | Where-Object { $_.Extension -match '^\.(xml|gz|zip)$' } |
                    ForEach-Object { [pscustomobject]@{ Name = $_.Name; Bytes = [IO.File]::ReadAllBytes($_.FullName) } })
     }
     'Group' {
-        $origin = "Gruppenpostfach $GroupMailbox"
+        $origin = Get-ToolText "Gruppenpostfach $GroupMailbox" "Group mailbox $GroupMailbox"
         $tok = Get-GraphAccessToken -Scope 'Group.Read.All' -Tenant $Tenant -AccessToken $AccessToken -UseDeviceCode:$UseDeviceCode
         $files = @(Get-GroupReportAttachments -Group $GroupMailbox -Token $tok -Since $mailSince)
     }
     'Mailbox' {
-        $origin = "Postfach $Mailbox"
+        $origin = Get-ToolText "Postfach $Mailbox" "Mailbox $Mailbox"
         $tok = Get-GraphAccessToken -Scope 'Mail.Read.Shared' -Tenant $Tenant -AccessToken $AccessToken -UseDeviceCode:$UseDeviceCode
         $files = @(Get-MailboxReportAttachments -Mailbox $Mailbox -Token $tok -Since $mailSince)
     }
 }
-Write-Host "Anhänge/Dateien gelesen: $($files.Count) $(Get-PhaseTime)" -ForegroundColor Gray
+Write-Host (Get-ToolText "Anhänge/Dateien gelesen: $($files.Count) $(Get-PhaseTime)" "Attachments/files read: $($files.Count) $(Get-PhaseTime)") -ForegroundColor Gray
 
 $reports = @(); $broken = 0; $i = 0
+$akt = Get-ToolText 'Reports entpacken und lesen' 'Unpacking and reading reports'
 foreach ($f in $files) {
     $i++
-    Show-Progress -Activity 'Reports entpacken und lesen' -Status ("Datei {0} von {1}" -f $i, $files.Count) -Current $i -Total $files.Count
+    Show-Progress -Activity $akt -Status ((Get-ToolText "Datei {0} von {1}" "File {0} of {1}") -f $i, $files.Count) -Current $i -Total $files.Count
     try { foreach ($x in (ConvertFrom-DmarcAttachment -Bytes $f.Bytes -Name $f.Name)) { $reports += ConvertFrom-DmarcXml -Xml $x } }
-    catch { $broken++; Write-Warning "Nicht lesbar: $($f.Name) - $($_.Exception.Message)" }
+    catch { $broken++; Write-Warning (Get-ToolText "Nicht lesbar: $($f.Name) - $($_.Exception.Message)" "Not readable: $($f.Name) - $($_.Exception.Message)") }
 }
-Show-Progress -Activity 'Reports entpacken und lesen' -Completed
+Show-Progress -Activity $akt -Completed
 $alleReports = $reports
 $reports = @($reports | Where-Object { $_.End -and $_.End -ge $since })
 $rows = @(Get-DmarcRows -Reports $reports)
-Write-Host ("Reports im Zeitraum: {0}, Datensätze: {1}, nicht lesbar: {2} {3}" -f $reports.Count, $rows.Count, $broken, (Get-PhaseTime)) -ForegroundColor Gray
+Write-Host ((Get-ToolText "Reports im Zeitraum: {0}, Datensätze: {1}, nicht lesbar: {2} {3}" "Reports in the period: {0}, records: {1}, not readable: {2} {3}") -f $reports.Count, $rows.Count, $broken, (Get-PhaseTime)) -ForegroundColor Gray
 if ($rows.Count -eq 0) { Write-Warning (Get-NoDataText -FileCount $files.Count -Reports $alleReports -Days $Days -Origin $origin); Wait-ToolWindow; exit 2 }
 
 if (-not $NoReverseDns) {
     $ips = @($rows.SourceIp | Sort-Object -Unique)
-    Write-Host "Reverse-DNS für $($ips.Count) Quellen ... (abschalten mit -NoReverseDns)" -ForegroundColor Gray
+    Write-Host (Get-ToolText "Reverse-DNS für $($ips.Count) Quellen ... (abschalten mit -NoReverseDns)" "Reverse DNS for $($ips.Count) sources ... (disable with -NoReverseDns)") -ForegroundColor Gray
     Resolve-PtrBatch -Ips $ips
-    Write-Host "Reverse-DNS fertig $(Get-PhaseTime)" -ForegroundColor Gray
+    Write-Host (Get-ToolText "Reverse-DNS fertig $(Get-PhaseTime)" "Reverse DNS done $(Get-PhaseTime)") -ForegroundColor Gray
     foreach ($r in $rows) { $r.Ptr = $script:PtrCache[$r.SourceIp]; $r.Service = Get-SenderService $r.Ptr }
 }
 if (-not $NoMicrosoftRanges) {
@@ -1594,27 +1682,27 @@ if (-not $NoMicrosoftRanges) {
         foreach ($ip in @($rows.SourceIp | Sort-Object -Unique)) { $msIp[$ip] = Test-Microsoft365Ip $ip $msRanges }
         foreach ($r in $rows) { if (-not $r.Service -and $msIp[$r.SourceIp]) { $r.Service = 'Microsoft 365' } }
     }
-    Write-Host "Adressbereiche Microsoft 365 geprüft $(Get-PhaseTime)" -ForegroundColor Gray
+    Write-Host (Get-ToolText "Adressbereiche Microsoft 365 geprüft $(Get-PhaseTime)" "Microsoft 365 address ranges checked $(Get-PhaseTime)") -ForegroundColor Gray
 }
 
 $domains = @(Get-DmarcDomainSummary -Rows $rows)
 $sources = @(Get-DmarcSources -Rows $rows)
 $recs    = @(Get-DmarcRecommendation -Domains $domains -Rows $rows -Sources $sources)
 if (-not $NoRuaCheck) {
-    Write-Host 'rua-Ziele prüfen ... (abschalten mit -NoRuaCheck)' -ForegroundColor Gray
+    Write-Host (Get-ToolText 'rua-Ziele prüfen ... (abschalten mit -NoRuaCheck)' 'Checking rua targets ... (disable with -NoRuaCheck)') -ForegroundColor Gray
     $recs = @(Get-DmarcRuaFinding -Domains @($domains.Domain)) + $recs
 }
 $trace   = @{}
 if ($MessageTrace) {
     if (Connect-MessageTrace) {
-        Write-Host 'Message Trace für auffällige Quellen ...' -ForegroundColor Gray
+        Write-Host (Get-ToolText 'Message Trace für auffällige Quellen ...' 'Message trace for noticeable sources ...') -ForegroundColor Gray
         $trace = Get-TraceCandidates -Sources $sources -Rows $rows
     } else {
-        foreach ($r in $rows) { if ((Get-DmarcRowFinding $r) -in 'Fail', 'DkimGebrochen', 'NurSpf') { Set-TraceStatus $r 'NichtPruefbar' 'keine Verbindung zum Message Trace' } }
+        foreach ($r in $rows) { if ((Get-DmarcRowFinding $r) -in 'Fail', 'DkimGebrochen', 'NurSpf') { Set-TraceStatus $r 'NichtPruefbar' (Get-ToolText 'keine Verbindung zum Message Trace' 'no connection to the message trace') } }
     }
 }
 
-$html = New-DmarcHtmlReport -Domains $domains -Sources $sources -Recommendations $recs -Rows $rows -Title "DMARC-Bericht, letzte $Days Tage" -Origin $origin -Trace $trace
+$html = New-DmarcHtmlReport -Domains $domains -Sources $sources -Recommendations $recs -Rows $rows -Title (Get-ToolText "DMARC-Bericht, letzte $Days Tage" "DMARC report, last $Days days") -Origin $origin -Trace $trace
 [IO.File]::WriteAllText($OutputPath, $html, (New-Object Text.UTF8Encoding($true)))
 $csv = [IO.Path]::ChangeExtension($OutputPath, '.csv')
 $rows | Select-Object Domain, Reporter, ReportId, @{ n = 'Begin'; e = { $_.Begin.ToString('yyyy-MM-dd HH:mm') } }, @{ n = 'End'; e = { $_.End.ToString('yyyy-MM-dd HH:mm') } },
@@ -1633,12 +1721,12 @@ if ($trace.Count) {
     if (Test-Path -LiteralPath $traceCsv) { Remove-Item -LiteralPath $traceCsv -Force }
 }
 
-Write-Host "Bericht: $OutputPath" -ForegroundColor Green
+Write-Host (Get-ToolText "Bericht: $OutputPath" "Report: $OutputPath") -ForegroundColor Green
 Write-Host "CSV:     $csv" -ForegroundColor Green
 foreach ($r in ($recs | Where-Object Stufe -eq 'Hoch')) { Write-Warning "$($r.Domain): $($r.Text)" }
 if ($abgefragt) {
     $befehl = ".\Invoke-DmarcReportAnalyzer.ps1 -$($abgefragt.Parameter) '$($abgefragt.Wert.Replace("'", "''"))' -Days $Days$(if ($MessageTrace) { ' -MessageTrace' })"
-    Write-Host "`nBeim nächsten Mal direkt: $befehl" -ForegroundColor Cyan
+    Write-Host (Get-ToolText "`nBeim nächsten Mal direkt: $befehl" "`nNext time directly: $befehl") -ForegroundColor Cyan
     Open-ToolResult $OutputPath
 }
 Wait-ToolWindow

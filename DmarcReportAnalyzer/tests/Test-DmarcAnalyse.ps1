@@ -9,7 +9,8 @@ $skript = Join-Path (Split-Path $hier -Parent) 'Invoke-DmarcReportAnalyzer.ps1'
 Add-Type -AssemblyName System.IO.Compression
 
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($skript, [ref]$null, [ref]$null)
-foreach ($fn in 'ConvertFrom-DmarcAttachment', 'ConvertFrom-DmarcXml', 'Get-DmarcRows', 'Get-SenderService',
+foreach ($fn in 'Get-ToolText', 'Format-ServiceName', 'Format-Level', 'Format-Place',
+                'ConvertFrom-DmarcAttachment', 'ConvertFrom-DmarcXml', 'Get-DmarcRows', 'Get-SenderService',
                 'Test-DomainRelated', 'Get-DmarcRowFinding', 'Get-FindingLabel', 'Format-DayList',
                 'Get-DmarcSources', 'Get-DmarcDomainSummary', 'Format-MailCount', 'Get-DmarcCauses', 'Get-DmarcRecommendation', 'Get-DmarcRuaFinding', 'New-DmarcHtmlReport',
                 'Get-GraphPages', 'Get-GraphAccessToken', 'ConvertTo-Base64Url', 'New-PkceVerifier',
@@ -22,6 +23,9 @@ foreach ($fn in 'ConvertFrom-DmarcAttachment', 'ConvertFrom-DmarcXml', 'Get-Dmar
 }
 $script:Version = 'test'
 $script:ProgressTimer = [Diagnostics.Stopwatch]::StartNew()
+# Sprache deterministisch auf 'de' pinnen, damit die deutschen Erwartungen unabhängig von der
+# Anzeigesprache greifen (ein EN-Prüfpunkt unten schaltet kurz auf 'en' und wieder zurück).
+$script:ToolLanguage = 'de'
 
 $pass = 0; $fail = 0
 function T($name, $ist, $soll) {
@@ -278,6 +282,16 @@ T 'Hinweis bricht lange Namen um' (($ph -match 'td\.hin\{overflow-wrap:anywhere\
 T 'Spalte Wo'                    ($ph -match "<td class='wo'>beim Empf") $true
 T 'Lesehilfe vorhanden\'          ($bh -match 'So liest du den Bericht') $true
 T 'keine externen Quellen'      ($html -match '(src|href)\s*=\s*["'']https?://') $false
+
+Write-Output "`n######## Zweisprachig: Englisch ########"
+# Kurz auf Englisch schalten: der englische Text muss da sein, der deutsche weg. Danach zurueck auf 'de'.
+$script:ToolLanguage = 'en'
+$enh = New-DmarcHtmlReport -Domains $bd -Sources $bfs -Recommendations @(Get-DmarcRecommendation -Domains $bd -Rows $bfr -Sources $bfs) -Rows $bfr -Title 'T' -Origin 'T'
+T 'EN: Summary statt Fazit'      (($enh -match '<h2>Summary</h2>') -and ($enh -notmatch '<h2>Fazit</h2>')) $true
+T 'EN: Legende englisch'         (($enh -match 'no DKIM, SPF only') -and ($enh -notmatch 'kein DKIM, nur SPF')) $true
+T 'EN: Empfehlungen englisch'    (($enh -match '<h2>Recommendations</h2>') -and ($enh -notmatch '<h2>Empfehlungen</h2>')) $true
+T 'EN: lang-Attribut en'         (($enh -match '<html lang="en">') -and ($enh -notmatch '<html lang="de">')) $true
+$script:ToolLanguage = 'de'
 
 Write-Output "`n######## Darstellung: Karte, Verlauf, Tabelle ########"
 # Zwei Quellen mit verschiedenen DKIM-Kombinationen, Tage 11., 13. und 16.11. (12., 14., 15. ohne Report), eine Quarantäne.
@@ -619,6 +633,13 @@ T 'PTR: parallel (8 x 0,8 s in unter 3 s)' ($dauer -lt 3) $true
 Write-Output "`n######## Ganzer Lauf gegen einen Ordner ########"
 $tmp = Join-Path $env:TEMP ('dmarc-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory $tmp | Out-Null
+# Fuer die deutschen Erwartungen unten eine auf 'de' gepinnte Kopie des Skripts erzeugen, damit sie
+# unabhaengig von der Anzeigesprache greifen (mit Guard: die Sprachzeile muss da sein).
+$quelltext = [IO.File]::ReadAllText($skript)
+$marke = "`$script:ToolLanguage = `$(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'de') { 'de' } else { 'en' })"
+if (-not $quelltext.Contains($marke)) { throw 'Sprachzeile zum Pinnen nicht gefunden - Test anpassen.' }
+$skriptDe = Join-Path $tmp 'kopie-de.ps1'
+[IO.File]::WriteAllText($skriptDe, $quelltext.Replace($marke, "`$script:ToolLanguage = 'de'"), (New-Object Text.UTF8Encoding $true))
 try {
     $heute = (Get-Date).ToUniversalTime().Date
     $neu = Rep 'Example Mail' 'r-neu' $heute.AddDays(-2).ToString('s') $heute.AddDays(-1).ToString('s') @((Rec '192.0.2.10' 10 'pass' 'pass'), (Rec '198.51.100.7' 2 'fail' 'fail'))
@@ -627,7 +648,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $tmp 'alt.xml'), $alt)
     [IO.File]::WriteAllBytes((Join-Path $tmp 'kaputt.zip'), [byte[]](0x50, 0x4B, 0x03, 0x04, 0x00))
     $out = Join-Path $tmp 'neu\unter\bericht.html'   # Zielordner gibt es noch nicht
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $skript -Path $tmp -Days 30 -OutputPath $out -NoReverseDns -NoMicrosoftRanges -NoRuaCheck *> $null
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $skriptDe -Path $tmp -Days 30 -OutputPath $out -NoReverseDns -NoMicrosoftRanges -NoRuaCheck *> $null
     T 'Exitcode 0'                 $LASTEXITCODE 0
     T 'HTML geschrieben'           (Test-Path $out) $true
     $csv = @(Import-Csv ([IO.Path]::ChangeExtension($out, '.csv')) -Delimiter ';')
@@ -637,7 +658,7 @@ try {
     T 'kaputte Datei bricht nichts ab' ((Get-Content $out -Raw) -match 'Pass') $true
 
     $leer = Join-Path $tmp 'leer'; New-Item -ItemType Directory $leer | Out-Null
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $skript -Path $leer -OutputPath (Join-Path $tmp 'x.html') -NoReverseDns -NoMicrosoftRanges -NoRuaCheck *> $null
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $skriptDe -Path $leer -OutputPath (Join-Path $tmp 'x.html') -NoReverseDns -NoMicrosoftRanges -NoRuaCheck *> $null
     T 'keine Daten -> Exitcode 2'  $LASTEXITCODE 2
 
     # -OutputPath auf einen vorhandenen Ordner: frueh und klar abbrechen, nicht erst beim Schreiben.
@@ -645,7 +666,7 @@ try {
     # einen NativeCommandError im Test werfen.
     $ordnerMsg = & {
         $ErrorActionPreference = 'SilentlyContinue'
-        (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $skript -Path $tmp -Days 30 -OutputPath $tmp -NoReverseDns -NoMicrosoftRanges -NoRuaCheck 2>&1) | Out-String
+        (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $skriptDe -Path $tmp -Days 30 -OutputPath $tmp -NoReverseDns -NoMicrosoftRanges -NoRuaCheck 2>&1) | Out-String
     }
     $ordnerCode = $LASTEXITCODE
     T '-OutputPath als Ordner: bricht ab'       ($ordnerCode -ne 0) $true
@@ -654,7 +675,7 @@ try {
     # Alte .trace.csv aus frueherem Lauf wird entfernt, wenn dieser Lauf keinen Trace hat
     $trOut = Join-Path $tmp 'tr\bericht.html'; New-Item -ItemType Directory (Split-Path $trOut) | Out-Null
     Set-Content -LiteralPath ([IO.Path]::ChangeExtension($trOut, '.trace.csv')) -Value 'alt'
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $skript -Path $tmp -Days 30 -OutputPath $trOut -NoReverseDns -NoMicrosoftRanges -NoRuaCheck *> $null
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $skriptDe -Path $tmp -Days 30 -OutputPath $trOut -NoReverseDns -NoMicrosoftRanges -NoRuaCheck *> $null
     T 'alte .trace.csv ohne neuen Trace entfernt' (Test-Path -LiteralPath ([IO.Path]::ChangeExtension($trOut, '.trace.csv'))) $false
 }
 finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }

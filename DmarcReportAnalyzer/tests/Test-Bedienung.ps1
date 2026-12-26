@@ -28,10 +28,16 @@ $ordner = Join-Path ([IO.Path]::GetTempPath()) ('dmarc-bed-' + [guid]::NewGuid()
 $null = New-Item -ItemType Directory $ordner
 
 # Einzelne Funktionen aus dem Syntaxbaum
-foreach ($fn in 'Get-MailboxReportAttachments', 'Get-NoDataText', 'Get-DefaultReportPath', 'Connect-MessageTrace') {
+foreach ($fn in 'Get-ToolText', 'Get-MailboxReportAttachments', 'Get-NoDataText', 'Get-DefaultReportPath', 'Connect-MessageTrace') {
     $def = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq $fn }, $true)
     . ([scriptblock]::Create($def.Extent.Text))
 }
+# Sprache deterministisch auf 'de' pinnen, damit die deutschen Erwartungen unabhaengig von der
+# Anzeigesprache greifen (gilt fuer die extrahierten Funktionen und die Skriptkopien).
+$script:ToolLanguage = 'de'
+$marke = "`$script:ToolLanguage = `$(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'de') { 'de' } else { 'en' })"
+if (-not $text.Contains($marke)) { throw 'Sprachzeile zum Pinnen nicht gefunden - Test anpassen.' }
+$text = $text.Replace($marke, "`$script:ToolLanguage = 'de'")
 try {
     & {
         function Show-Progress { }
