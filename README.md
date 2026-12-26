@@ -24,6 +24,7 @@ Werkzeug, jeder für sich lauffähig, ohne Installation.
 | Wer sendet in meinem Namen, kann ich auf `p=reject` gehen? | [DmarcReportAnalyzer](DmarcReportAnalyzer/) | [laden](../../releases?q=DmarcReportAnalyzer&expanded=true) |
 | E-Mail-Kontakte in Exchange Online ändern | [MailContactEditor](MailContactEditor/) | [laden](../../releases?q=MailContactEditor&expanded=true) |
 | Stimmen die Exchange-Attribute im AD mit Exchange Online überein? | [AttributeWritebackCheck](AttributeWritebackCheck/) | [laden](../../releases?q=AttributeWritebackCheck&expanded=true) |
+| `extensionAttribute1–15` nach dem Wechsel zur Cloud-Verwaltung weiter im AD pflegen | [ExtensionAttributeSync](ExtensionAttributeSync/) | **ungetestet**, kein Release |
 | Ich brauche ein gefülltes Testpostfach | [TestMailboxFiller](TestMailboxFiller/) | [laden](../../releases?q=TestMailboxFiller&expanded=true) |
 
 Eine einzelne Mail suchst du am schnellsten mit `Get-MessageTrackingLog`, dafür gibt es hier kein Werkzeug.
@@ -56,10 +57,10 @@ Windows PowerShell 5.1. Alles Weitere prüfen die Werkzeuge selbst und sagen, wa
 | Braucht | Werkzeuge |
 |---|---|
 | Exchange-Verwaltungsshell, am besten auf dem Server | `AcmeExchange`, `DeliveryDiagnostics`, `ExchangeCertFix`, `ExchangeDocumentation` (on-premises), `ExchangeQueueViewer`, `HybridFreeBusyCheck`, `ImportExchangePfx`, `MailboxDatabaseCheck`, `PublicFolderMigration` |
-| Modul `ExchangeOnlineManagement` ab 3.6.0 | `AttributeWritebackCheck` (dazu das Modul `ActiveDirectory`), `EopMdoHardening`, `ExchangeDocumentation` (online), `MailContactEditor`, `DmarcReportAnalyzer` nur mit `-MessageTrace` |
+| Modul `ExchangeOnlineManagement` ab 3.6.0 | `AttributeWritebackCheck` und `ExtensionAttributeSync` (beide dazu das Modul `ActiveDirectory`), `EopMdoHardening`, `ExchangeDocumentation` (online), `MailContactEditor`, `DmarcReportAnalyzer` nur mit `-MessageTrace` |
 | nichts davon | `CreatePfx`, `ExchangeLogAnalyzer`, `ExchangeTester`, `LogViewer`, `TestMailboxFiller` (mit `-Delegated` das Modul `Microsoft.Graph.Authentication`), `Get-SmtpTlsCertificate` aus `DeliveryDiagnostics` |
 
-Fehlende Module aus der PowerShell Gallery installieren die Werkzeuge selbst, nur für den angemeldeten Benutzer und ohne
+Fehlende Module aus der PowerShell Gallery installieren die Werkzeuge (außer `ExtensionAttributeSync`) selbst, nur für den angemeldeten Benutzer und ohne
 Administratorrechte. Fehlt nach der Anmeldung ein Cmdlet, ist das eine Frage der RBAC-Rolle und wird so gemeldet.
 
 ## Alle Werkzeuge
@@ -82,6 +83,7 @@ Administratorrechte. Fehlt nach der Anmeldung ein Cmdlet, ist das eine Frage der
 | [HybridFreeBusyCheck](HybridFreeBusyCheck/) | Hybrid-Frei/Gebucht | Prüft auf dem Exchange-Server Schritt für Schritt, was Frei/Gebucht nach Exchange Online braucht, und nennt je Befund den Befehl |
 | [MailContactEditor](MailContactEditor/) | E-Mail-Kontakte (Exchange Online) | Kontakt aus filterbarer Liste wählen, primäre und externe Adresse ändern |
 | [AttributeWritebackCheck](AttributeWritebackCheck/) | Writeback der Exchange-Attribute | Empfängertyp, `mail` und primäre Adresse jedes synchronisierten Postfachs zwischen Exchange Online und AD vergleichen, jede Abweichung erklären, ein Urteil – vor und nach dem Einrichten des Writebacks |
+| [ExtensionAttributeSync](ExtensionAttributeSync/) | Spiegel AD → Exchange Online | **Noch ungetestet.** Überträgt `extensionAttribute1–15` cloud-verwalteter Postfächer einseitig vom AD nach Exchange Online |
 | [DmarcReportAnalyzer](DmarcReportAnalyzer/) | DMARC-Reports | Aggregate-Reports aus Ordner, Gruppenpostfach oder Postfach auswerten: wer sendet in meinem Namen, hängt der Pass an DKIM oder nur an SPF, ist die Domain reif für `p=reject` |
 | [TestMailboxFiller](TestMailboxFiller/) | Testdaten im Postfach | Postfach mit rückdatierten Nachrichten füllen – für Retention Policies, OST-Zwischenspeicherung und Kontingente; on-premises über EWS, Exchange Online über Graph |
 

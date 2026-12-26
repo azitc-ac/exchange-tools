@@ -64,6 +64,7 @@
     ExoOwnLogic = @(
         @{ Tool = 'EopMdoHardening'; Main = 'Invoke-EopAudit.ps1' }
         @{ Tool = 'EopMdoHardening'; Main = 'Invoke-EopHardening.ps1' }
+        @{ Tool = 'ExtensionAttributeSync'; Main = 'Sync-ExtensionAttributeToExo.ps1' }
     )
 
     # Skripte mit Exchange-Cmdlets, die die Voraussetzung auf eigene Weise prüfen.
