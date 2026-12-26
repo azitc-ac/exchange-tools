@@ -8,13 +8,12 @@
     Bundle       = $true
     Notes        = 'Wertet Protokolldateien aus und braucht dafür keine Exchange-Verbindung - läuft auch auf einem Arbeitsplatz.'
     # Neu in dieser Version; erscheint in den Release-Notizen. Mit jeder Version neu schreiben.
-    ChangesVersion = '1.2.0'
+    ChangesVersion = '1.3.0'
     Changes      = @(
-        'Neu: Reiter „Message search“. Er findet Mails nach Absender, Empfänger, Betreff, Message-ID oder Client-IP über alle Exchange-Server.'
-        'Je Mail steht das Ergebnis im Klartext, darunter ihr Weg mit Millisekunden in der tatsächlichen Reihenfolge.'
-        'Doppelklick auf Message-ID, Absender, Empfänger, Betreff oder IP sucht danach. Zurück und Vor gehen ohne erneutes Lesen.'
-        'Zellen und Zeilen kopieren, Spalten ein- und ausblenden, alle Protokollfelder anzeigen, CSV-Export.'
-        '„All Exchange servers“ trägt die Protokollordner aller Server aus dem Active Directory ein.'
-        'Kommas innerhalb eines Feldes verschieben keine Spalten mehr, Zahlen sortieren als Zahlen, gesperrte Ordner werden genannt.'
+        'Neu: eine dauerhaft sichtbare Zeile zeigt, wie weit die vorhandenen Logdateien in den gewählten Ordnern zurückreichen (älteste bis neueste Datei), unabhängig vom Zeitfilter.'
+        'Das Datum je Datei kommt aus dem Dateinamen (Tracking/SMTP vierstelliges Jahr, IIS u_ex… zweistellig), sonst aus der Datei-Schreibzeit.'
+        'Die Oberfläche ist jetzt zweisprachig (Deutsch/Englisch): Fenster, Schaltflächen, Beschriftungen, Menüs, Spaltenüberschriften und Meldungen.'
+        'Die ausgewerteten Werte, Exchange-Feld- und Servernamen sowie die Spalten der CSV-Ausgabe bleiben unverändert.'
+        'Es ist nichts zu tun; die Sprache wird beim Start automatisch gewählt.'
     )
 }

@@ -21,6 +21,8 @@
 [CmdletBinding()]
 param([string]$Skript)
 $ErrorActionPreference = 'Stop'
+# Anzeigesprache deterministisch (das Skript waehlt die Sprache beim Laden nach der Anzeigesprache).
+[Threading.Thread]::CurrentThread.CurrentUICulture = [Globalization.CultureInfo]'en-US'
 
 $root   = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path $MyInvocation.MyCommand.Path -Parent }
 $script = if ($Skript) { $Skript } else { Join-Path (Split-Path $root -Parent) 'Exchange Log Analyzer.ps1' }
@@ -319,6 +321,30 @@ try {
 } catch [System.OperationCanceledException] { $abbruch = 'abgebrochen' }
 Test-Wert 'abgebrochener Lauf meldet Abbruch'     'abgebrochen' $abbruch
 Test-Wert 'abgebrochener Lauf nicht gespeichert'  0 @($script:ViewCache['IisAbbruch'] | Where-Object { $_ }).Count
+
+# ══ Datumsspanne der Logdateien (dauerhaft sichtbare Zeile) ══════════════════════
+# Datum je Datei aus dem Namen: Track/Smtp vierstelliges Jahr, IIS u_ex zweistellig -> 2000+YY.
+# Ein Name ohne erkennbares Datum faellt auf die Datei-Schreibzeit zurueck.
+''
+'--- Datumsspanne der Logdateien ---'
+$rangeDir = Join-Path $env:TEMP ('analyzer-range-' + [Guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $rangeDir -Force
+foreach ($n in 'MSGTRK20260105-1.LOG', 'MSGTRK20260102-1.LOG') { [IO.File]::WriteAllText((Join-Path $rangeDir $n), 'x') }
+# IIS zweistellig: u_ex260110 muss 2026-01-10 ergeben (nicht Jahr 26, nicht die Schreibzeit).
+# Schreibzeit bewusst weit weg, damit ein Rueckbau (Name ignoriert / vierstellig) hier auffaellt.
+$iisName = Join-Path $rangeDir 'u_ex260110.log'
+[IO.File]::WriteAllText($iisName, 'x'); (Get-Item $iisName).LastWriteTime = [datetime]'2030-06-15'
+$range = Get-LogDateRange ([string[]]@(Get-ChildItem $rangeDir -Filter *.log | ForEach-Object { $_.FullName }))
+Test-Wert 'Spanne: aeltestes Datum (Track vierstellig)'  '2026-01-02' ($range.Min.ToString('yyyy-MM-dd'))
+Test-Wert 'Spanne: neuestes Datum (IIS zweistellig->20YY)' '2026-01-10' ($range.Max.ToString('yyyy-MM-dd'))
+
+# Fallback: Name ohne erkennbares Datum -> Datei-Schreibzeit
+$fbFile = Join-Path $rangeDir 'connectorlog.log'
+[IO.File]::WriteAllText($fbFile, 'x'); (Get-Item $fbFile).LastWriteTime = [datetime]'2026-03-20'
+$rangeFb = Get-LogDateRange ([string[]]@($fbFile))
+Test-Wert 'Spanne: Fallback auf Schreibzeit (Name ohne Datum)' '2026-03-20' ($rangeFb.Min.ToString('yyyy-MM-dd'))
+Test-Wert 'Spanne: leere Liste ergibt nichts'  $true ($null -eq (Get-LogDateRange ([string[]]@())))
+Remove-Item $rangeDir -Recurse -Force
 
 # ── Aufraeumen ──────────────────────────────────────────────────────────────────
 Remove-Item $dir -Recurse -Force

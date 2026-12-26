@@ -13,6 +13,9 @@
 [CmdletBinding()]
 param([string]$Skript)
 $ErrorActionPreference = 'Stop'
+# Anzeigesprache fest auf Englisch, damit die geprueften Meldungen unabhaengig von der
+# Windows-Sprache gelten (das Skript waehlt die Sprache beim Laden nach der Anzeigesprache).
+[Threading.Thread]::CurrentThread.CurrentUICulture = [Globalization.CultureInfo]'en-US'
 $hier = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path $MyInvocation.MyCommand.Path -Parent }
 if (-not $Skript) { $Skript = Join-Path (Split-Path $hier -Parent) 'Exchange Log Analyzer.ps1' }
 

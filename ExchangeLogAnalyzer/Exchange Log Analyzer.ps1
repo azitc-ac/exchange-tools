@@ -15,7 +15,12 @@
 #>
 
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.2.0'
+$script:Version = '1.3.0'
+
+# Sprache automatisch nach der Windows-Anzeigesprache (de sonst en)
+$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'de') { 'de' } else { 'en' })
+function Get-ToolText([string]$De, [string]$En) { if ($script:ToolLanguage -eq 'en') { $En } else { $De } }
+$script:BlogUrl = 'https://blog.zarenko.net'
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, System.Data
 [System.Windows.Forms.Application]::EnableVisualStyles()
@@ -1265,7 +1270,7 @@ function Get-CachedViews {
         # nach vorn holen, damit der aelteste zuerst verdraengt wird
         $script:ViewCache[$Family] = @($hit) + @($liste | Where-Object { $_ -and $_.Key -ne $key })
         $script:LastFromCache = $true
-        Set-Progress $UI $EndPct 'Using cached results...'
+        Set-Progress $UI $EndPct (Get-ToolText 'Ergebnisse aus dem Zwischenspeicher...' 'Using cached results...')
         return $hit.Views
     }
 
@@ -1283,7 +1288,7 @@ function Get-CachedViews {
             $totB  = $run.TotalBytes
             $pct   = Get-ReadPercent $doneB $totB $EndPct
             if (-not $run.IsCancelled) {
-                Set-Progress $UI $pct "$($run.Done) / $total files, $([int]($doneB/1MB)) of $([int]($totB/1MB)) MB read..."
+                Set-Progress $UI $pct (Get-ToolText "$($run.Done) / $total Dateien, $([int]($doneB/1MB)) von $([int]($totB/1MB)) MB gelesen..." "$($run.Done) / $total files, $([int]($doneB/1MB)) of $([int]($totB/1MB)) MB read...")
             }
             Start-Sleep -Milliseconds 60
         }
@@ -1293,7 +1298,7 @@ function Get-CachedViews {
     }
     if ($task.IsCanceled -or $run.IsCancelled) { throw (New-Object System.OperationCanceledException 'Run cancelled') }
     $views = $task.Result          # wirft weiter, falls der Task gescheitert ist
-    Set-Progress $UI $EndPct "$total / $total files processed..."
+    Set-Progress $UI $EndPct (Get-ToolText "$total / $total Dateien verarbeitet..." "$total / $total files processed...")
 
     $neu = @(@{ Key = $key; Views = $views }) + @($liste | Where-Object { $_ })
     $script:ViewCache[$Family] = @($neu | Select-Object -First $script:CacheDepth)
@@ -1344,7 +1349,7 @@ function Invoke-SmtpReceiveHits {
         # Nur was noch nicht aufgeloest ist - beim zweiten Lauf bleibt meist nichts uebrig.
         $todo = @($ips | Where-Object { -not $script:DnsCache.ContainsKey($_) })
         if ($todo.Count -gt 0) {
-            Set-Progress $UI ($parseEndPct + 1) "Reverse DNS for $($todo.Count) IPs..."
+            Set-Progress $UI ($parseEndPct + 1) (Get-ToolText "Reverse-DNS fuer $($todo.Count) IPs..." "Reverse DNS for $($todo.Count) IPs...")
 
             $dnsPool = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspacePool(
                 1, [Math]::Min($cpuN * 8, 64))
@@ -1372,7 +1377,7 @@ function Invoke-SmtpReceiveHits {
                     [void]$dnsWait.Remove($j)
                 }
                 $doneN = $todo.Count - $dnsWait.Count
-                Set-Progress $UI ($parseEndPct + 1 + [int]($doneN / $todo.Count * $dnsRange)) "rDNS: $doneN / $($todo.Count) resolved..."
+                Set-Progress $UI ($parseEndPct + 1 + [int]($doneN / $todo.Count * $dnsRange)) (Get-ToolText "rDNS: $doneN / $($todo.Count) aufgeloest..." "rDNS: $doneN / $($todo.Count) resolved...")
                 if ($dnsWait.Count -gt 0) { Start-Sleep -Milliseconds 80 }
             }
             $dnsPool.Close(); $dnsPool.Dispose()
@@ -1517,20 +1522,22 @@ function Invoke-IisLogQuery {
 #  ABFRAGEN  — einzige Liste: Reihenfolge = Eintraege im Auswahlfeld
 #  Family entscheidet ueber Parser, Verzeichnisvorgabe und Dateinamenfilter.
 # ══════════════════════════════════════════════════════════════════════════════
+# Name/Mode/Family sind feste Schluessel (die Zuordnung laeuft ueber den Index im Auswahlfeld,
+# nicht ueber den Text). De ist nur der Anzeigename im Auswahlfeld.
 $script:Queries = @(
-    @{ Name = 'SMTP-Receive Hits';      Mode = 'SmtpReceive'; Family = 'Smtp'  }
-    @{ Name = 'Server Statistics';      Mode = 'Server';      Family = 'Track' }
-    @{ Name = 'Mails per Day';          Mode = 'Day';         Family = 'Track' }
-    @{ Name = 'Top 20 Recipients';      Mode = 'Recipient';   Family = 'Track' }
-    @{ Name = 'Top 20 Senders';         Mode = 'Sender';      Family = 'Track' }
-    @{ Name = 'IIS Hits by IP';         Mode = 'IisIp';       Family = 'Iis'   }
-    @{ Name = 'IIS Hits by User';       Mode = 'IisUser';     Family = 'Iis'   }
-    @{ Name = 'MAPI/HTTP Hits per Day'; Mode = 'MapiDay';     Family = 'Iis'; Proto = 0; View = 'Day'  }
-    @{ Name = 'EAS Hits per Day';       Mode = 'EasDay';      Family = 'Iis'; Proto = 1; View = 'Day'  }
-    @{ Name = 'OWA Hits per Day';       Mode = 'OwaDay';      Family = 'Iis'; Proto = 2; View = 'Day'  }
-    @{ Name = 'MAPI/HTTP Hits by User'; Mode = 'MapiUser';    Family = 'Iis'; Proto = 0; View = 'User' }
-    @{ Name = 'EAS Hits by User';       Mode = 'EasUser';     Family = 'Iis'; Proto = 1; View = 'User' }
-    @{ Name = 'OWA Hits by User';       Mode = 'OwaUser';     Family = 'Iis'; Proto = 2; View = 'User' }
+    @{ Name = 'SMTP-Receive Hits';      De = 'SMTP-Receive-Treffer';      Mode = 'SmtpReceive'; Family = 'Smtp'  }
+    @{ Name = 'Server Statistics';      De = 'Server-Statistik';          Mode = 'Server';      Family = 'Track' }
+    @{ Name = 'Mails per Day';          De = 'Mails pro Tag';             Mode = 'Day';         Family = 'Track' }
+    @{ Name = 'Top 20 Recipients';      De = 'Top-20-Empfaenger';         Mode = 'Recipient';   Family = 'Track' }
+    @{ Name = 'Top 20 Senders';         De = 'Top-20-Absender';           Mode = 'Sender';      Family = 'Track' }
+    @{ Name = 'IIS Hits by IP';         De = 'IIS-Treffer nach IP';       Mode = 'IisIp';       Family = 'Iis'   }
+    @{ Name = 'IIS Hits by User';       De = 'IIS-Treffer nach Konto';    Mode = 'IisUser';     Family = 'Iis'   }
+    @{ Name = 'MAPI/HTTP Hits per Day'; De = 'MAPI/HTTP-Treffer pro Tag'; Mode = 'MapiDay';     Family = 'Iis'; Proto = 0; View = 'Day'  }
+    @{ Name = 'EAS Hits per Day';       De = 'EAS-Treffer pro Tag';       Mode = 'EasDay';      Family = 'Iis'; Proto = 1; View = 'Day'  }
+    @{ Name = 'OWA Hits per Day';       De = 'OWA-Treffer pro Tag';       Mode = 'OwaDay';      Family = 'Iis'; Proto = 2; View = 'Day'  }
+    @{ Name = 'MAPI/HTTP Hits by User'; De = 'MAPI/HTTP-Treffer nach Konto'; Mode = 'MapiUser'; Family = 'Iis'; Proto = 0; View = 'User' }
+    @{ Name = 'EAS Hits by User';       De = 'EAS-Treffer nach Konto';    Mode = 'EasUser';     Family = 'Iis'; Proto = 1; View = 'User' }
+    @{ Name = 'OWA Hits by User';       De = 'OWA-Treffer nach Konto';    Mode = 'OwaUser';     Family = 'Iis'; Proto = 2; View = 'User' }
 )
 # Outlook Mobile ueber die Cloud (User-Agent OutlookServiceMrsAgent) steht im IIS-Protokoll mit
 # der SID statt mit dem Namen. Wo die SID aufloesbar ist, wird sie
@@ -1575,67 +1582,67 @@ function Set-GridColumns {
 
     $cols = switch ($view) {
         'ProtoDay' { @(
-            @{ N='Date';       H='Date';               W=16; R=$false }
-            @{ N='Hits';       H='Hits (auth.)';       W=14; R=$true  }
-            @{ N='Users';      H='Users';              W=11; R=$true  }
-            @{ N='Anon';       H='Anonymous';          W=13; R=$true  }
+            @{ N='Date';       H=(Get-ToolText 'Datum' 'Date');              W=16; R=$false }
+            @{ N='Hits';       H=(Get-ToolText 'Treffer (angem.)' 'Hits (auth.)'); W=14; R=$true  }
+            @{ N='Users';      H=(Get-ToolText 'Konten' 'Users');            W=11; R=$true  }
+            @{ N='Anon';       H=(Get-ToolText 'Anonym' 'Anonymous');        W=13; R=$true  }
             @{ N='S2xx';       H='2xx';                W=11; R=$true  }
             @{ N='S3xx';       H='3xx';                W=11; R=$true  }
             @{ N='S4xx';       H='4xx';                W=11; R=$true  }
             @{ N='S5xx';       H='5xx';                W=11; R=$true  }
         )}
         'ProtoUser' { @(
-            @{ N='User';       H='User';               W=30; R=$false }
-            @{ N='Hits';       H='Hits';               W=12; R=$true  }
-            @{ N='Days';       H='Days';               W=9;  R=$true  }
-            @{ N='LastSeen';   H='Last Seen';          W=14; R=$false }
+            @{ N='User';       H=(Get-ToolText 'Konto' 'User');              W=30; R=$false }
+            @{ N='Hits';       H=(Get-ToolText 'Treffer' 'Hits');            W=12; R=$true  }
+            @{ N='Days';       H=(Get-ToolText 'Tage' 'Days');               W=9;  R=$true  }
+            @{ N='LastSeen';   H=(Get-ToolText 'Zuletzt' 'Last Seen');       W=14; R=$false }
             @{ N='S2xx';       H='2xx';                W=9;  R=$true  }
             @{ N='S3xx';       H='3xx';                W=9;  R=$true  }
             @{ N='S4xx';       H='4xx';                W=9;  R=$true  }
             @{ N='S5xx';       H='5xx';                W=9;  R=$true  }
         )}
         'SmtpReceive' { @(
-            @{ N='IP';         H='IP Address';        W=18; R=$false }
+            @{ N='IP';         H=(Get-ToolText 'IP-Adresse' 'IP Address');   W=18; R=$false }
             @{ N='Name';       H='Hostname (rDNS)';   W=48; R=$false }
-            @{ N='Hits';       H='Hits';              W=12; R=$true  }
+            @{ N='Hits';       H=(Get-ToolText 'Treffer' 'Hits');            W=12; R=$true  }
             @{ N='EHLO';       H='EHLO';              W=11; R=$true  }
             @{ N='HELO';       H='HELO';              W=11; R=$true  }
         )}
         'Server' { @(
-            @{ N='Servername'; H='Server Name';        W=20; R=$false }
-            @{ N='Overall';    H='Total';              W=11; R=$true  }
-            @{ N='VolumeMB';   H='Volume (MB)';        W=14; R=$true  }
-            @{ N='SendCount';  H='Sent';               W=11; R=$true  }
-            @{ N='RecvCount';  H='Received';           W=11; R=$true  }
-            @{ N='SendVolMB';  H='Vol. Send (MB)';     W=14; R=$true  }
-            @{ N='RecvVolMB';  H='Vol. Recv (MB)';     W=14; R=$true  }
+            @{ N='Servername'; H=(Get-ToolText 'Servername' 'Server Name');  W=20; R=$false }
+            @{ N='Overall';    H=(Get-ToolText 'Gesamt' 'Total');            W=11; R=$true  }
+            @{ N='VolumeMB';   H=(Get-ToolText 'Volumen (MB)' 'Volume (MB)'); W=14; R=$true  }
+            @{ N='SendCount';  H=(Get-ToolText 'Gesendet' 'Sent');           W=11; R=$true  }
+            @{ N='RecvCount';  H=(Get-ToolText 'Empfangen' 'Received');      W=11; R=$true  }
+            @{ N='SendVolMB';  H=(Get-ToolText 'Vol. Senden (MB)' 'Vol. Send (MB)'); W=14; R=$true  }
+            @{ N='RecvVolMB';  H=(Get-ToolText 'Vol. Empf. (MB)' 'Vol. Recv (MB)');  W=14; R=$true  }
         )}
         'Day' { @(
-            @{ N='Date';       H='Date';               W=16; R=$false }
-            @{ N='SendCount';  H='Sent';               W=18; R=$true  }
-            @{ N='RecvCount';  H='Received';           W=18; R=$true  }
-            @{ N='SendVolMB';  H='Vol. Send (MB)';     W=24; R=$true  }
-            @{ N='RecvVolMB';  H='Vol. Recv (MB)';     W=24; R=$true  }
+            @{ N='Date';       H=(Get-ToolText 'Datum' 'Date');              W=16; R=$false }
+            @{ N='SendCount';  H=(Get-ToolText 'Gesendet' 'Sent');           W=18; R=$true  }
+            @{ N='RecvCount';  H=(Get-ToolText 'Empfangen' 'Received');      W=18; R=$true  }
+            @{ N='SendVolMB';  H=(Get-ToolText 'Vol. Senden (MB)' 'Vol. Send (MB)'); W=24; R=$true  }
+            @{ N='RecvVolMB';  H=(Get-ToolText 'Vol. Empf. (MB)' 'Vol. Recv (MB)');  W=24; R=$true  }
         )}
         'Recipient' { @(
-            @{ N='Recipient';  H='Recipient';          W=78; R=$false }
-            @{ N='Count';      H='Count';              W=22; R=$true  }
+            @{ N='Recipient';  H=(Get-ToolText 'Empfaenger' 'Recipient');    W=78; R=$false }
+            @{ N='Count';      H=(Get-ToolText 'Anzahl' 'Count');            W=22; R=$true  }
         )}
         'Sender' { @(
-            @{ N='Sender';     H='Sender';             W=78; R=$false }
-            @{ N='Count';      H='Count';              W=22; R=$true  }
+            @{ N='Sender';     H=(Get-ToolText 'Absender' 'Sender');         W=78; R=$false }
+            @{ N='Count';      H=(Get-ToolText 'Anzahl' 'Count');            W=22; R=$true  }
         )}
         'IisIp' { @(
-            @{ N='IP';         H='IP Address';         W=26; R=$false }
-            @{ N='Hits';       H='Hits';               W=15; R=$true  }
+            @{ N='IP';         H=(Get-ToolText 'IP-Adresse' 'IP Address');   W=26; R=$false }
+            @{ N='Hits';       H=(Get-ToolText 'Treffer' 'Hits');            W=15; R=$true  }
             @{ N='S2xx';       H='2xx';                W=13; R=$true  }
             @{ N='S3xx';       H='3xx';                W=13; R=$true  }
             @{ N='S4xx';       H='4xx';                W=13; R=$true  }
             @{ N='S5xx';       H='5xx';                W=13; R=$true  }
         )}
         'IisUser' { @(
-            @{ N='User';       H='User';               W=26; R=$false }
-            @{ N='Hits';       H='Hits';               W=15; R=$true  }
+            @{ N='User';       H=(Get-ToolText 'Konto' 'User');              W=26; R=$false }
+            @{ N='Hits';       H=(Get-ToolText 'Treffer' 'Hits');            W=15; R=$true  }
             @{ N='S2xx';       H='2xx';                W=13; R=$true  }
             @{ N='S3xx';       H='3xx';                W=13; R=$true  }
             @{ N='S4xx';       H='4xx';                W=13; R=$true  }
@@ -1794,10 +1801,57 @@ function Get-NoFilesText {
     # Statuszeile, wenn keine Datei gefunden wurde: gesperrt, nicht vorhanden oder wirklich leer.
     param($Unreadable, [string]$Family)
     $denied = @($Unreadable | Where-Object { $_.Denied })
-    if ($denied.Count) { return "Folder not readable: $($denied[0].Path). Run as administrator." }
-    if (@($Unreadable).Count) { return "Folder not accessible: $(@($Unreadable)[0].Path) - $(@($Unreadable)[0].Reason)" }
-    if ($Family -eq 'Smtp') { return 'No .log files found. Is protocol logging enabled on the connector?' }
-    return 'No .log files found.'
+    if ($denied.Count) { return Get-ToolText "Ordner nicht lesbar: $($denied[0].Path). Als Administrator ausfuehren." "Folder not readable: $($denied[0].Path). Run as administrator." }
+    if (@($Unreadable).Count) { return Get-ToolText "Ordner nicht erreichbar: $(@($Unreadable)[0].Path) - $(@($Unreadable)[0].Reason)" "Folder not accessible: $(@($Unreadable)[0].Path) - $(@($Unreadable)[0].Reason)" }
+    if ($Family -eq 'Smtp') { return Get-ToolText 'Keine .log-Dateien gefunden. Ist die Protokollierung am Connector aktiviert?' 'No .log files found. Is protocol logging enabled on the connector?' }
+    return Get-ToolText 'Keine .log-Dateien gefunden.' 'No .log files found.'
+}
+
+# Datumsspanne der Logdateien - fuer die dauerhaft sichtbare Zeile "Logs auf der Platte".
+# Datum JE DATEI: zuerst aus dem Dateinamen (Track/Smtp vierstelliges Jahr, IIS u_ex zweistellig
+# -> 2000+YY), sonst die Datei-Schreibzeit. Unabhaengig vom Zeitfilter und von der Mail-Obergrenze.
+# Eigene, per Dot-Sourcing testbare Funktion. Gibt @{ Min=<datum>; Max=<datum> } oder $null zurueck.
+function Get-LogDateRange {
+    param([string[]]$Files)
+    $min = $null; $max = $null
+    foreach ($f in $Files) {
+        if (-not $f) { continue }
+        $name = [System.IO.Path]::GetFileName($f)
+        $d = $null
+        if ($name -match '(?i)u_ex(\d\d)(\d\d)(\d\d)') {
+            try { $d = New-Object System.DateTime((2000 + [int]$matches[1]), [int]$matches[2], [int]$matches[3]) } catch { $d = $null }
+        } elseif ($name -match '(20\d\d)(\d\d)(\d\d)') {
+            try { $d = New-Object System.DateTime([int]$matches[1], [int]$matches[2], [int]$matches[3]) } catch { $d = $null }
+        }
+        if ($null -eq $d) {
+            try { $d = (New-Object System.IO.FileInfo($f)).LastWriteTime.Date } catch { $d = $null }
+        }
+        if ($null -ne $d) {
+            if ($null -eq $min -or $d -lt $min) { $min = $d }
+            if ($null -eq $max -or $d -gt $max) { $max = $d }
+        }
+    }
+    if ($null -eq $min) { return $null }
+    return @{ Min = $min; Max = $max }
+}
+
+# Setzt die dauerhaft sichtbare Zeile mit der Datumsspanne der *.log-Dateien in den aktuell
+# gewaehlten Ordnern (aktive Familie). Wird bei Start, Ordneraenderung und Abfragewechsel gerufen,
+# NICHT an den Zeitfilter gekoppelt.
+function Update-LogRangeLabel {
+    param($UI)
+    if (-not $UI.RangeLabel) { return }
+    $leer = Get-ToolText 'Keine Logdateien in den gewaehlten Ordnern.' 'No log files in the selected folders.'
+    try {
+        $dirs = @($UI.DirList.Items)
+        if ($dirs.Count -eq 0) { $UI.RangeLabel.Text = $leer; return }
+        $found = Get-LogFiles -Directory $dirs -Recurse $UI.ChkSub.Checked
+        $range = Get-LogDateRange $found.Files
+        if ($null -eq $range) { $UI.RangeLabel.Text = $leer; return }
+        $inv = [System.Globalization.CultureInfo]::InvariantCulture
+        $von = $range.Min.ToString('dd.MM.yyyy', $inv); $bis = $range.Max.ToString('dd.MM.yyyy', $inv)
+        $UI.RangeLabel.Text = Get-ToolText "Logs auf der Platte: $von bis $bis" "Logs on disk: $von to $bis"
+    } catch { $UI.RangeLabel.Text = '' }
 }
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1826,37 +1880,37 @@ $script:Periods = @(
 # N = Name, H = Überschrift, W = Breite, T = Typ, F = Format, R = rechtsbündig,
 # Off = anfangs ausgeblendet, S = Suchfeld für den Doppelklick
 $script:HitColumns = @(
-    @{ N='Time';       H='Time';         W=158; T=[datetime]; F='yyyy-MM-dd HH:mm:ss.fff' }
-    @{ N='Sender';     H='Sender';       W=180; T=[string]; S='Sender' }
-    @{ N='Recipients'; H='Recipients';   W=220; T=[string]; S='Recipient' }
-    @{ N='Subject';    H='Subject';      W=230; T=[string]; S='Subject' }
-    @{ N='Result';     H='Result';       W=210; T=[string] }
-    @{ N='Duration';   H='Duration (s)'; W=88;  T=[double]; F='N3'; R=$true }
-    @{ N='SizeKB';     H='Size (KB)';    W=78;  T=[double]; F='N1'; R=$true }
-    @{ N='ClientIp';   H='Client IP';    W=105; T=[string]; S='Ip' }
-    @{ N='Servers';    H='Servers';      W=130; T=[string]; Off=$true }
-    @{ N='Events';     H='Events';       W=60;  T=[int]; R=$true; Off=$true }
+    @{ N='Time';       H=(Get-ToolText 'Zeit' 'Time');            W=158; T=[datetime]; F='yyyy-MM-dd HH:mm:ss.fff' }
+    @{ N='Sender';     H=(Get-ToolText 'Absender' 'Sender');      W=180; T=[string]; S='Sender' }
+    @{ N='Recipients'; H=(Get-ToolText 'Empfaenger' 'Recipients'); W=220; T=[string]; S='Recipient' }
+    @{ N='Subject';    H=(Get-ToolText 'Betreff' 'Subject');      W=230; T=[string]; S='Subject' }
+    @{ N='Result';     H=(Get-ToolText 'Ergebnis' 'Result');      W=210; T=[string] }
+    @{ N='Duration';   H=(Get-ToolText 'Dauer (s)' 'Duration (s)'); W=88;  T=[double]; F='N3'; R=$true }
+    @{ N='SizeKB';     H=(Get-ToolText 'Groesse (KB)' 'Size (KB)'); W=78;  T=[double]; F='N1'; R=$true }
+    @{ N='ClientIp';   H=(Get-ToolText 'Client-IP' 'Client IP');  W=105; T=[string]; S='Ip' }
+    @{ N='Servers';    H=(Get-ToolText 'Server' 'Servers');       W=130; T=[string]; Off=$true }
+    @{ N='Events';     H=(Get-ToolText 'Ereignisse' 'Events');    W=60;  T=[int]; R=$true; Off=$true }
     @{ N='MessageId';  H='Message-ID';   W=330; T=[string]; S='MessageId' }
 )
 $script:TraceColumns = @(
     @{ N='Order';      H='#';            W=38;  T=[int]; R=$true }
-    @{ N='Time';       H='Time';         W=158; T=[datetime]; F='yyyy-MM-dd HH:mm:ss.fff' }
-    @{ N='Event';      H='What happened'; W=245; T=[string] }
-    @{ N='Server';     H='Logged by';    W=90;  T=[string] }
-    @{ N='Recipients'; H='Recipients';   W=200; T=[string]; S='Recipient' }
-    @{ N='Details';    H='Details';      W=285; T=[string] }
-    @{ N='Note';       H='Note';         W=220; T=[string] }
-    @{ N='Raw';        H='Raw event';    W=150; T=[string] }
-    @{ N='From';       H='Client host';  W=140; T=[string]; Off=$true }
-    @{ N='ClientIp';   H='Client IP';    W=105; T=[string]; S='Ip'; Off=$true }
-    @{ N='To';         H='Server host';  W=140; T=[string]; Off=$true }
-    @{ N='ServerIp';   H='Server IP';    W=105; T=[string]; Off=$true }
-    @{ N='Sender';     H='Sender';       W=180; T=[string]; S='Sender'; Off=$true }
-    @{ N='File';       H='Log file';     W=300; T=[string]; Off=$true }
+    @{ N='Time';       H=(Get-ToolText 'Zeit' 'Time');            W=158; T=[datetime]; F='yyyy-MM-dd HH:mm:ss.fff' }
+    @{ N='Event';      H=(Get-ToolText 'Was geschah' 'What happened'); W=245; T=[string] }
+    @{ N='Server';     H=(Get-ToolText 'Erfasst von' 'Logged by'); W=90;  T=[string] }
+    @{ N='Recipients'; H=(Get-ToolText 'Empfaenger' 'Recipients'); W=200; T=[string]; S='Recipient' }
+    @{ N='Details';    H=(Get-ToolText 'Einzelheiten' 'Details'); W=285; T=[string] }
+    @{ N='Note';       H=(Get-ToolText 'Hinweis' 'Note');         W=220; T=[string] }
+    @{ N='Raw';        H=(Get-ToolText 'Rohereignis' 'Raw event'); W=150; T=[string] }
+    @{ N='From';       H=(Get-ToolText 'Client-Host' 'Client host'); W=140; T=[string]; Off=$true }
+    @{ N='ClientIp';   H=(Get-ToolText 'Client-IP' 'Client IP');  W=105; T=[string]; S='Ip'; Off=$true }
+    @{ N='To';         H=(Get-ToolText 'Server-Host' 'Server host'); W=140; T=[string]; Off=$true }
+    @{ N='ServerIp';   H=(Get-ToolText 'Server-IP' 'Server IP');  W=105; T=[string]; Off=$true }
+    @{ N='Sender';     H=(Get-ToolText 'Absender' 'Sender');      W=180; T=[string]; S='Sender'; Off=$true }
+    @{ N='File';       H=(Get-ToolText 'Protokolldatei' 'Log file'); W=300; T=[string]; Off=$true }
 )
 $script:FieldColumns = @(
-    @{ N='Field'; H='Field'; W=150; T=[string] }
-    @{ N='Value'; H='Value'; W=270; T=[string] }
+    @{ N='Field'; H=(Get-ToolText 'Feld' 'Field'); W=150; T=[string] }
+    @{ N='Value'; H=(Get-ToolText 'Wert' 'Value'); W=270; T=[string] }
 )
 
 function New-ResultTable {
@@ -1901,15 +1955,15 @@ function Get-TrackingShare {
 
 function Add-AllServerDirs {
     param($UI)
-    Set-SearchStatus $UI 'Reading the Exchange servers from Active Directory...'
+    Set-SearchStatus $UI (Get-ToolText 'Lese die Exchange-Server aus dem Active Directory...' 'Reading the Exchange servers from Active Directory...')
     try { $servers = @(Get-ExchangeServerEntries | Sort-Object Name) }
-    catch { Set-SearchStatus $UI "Active Directory not readable: $($_.Exception.GetBaseException().Message)"; return }
-    if ($servers.Count -eq 0) { Set-SearchStatus $UI 'No Exchange servers found in Active Directory.'; return }
+    catch { Set-SearchStatus $UI (Get-ToolText "Active Directory nicht lesbar: $($_.Exception.GetBaseException().Message)" "Active Directory not readable: $($_.Exception.GetBaseException().Message)"); return }
+    if ($servers.Count -eq 0) { Set-SearchStatus $UI (Get-ToolText 'Keine Exchange-Server im Active Directory gefunden.' 'No Exchange servers found in Active Directory.'); return }
 
     $missing = @($servers | Where-Object { -not (Get-TrackingShare $_) } | ForEach-Object { $_.Name })
     $known   = @($servers | Where-Object { Get-TrackingShare $_ })
     $dirs    = [string[]]@($known | ForEach-Object { Get-TrackingShare $_ })
-    Set-SearchStatus $UI "Checking $($dirs.Count) servers..."
+    Set-SearchStatus $UI (Get-ToolText "Pruefe $($dirs.Count) Server..." "Checking $($dirs.Count) servers...")
     $there = [AnalyzerCore]::DirectoriesExist($dirs, 8000)
     $n = 0
     for ($i = 0; $i -lt $dirs.Count; $i++) {
@@ -1917,8 +1971,8 @@ function Add-AllServerDirs {
         $n++
         if ($UI.DirList.Items -notcontains $dirs[$i]) { [void]$UI.DirList.Items.Add($dirs[$i]) }
     }
-    $text = "$n of $($servers.Count) Exchange servers available."
-    if ($missing.Count) { $text += " Not reachable or no access: $($missing -join ', ')." }
+    $text = Get-ToolText "$n von $($servers.Count) Exchange-Servern verfuegbar." "$n of $($servers.Count) Exchange servers available."
+    if ($missing.Count) { $text += Get-ToolText " Nicht erreichbar oder kein Zugriff: $($missing -join ', ')." " Not reachable or no access: $($missing -join ', ')." }
     Set-SearchStatus $UI $text
 }
 
@@ -1950,7 +2004,7 @@ function Wait-SearchTask {
     param($UI, $Task, $Run, [string]$Text, [int]$PctFrom, [int]$PctTo)
     while (-not $Task.IsCompleted) {
         $pct = $PctFrom + (Get-ReadPercent $Run.DoneBytes $Run.TotalBytes ($PctTo - $PctFrom))
-        Set-SearchStatus $UI "$Text $($Run.Done) / $($Run.Total) files, $([int]($Run.DoneBytes/1MB)) of $([int]($Run.TotalBytes/1MB)) MB" $pct
+        Set-SearchStatus $UI (Get-ToolText "$Text $($Run.Done) / $($Run.Total) Dateien, $([int]($Run.DoneBytes/1MB)) von $([int]($Run.TotalBytes/1MB)) MB" "$Text $($Run.Done) / $($Run.Total) files, $([int]($Run.DoneBytes/1MB)) of $([int]($Run.TotalBytes/1MB)) MB") $pct
         [System.Windows.Forms.Application]::DoEvents()
         Start-Sleep -Milliseconds 40
     }
@@ -2008,7 +2062,7 @@ function Get-SearchWindow {
 function Set-SearchBusy {
     param($UI, [bool]$Busy)
     $script:Searching = $Busy
-    $UI.BtnSearch.Text = if ($Busy) { 'Cancel' } else { 'Search' }
+    $UI.BtnSearch.Text = if ($Busy) { Get-ToolText 'Abbrechen' 'Cancel' } else { Get-ToolText 'Suchen' 'Search' }
     foreach ($c in $UI.DirList, $UI.BtnAdd, $UI.BtnRemove, $UI.BtnServers, $UI.BtnClear) { $c.Enabled = -not $Busy }
     $UI.BtnExport.Enabled  = -not $Busy -and $script:Mails -and $script:Mails.Count -gt 0
     $UI.BtnBack.Enabled    = -not $Busy -and $script:HistoryPos -gt 0
@@ -2018,16 +2072,16 @@ function Set-SearchBusy {
 function Start-MailSearch {
     param($UI)
     if ($script:Searching) { return }
-    if ($UI.DirList.Items.Count -eq 0) { Set-SearchStatus $UI 'Add at least one log folder first.' 0; return }
+    if ($UI.DirList.Items.Count -eq 0) { Set-SearchStatus $UI (Get-ToolText 'Zuerst mindestens einen Protokollordner hinzufuegen.' 'Add at least one log folder first.') 0; return }
     $crit   = Get-SearchCriteria $UI
     $window = Get-SearchWindow $crit
-    if ($window.From -and $window.To -and $window.From -gt $window.To) { Set-SearchStatus $UI '"From" is later than "To".' 0; return }
+    if ($window.From -and $window.To -and $window.From -gt $window.To) { Set-SearchStatus $UI (Get-ToolText '"Von" liegt nach "Bis".' '"From" is later than "To".') 0; return }
 
     Save-SearchPosition $UI
     Set-SearchBusy $UI $true
     $text = ''; $pct = 0
     try {
-        Set-SearchStatus $UI 'Collecting log files...' 0
+        Set-SearchStatus $UI (Get-ToolText 'Sammle Protokolldateien...' 'Collecting log files...') 0
         [System.Windows.Forms.Application]::DoEvents()
         $dirs  = [string[]]@($UI.DirList.Items)
         $there = [AnalyzerCore]::DirectoriesExist($dirs, 8000)
@@ -2038,7 +2092,7 @@ function Start-MailSearch {
         $set   = New-Object 'System.Collections.Generic.HashSet[string]' -ArgumentList ([System.StringComparer]::OrdinalIgnoreCase)
         $all   = [string[]]@(foreach ($f in $found.Files) { if ($set.Add($f)) { $f } })
         if ($all.Count -eq 0) {
-            $text = if ($away.Count) { "Folder not readable: $($away -join ', '). Check the path, or run as administrator." } else { 'No .log files found.' }
+            $text = if ($away.Count) { Get-ToolText "Ordner nicht lesbar: $($away -join ', '). Pfad pruefen oder als Administrator ausfuehren." "Folder not readable: $($away -join ', '). Check the path, or run as administrator." } else { Get-ToolText 'Keine .log-Dateien gefunden.' 'No .log files found.' }
             return
         }
 
@@ -2053,7 +2107,7 @@ function Start-MailSearch {
         $files = [string[]]@(Select-TrackFiles $all $window.From $window.To 1)
         $run   = New-Object ParseRun (, $files)
         $script:SearchRun = $run
-        $hits  = Wait-SearchTask $UI ([AnalyzerCore]::FindMailsAsync($files, $q, $script:MaxMails, $cpu, $run)) $run 'Searching:' 0 50
+        $hits  = Wait-SearchTask $UI ([AnalyzerCore]::FindMailsAsync($files, $q, $script:MaxMails, $cpu, $run)) $run (Get-ToolText 'Suche:' 'Searching:') 0 50
         $failed = @($run.FailedFiles)
 
         # 2. Durchgang: alle Einträge dieser Mails, auch die außerhalb des Zeitfensters
@@ -2062,23 +2116,23 @@ function Start-MailSearch {
             if (-not $crit.MessageId) { $files = [string[]]@(Select-TrackFiles $all $window.From $window.To 3) } else { $files = $all }
             $run = New-Object ParseRun (, $files)
             $script:SearchRun = $run
-            $mails = Wait-SearchTask $UI ([AnalyzerCore]::CollectMailsAsync($files, $hits, $cpu, $run)) $run "Reading the path of $($hits.Ids.Count) mails:" 50 95
+            $mails = Wait-SearchTask $UI ([AnalyzerCore]::CollectMailsAsync($files, $hits, $cpu, $run)) $run (Get-ToolText "Lese den Weg von $($hits.Ids.Count) Mails:" "Reading the path of $($hits.Ids.Count) mails:") 50 95
             $failed = @(@($failed) + @($run.FailedFiles) | Select-Object -Unique)
         }
 
         $entries = 0; foreach ($m in $mails) { $entries += $m.Events.Count }
-        $text = if ($hits.Found -gt $mails.Count) { "Showing the newest $($mails.Count) of $($hits.Found) mails - narrow the search to see the rest." }
-                elseif ($mails.Count -eq 0) { 'No mail matches.' }
-                elseif ($mails.Count -eq 1) { "1 mail, $entries log entries." }
-                else { "$($mails.Count) mails, $entries log entries." }
-        $text += " $($files.Count) of $($all.Count) files read."
+        $text = if ($hits.Found -gt $mails.Count) { Get-ToolText "Zeige die neuesten $($mails.Count) von $($hits.Found) Mails - Suche einschraenken, um den Rest zu sehen." "Showing the newest $($mails.Count) of $($hits.Found) mails - narrow the search to see the rest." }
+                elseif ($mails.Count -eq 0) { Get-ToolText 'Keine Mail passt.' 'No mail matches.' }
+                elseif ($mails.Count -eq 1) { Get-ToolText "1 Mail, $entries Protokolleintraege." "1 mail, $entries log entries." }
+                else { Get-ToolText "$($mails.Count) Mails, $entries Protokolleintraege." "$($mails.Count) mails, $entries log entries." }
+        $text += Get-ToolText " $($files.Count) von $($all.Count) Dateien gelesen." " $($files.Count) of $($all.Count) files read."
         if ($mails.Count -eq 0) {
             $first = $all | ForEach-Object { if ([System.IO.Path]::GetFileName($_) -match '^\D*(20\d\d)(\d\d)(\d\d)') { "$($matches[1])-$($matches[2])-$($matches[3])" } } |
                      Sort-Object | Select-Object -First 1
-            if ($first) { $text += " The logs start on $first." }
+            if ($first) { $text += Get-ToolText " Die Protokolle beginnen am $first." " The logs start on $first." }
         }
-        if ($failed.Count) { $text += " Incomplete: $($failed.Count) file(s) not readable ($([System.IO.Path]::GetFileName($failed[0]))$(if ($failed.Count -gt 1) { ', ...' }))." }
-        if ($away.Count)   { $text += " Incomplete, folder not readable: $($away -join ', ')." }
+        if ($failed.Count) { $text += Get-ToolText " Unvollstaendig: $($failed.Count) Datei(en) nicht lesbar ($([System.IO.Path]::GetFileName($failed[0]))$(if ($failed.Count -gt 1) { ', ...' }))." " Incomplete: $($failed.Count) file(s) not readable ($([System.IO.Path]::GetFileName($failed[0]))$(if ($failed.Count -gt 1) { ', ...' }))." }
+        if ($away.Count)   { $text += Get-ToolText " Unvollstaendig, Ordner nicht lesbar: $($away -join ', ')." " Incomplete, folder not readable: $($away -join ', ')." }
 
         if ($script:HistoryPos -lt $script:History.Count - 1) {
             $script:History.RemoveRange($script:HistoryPos + 1, $script:History.Count - $script:HistoryPos - 1)
@@ -2088,8 +2142,8 @@ function Start-MailSearch {
         $script:HistoryPos = $script:History.Count - 1
         Show-SearchResult $UI $mails ''
         $pct = 100
-    } catch [System.OperationCanceledException] { $text = 'Search cancelled.' }
-    catch { $text = "Search failed: $($_.Exception.GetBaseException().Message)" }
+    } catch [System.OperationCanceledException] { $text = Get-ToolText 'Suche abgebrochen.' 'Search cancelled.' }
+    catch { $text = Get-ToolText "Suche fehlgeschlagen: $($_.Exception.GetBaseException().Message)" "Search failed: $($_.Exception.GetBaseException().Message)" }
     finally {
         $script:SearchRun = $null
         if (-not $UI.Status.IsDisposed) { Set-SearchBusy $UI $false; Set-SearchStatus $UI $text $pct }
@@ -2141,7 +2195,7 @@ function Show-MailTrace {
     $t = New-ResultTable $script:TraceColumns @()
     if ($mail) { foreach ($e in $mail.Events) { [void]$t.Rows.Add([AnalyzerCore]::EventRow($e, $mail.Events)) } }
     $UI.Trace.DataSource = $t.DefaultView
-    $UI.TraceTitle.Text = if ($mail) { "Path of the selected mail: $($mail.Events.Count) entries, $($mail.Result)" } else { 'Path of the selected mail' }
+    $UI.TraceTitle.Text = if ($mail) { Get-ToolText "Weg der markierten Mail: $($mail.Events.Count) Eintraege, $($mail.Result)" "Path of the selected mail: $($mail.Events.Count) entries, $($mail.Result)" } else { Get-ToolText 'Weg der markierten Mail' 'Path of the selected mail' }
     Show-EntryFields $UI
 }
 
@@ -2153,7 +2207,7 @@ function Show-EntryFields {
     if ($row -and $script:Trace) {
         $e = $script:Trace.Events[[int]$row['Order'] - 1]
         for ($i = 0; $i -lt $e.Layout.Names.Count; $i++) { [void]$t.Rows.Add($e.Layout.Names[$i], $e.Values[$i]) }
-        [void]$t.Rows.Add('(log file)', "$($e.File), line $($e.Line)")
+        [void]$t.Rows.Add((Get-ToolText '(Protokolldatei)' '(log file)'), (Get-ToolText "$($e.File), Zeile $($e.Line)" "$($e.File), line $($e.Line)"))
     }
     $UI.Fields.DataSource = $t.DefaultView
 }
@@ -2210,10 +2264,11 @@ function Invoke-CellFollow {
 function Add-FollowItems {
     param($Items, $Targets, [bool]$Clear)
     if ($Clear) { $Items.Clear() }
-    $what = @{ Sender = 'sender'; Recipient = 'recipient'; Subject = 'subject'; MessageId = 'Message-ID'; Ip = 'client IP' }[$Targets.Field]
+    $what = if ($script:ToolLanguage -eq 'en') { @{ Sender = 'sender'; Recipient = 'recipient'; Subject = 'subject'; MessageId = 'Message-ID'; Ip = 'client IP' }[$Targets.Field] }
+            else { @{ Sender = 'Absender'; Recipient = 'Empfaenger'; Subject = 'Betreff'; MessageId = 'Message-ID'; Ip = 'Client-IP' }[$Targets.Field] }
     foreach ($v in @($Targets.Values | Select-Object -First 25)) {
         $short = if ($v.Length -gt 70) { $v.Substring(0, 67) + '...' } else { $v }
-        $it = New-Object System.Windows.Forms.ToolStripMenuItem("Search for $what $($short.Replace('&', '&&'))")
+        $it = New-Object System.Windows.Forms.ToolStripMenuItem((Get-ToolText "Suche nach $what $($short.Replace('&', '&&'))" "Search for $what $($short.Replace('&', '&&'))"))
         $it.Tag = @{ Field = $Targets.Field; Value = $v }
         $it.Add_Click({ param($s) Start-FollowSearch $su $s.Tag.Field $s.Tag.Value })
         [void]$Items.Add($it)
@@ -2227,8 +2282,8 @@ function Copy-Text {
         # Mit Wiederholung: Die Zwischenablage ist oft kurz von einem anderen Programm belegt.
         [System.Windows.Forms.Clipboard]::SetDataObject($Text, $true, 5, 80)
         $first = ($Text -split "`r?`n")[0].Replace("`t", ' | ')
-        Set-SearchStatus $UI "Copied: $(if ($first.Length -gt 120) { $first.Substring(0, 117) + '...' } else { $first })"
-    } catch { Set-SearchStatus $UI 'Copy failed: the clipboard is in use by another program.' }
+        Set-SearchStatus $UI (Get-ToolText "Kopiert: $(if ($first.Length -gt 120) { $first.Substring(0, 117) + '...' } else { $first })" "Copied: $(if ($first.Length -gt 120) { $first.Substring(0, 117) + '...' } else { $first })")
+    } catch { Set-SearchStatus $UI (Get-ToolText 'Kopieren fehlgeschlagen: die Zwischenablage ist von einem anderen Programm belegt.' 'Copy failed: the clipboard is in use by another program.') }
 }
 
 function Get-VisibleColumns { param($Grid) @($Grid.Columns | Where-Object { $_.Visible } | Sort-Object DisplayIndex) }
@@ -2254,11 +2309,11 @@ function Export-GridCsv {
 function Show-ExportDialog {
     param($UI, $Grid, [string]$Name)
     $sfd = New-Object System.Windows.Forms.SaveFileDialog
-    $sfd.Filter   = 'CSV files (*.csv)|*.csv|All files (*.*)|*.*'
+    $sfd.Filter   = Get-ToolText 'CSV-Dateien (*.csv)|*.csv|Alle Dateien (*.*)|*.*' 'CSV files (*.csv)|*.csv|All files (*.*)|*.*'
     $sfd.FileName = "$Name$(Get-Date -Format 'yyyyMMdd-HHmm').csv"
     if ($sfd.ShowDialog($form) -ne 'OK') { return }
-    try { Export-GridCsv $Grid $sfd.FileName; Set-SearchStatus $UI "Exported $($Grid.Rows.Count) rows to $($sfd.FileName)" }
-    catch { Set-SearchStatus $UI "Export failed: $($_.Exception.GetBaseException().Message)" }
+    try { Export-GridCsv $Grid $sfd.FileName; Set-SearchStatus $UI (Get-ToolText "$($Grid.Rows.Count) Zeilen exportiert nach $($sfd.FileName)" "Exported $($Grid.Rows.Count) rows to $($sfd.FileName)") }
+    catch { Set-SearchStatus $UI (Get-ToolText "Export fehlgeschlagen: $($_.Exception.GetBaseException().Message)" "Export failed: $($_.Exception.GetBaseException().Message)") }
 }
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -2276,7 +2331,7 @@ function New-MainForm {
 
     # ── Main window ───────────────────────────────────────────────────────────
     $form = New-Object System.Windows.Forms.Form
-    $form.Text          = 'Exchange Log Analyzer'
+    $form.Text          = (Get-ToolText 'Exchange-Log-Analyse' 'Exchange Log Analyzer') + "  -  $script:BlogUrl"
     # Breit genug für die Spalten der Nachrichtensuche, aber nie größer als der Bildschirm.
     $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     $form.Size          = New-Object System.Drawing.Size([Math]::Min(1480, $area.Width), [Math]::Min(860, $area.Height))
@@ -2290,7 +2345,7 @@ function New-MainForm {
     $pDir.Height = 158
 
     $lblDir          = New-Object System.Windows.Forms.Label
-    $lblDir.Text     = 'Log Directories:'
+    $lblDir.Text     = Get-ToolText 'Protokollordner:' 'Log Directories:'
     $lblDir.Location = New-Object System.Drawing.Point(12, 8)
     $lblDir.AutoSize = $true
     $lblDir.Font     = $fntB
@@ -2302,16 +2357,24 @@ function New-MainForm {
     $lstDir.SelectionMode = 'MultiExtended'
 
     $btnAdd          = New-Object System.Windows.Forms.Button
-    $btnAdd.Text     = '+ Add Directory'
+    $btnAdd.Text     = Get-ToolText '+ Ordner hinzufuegen' '+ Add Directory'
     $btnAdd.Location = New-Object System.Drawing.Point(12, 122)
     $btnAdd.Size     = New-Object System.Drawing.Size(115, 28)
 
     $btnRem          = New-Object System.Windows.Forms.Button
-    $btnRem.Text     = '− Remove'
+    $btnRem.Text     = Get-ToolText "$([char]0x2212) Entfernen" "$([char]0x2212) Remove"
     $btnRem.Location = New-Object System.Drawing.Point(134, 122)
     $btnRem.Size     = New-Object System.Drawing.Size(88, 28)
 
-    $pDir.Controls.AddRange(@($lblDir, $lstDir, $btnAdd, $btnRem))
+    # Dauerhaft sichtbare Zeile: Datumsspanne der vorhandenen Logdateien (Dateien-Verfuegbarkeit).
+    $lblRange          = New-Object System.Windows.Forms.Label
+    $lblRange.Location = New-Object System.Drawing.Point(238, 128)
+    $lblRange.AutoSize = $true
+    $lblRange.Anchor   = 'Top,Left'
+    $lblRange.ForeColor = $grayClr
+    $lblRange.Text     = ''
+
+    $pDir.Controls.AddRange(@($lblDir, $lstDir, $btnAdd, $btnRem, $lblRange))
     $pDir.Add_SizeChanged({ $lstDir.Width = $pDir.ClientSize.Width - 24 }.GetNewClosure())
 
     # ── Panel: Query + filters ────────────────────────────────────────────────
@@ -2326,7 +2389,7 @@ function New-MainForm {
 
     # Row 1 — query type (y=7)
     $lblQ          = New-Object System.Windows.Forms.Label
-    $lblQ.Text     = 'Query:'
+    $lblQ.Text     = Get-ToolText 'Abfrage:' 'Query:'
     $lblQ.Location = New-Object System.Drawing.Point(12, 9)
     $lblQ.AutoSize = $true
     $lblQ.Font     = $fntB
@@ -2336,18 +2399,19 @@ function New-MainForm {
     $cmbQuery.Size          = New-Object System.Drawing.Size(220, 23)
     $cmbQuery.DropDownStyle = 'DropDownList'
     $cmbQuery.MaxDropDownItems = $script:Queries.Count
-    [void]$cmbQuery.Items.AddRange([string[]]@($script:Queries | ForEach-Object { $_.Name }))
+    # Anzeige-Namen zweisprachig; die Zuordnung laeuft ueber den Index, nicht ueber den Text.
+    [void]$cmbQuery.Items.AddRange([string[]]@($script:Queries | ForEach-Object { Get-ToolText $_.De $_.Name }))
     $cmbQuery.SelectedIndex = 0
 
     # Row 2 — options (y=32)
     $chkSub          = New-Object System.Windows.Forms.CheckBox
-    $chkSub.Text     = 'Include Subdirectories'
+    $chkSub.Text     = Get-ToolText 'Unterordner einbeziehen' 'Include Subdirectories'
     $chkSub.Location = New-Object System.Drawing.Point(68, 32)
     $chkSub.AutoSize = $true
     $chkSub.Checked  = $true
 
     $chkDns          = New-Object System.Windows.Forms.CheckBox
-    $chkDns.Text     = 'Reverse DNS'
+    $chkDns.Text     = Get-ToolText 'Reverse-DNS' 'Reverse DNS'
     $chkDns.Location = New-Object System.Drawing.Point(216, 32)
     $chkDns.AutoSize = $true
     $chkDns.Checked  = $true
@@ -2361,7 +2425,7 @@ function New-MainForm {
 
     # Row 3 — connector filter (y=65)
     $chkConn          = New-Object System.Windows.Forms.CheckBox
-    $chkConn.Text     = 'Connector Filter:'
+    $chkConn.Text     = Get-ToolText 'Connector-Filter:' 'Connector Filter:'
     $chkConn.Location = New-Object System.Drawing.Point(12, 65)
     $chkConn.AutoSize = $true
 
@@ -2372,7 +2436,7 @@ function New-MainForm {
     $txtConn.Enabled  = $false
 
     $lblConnHint           = New-Object System.Windows.Forms.Label
-    $lblConnHint.Text      = '(substring, case-insensitive)'
+    $lblConnHint.Text      = Get-ToolText '(Teilzeichenfolge, Gross-/Kleinschreibung egal)' '(substring, case-insensitive)'
     $lblConnHint.Location  = New-Object System.Drawing.Point(310, 68)
     $lblConnHint.AutoSize  = $true
     $lblConnHint.ForeColor = $grayClr
@@ -2380,12 +2444,12 @@ function New-MainForm {
 
     # Row 4 — date filter (y=96)
     $chkDate          = New-Object System.Windows.Forms.CheckBox
-    $chkDate.Text     = 'Date Filter:'
+    $chkDate.Text     = Get-ToolText 'Datumsfilter:' 'Date Filter:'
     $chkDate.Location = New-Object System.Drawing.Point(12, 98)
     $chkDate.AutoSize = $true
 
     $lblVon           = New-Object System.Windows.Forms.Label
-    $lblVon.Text      = 'From'
+    $lblVon.Text      = Get-ToolText 'Von' 'From'
     $lblVon.Location  = New-Object System.Drawing.Point(104, 101)
     $lblVon.AutoSize  = $true
     $lblVon.ForeColor = $grayClr
@@ -2398,7 +2462,7 @@ function New-MainForm {
     $dtpFrom.Enabled  = $false
 
     $lblBis           = New-Object System.Windows.Forms.Label
-    $lblBis.Text      = 'To'
+    $lblBis.Text      = Get-ToolText 'Bis' 'To'
     $lblBis.Location  = New-Object System.Drawing.Point(277, 101)
     $lblBis.AutoSize  = $true
     $lblBis.ForeColor = $grayClr
@@ -2429,7 +2493,7 @@ function New-MainForm {
     $sepAct.BackColor = $sepClr
 
     $btnStart                           = New-Object System.Windows.Forms.Button
-    $btnStart.Text                      = '▶  Start'
+    $btnStart.Text                      = Get-ToolText "$([char]0x25B6)  Start" "$([char]0x25B6)  Start"
     $btnStart.Location                  = New-Object System.Drawing.Point(12, 12)
     $btnStart.Size                      = New-Object System.Drawing.Size(90, 32)
     $btnStart.BackColor                 = $blue
@@ -2439,13 +2503,13 @@ function New-MainForm {
     $btnStart.FlatAppearance.BorderSize = 0
 
     $btnExp          = New-Object System.Windows.Forms.Button
-    $btnExp.Text     = 'CSV Export'
+    $btnExp.Text     = Get-ToolText 'CSV-Export' 'CSV Export'
     $btnExp.Location = New-Object System.Drawing.Point(108, 12)
     $btnExp.Size     = New-Object System.Drawing.Size(88, 32)
     $btnExp.Enabled  = $false
 
     $lblSt          = New-Object System.Windows.Forms.Label
-    $lblSt.Text     = 'Ready.'
+    $lblSt.Text     = Get-ToolText 'Bereit.' 'Ready.'
     $lblSt.Location = New-Object System.Drawing.Point(206, 20)
     $lblSt.AutoSize = $true
 
@@ -2469,7 +2533,7 @@ function New-MainForm {
     $sepGrid.BackColor = $sepClr
 
     $lblR         = New-Object System.Windows.Forms.Label
-    $lblR.Text    = 'Results:'
+    $lblR.Text    = Get-ToolText 'Ergebnisse:' 'Results:'
     $lblR.Dock    = 'Top'
     $lblR.Height  = 22
     $lblR.Font    = $fntB
@@ -2503,8 +2567,8 @@ function New-MainForm {
     $tabs         = New-Object System.Windows.Forms.TabControl
     $tabs.Dock    = 'Fill'
     $tabs.Padding = New-Object System.Drawing.Point(14, 5)
-    $pageStat     = New-Object System.Windows.Forms.TabPage 'Statistics'
-    $pageSearch   = New-Object System.Windows.Forms.TabPage 'Message search'
+    $pageStat     = New-Object System.Windows.Forms.TabPage (Get-ToolText 'Statistik' 'Statistics')
+    $pageSearch   = New-Object System.Windows.Forms.TabPage (Get-ToolText 'Nachrichtensuche' 'Message search')
     $pageStat.Controls.AddRange(@($pGrid, $pAct, $pFilter, $pDir))
     $tabs.TabPages.AddRange([System.Windows.Forms.TabPage[]]@($pageStat, $pageSearch))
     $form.Controls.Add($tabs)
@@ -2518,6 +2582,7 @@ function New-MainForm {
         ChkDate   = $chkDate;  DtpFrom = $dtpFrom; DtpTo = $dtpTo
         BtnStart  = $btnStart; BtnExport = $btnExp
         Status    = $lblSt;    Progress = $pb; Grid = $dgv
+        RangeLabel = $lblRange
     }
 }
 
@@ -2589,33 +2654,33 @@ function New-SearchTab {
         $d
     }
 
-    $btnSearch = & $button 'Search' 90 134 100 30
+    $btnSearch = & $button (Get-ToolText 'Suchen' 'Search') 90 134 100 30
     $btnSearch.BackColor = $blue; $btnSearch.ForeColor = [System.Drawing.Color]::White
     $btnSearch.FlatStyle = 'Flat'; $btnSearch.FlatAppearance.BorderSize = 0; $btnSearch.Font = $fntB
-    $btnBack    = & $button "$([char]0x25C4) Back" 198 134 76 30
-    $btnForward = & $button "Forward $([char]0x25BA)" 280 134 84 30
-    $btnClear   = & $button 'Clear' 370 134 64 30
-    $btnExport  = & $button 'CSV Export' 440 134 88 30
+    $btnBack    = & $button (Get-ToolText "$([char]0x25C4) Zurueck" "$([char]0x25C4) Back") 198 134 76 30
+    $btnForward = & $button (Get-ToolText "Vor $([char]0x25BA)" "Forward $([char]0x25BA)") 280 134 84 30
+    $btnClear   = & $button (Get-ToolText 'Leeren' 'Clear') 370 134 64 30
+    $btnExport  = & $button (Get-ToolText 'CSV-Export' 'CSV Export') 440 134 88 30
     $btnBack.Enabled = $btnForward.Enabled = $btnExport.Enabled = $false
     $chkFields = New-Object System.Windows.Forms.CheckBox
-    $chkFields.Text = 'All fields'; $chkFields.AutoSize = $true
+    $chkFields.Text = Get-ToolText 'Alle Felder' 'All fields'; $chkFields.AutoSize = $true
     $chkFields.Location = New-Object System.Drawing.Point(544, 140)
 
     $lstDir = New-Object System.Windows.Forms.ListBox
     & $place $lstDir 672 30 696 94
     $lstDir.Anchor = 'Top,Left,Right'; $lstDir.SelectionMode = 'MultiExtended'
     $lstDir.IntegralHeight = $false; $lstDir.HorizontalScrollbar = $true
-    $lblDir = & $label 'Log folders (message tracking):' 670 10
+    $lblDir = & $label (Get-ToolText 'Protokollordner (Message Tracking):' 'Log folders (message tracking):') 670 10
     $lblDir.Font = $fntB
-    $btnAdd     = & $button '+ Add Directory' 672 134 115 30
-    $btnRemove  = & $button "$([char]0x2212) Remove" 793 134 88 30
-    $btnServers = & $button 'All Exchange servers' 887 134 145 30
+    $btnAdd     = & $button (Get-ToolText '+ Ordner hinzufuegen' '+ Add Directory') 672 134 115 30
+    $btnRemove  = & $button (Get-ToolText "$([char]0x2212) Entfernen" "$([char]0x2212) Remove") 793 134 88 30
+    $btnServers = & $button (Get-ToolText 'Alle Exchange-Server' 'All Exchange servers') 887 134 145 30
 
     $top.Controls.AddRange(@(
-        (& $label 'Sender:' 10 13), $txtSender, (& $label 'Recipient:' 340 13), $txtRecipient,
-        (& $label 'Subject:' 10 43), $txtSubject, (& $label 'Client IP:' 340 43), $txtIp,
+        (& $label (Get-ToolText 'Absender:' 'Sender:') 10 13), $txtSender, (& $label (Get-ToolText 'Empfaenger:' 'Recipient:') 340 13), $txtRecipient,
+        (& $label (Get-ToolText 'Betreff:' 'Subject:') 10 43), $txtSubject, (& $label (Get-ToolText 'Client-IP:' 'Client IP:') 340 43), $txtIp,
         (& $label 'Message-ID:' 10 73), $txtMid,
-        (& $label 'Period:' 10 103), $cmbPeriod, (& $label 'From' 232 103), $dtps[0], (& $label 'To' 440 103), $dtps[1],
+        (& $label (Get-ToolText 'Zeitraum:' 'Period:') 10 103), $cmbPeriod, (& $label (Get-ToolText 'Von' 'From') 232 103), $dtps[0], (& $label (Get-ToolText 'Bis' 'To') 440 103), $dtps[1],
         $btnSearch, $btnBack, $btnForward, $btnClear, $btnExport, $chkFields,
         $lblDir, $lstDir, $btnAdd, $btnRemove, $btnServers))
     $top.Dock = 'Top'
@@ -2626,7 +2691,7 @@ function New-SearchTab {
     $status = New-Object System.Windows.Forms.Label
     & $place $status 10 0 1360 18
     $status.Anchor = 'Top,Left,Right'; $status.AutoEllipsis = $true
-    $status.Text = 'Enter at least one criterion, or search a short period without any. Double-click a cell to search for it.'
+    $status.Text = Get-ToolText 'Mindestens ein Kriterium eingeben, oder einen kurzen Zeitraum ohne Kriterium durchsuchen. Doppelklick auf eine Zelle sucht danach.' 'Enter at least one criterion, or search a short period without any. Double-click a cell to search for it.'
     $progress = New-Object System.Windows.Forms.ProgressBar
     & $place $progress 12 21 1356 8
     $progress.Anchor = 'Top,Left,Right'; $progress.Style = 'Continuous'
@@ -2640,13 +2705,13 @@ function New-SearchTab {
     $trace  = New-SearchGrid $script:TraceColumns
     $fields = New-SearchGrid $script:FieldColumns
     $fields.Columns['Value'].AutoSizeMode = 'Fill'
-    $traceTitle = & $title 'Path of the selected mail'
+    $traceTitle = & $title (Get-ToolText 'Weg der markierten Mail' 'Path of the selected mail')
 
     $lower = New-Object System.Windows.Forms.SplitContainer
     $lower.Size = New-Object System.Drawing.Size(1356, 280)
     $lower.SplitterDistance = 900
     $lower.Panel1.Controls.AddRange(@($trace, $traceTitle))
-    $lower.Panel2.Controls.AddRange(@($fields, (& $title 'All fields of the selected entry')))
+    $lower.Panel2.Controls.AddRange(@($fields, (& $title (Get-ToolText 'Alle Felder des markierten Eintrags' 'All fields of the selected entry'))))
     $lower.Panel2Collapsed = $true
     $lower.Dock = 'Fill'
 
@@ -2655,7 +2720,7 @@ function New-SearchTab {
     $split.Size = New-Object System.Drawing.Size(1356, 560)
     $split.SplitterDistance = 280; $split.SplitterWidth = 6
     $split.Panel1MinSize = 90; $split.Panel2MinSize = 90
-    $split.Panel1.Controls.AddRange(@($hits, (& $title 'Mails')))
+    $split.Panel1.Controls.AddRange(@($hits, (& $title (Get-ToolText 'Mails' 'Mails'))))
     $split.Panel2.Controls.Add($lower)
     $split.Dock = 'Fill'
     $body = New-Object System.Windows.Forms.Panel
@@ -2687,7 +2752,7 @@ function Show-PathInputDialog {
     $fnt = New-Object System.Drawing.Font('Segoe UI', 9)
 
     $dlg                  = New-Object System.Windows.Forms.Form
-    $dlg.Text             = 'Add Log Directory'
+    $dlg.Text             = Get-ToolText 'Protokollordner hinzufuegen' 'Add Log Directory'
     $dlg.Size             = New-Object System.Drawing.Size(580, 115)
     $dlg.StartPosition    = 'CenterParent'
     $dlg.FormBorderStyle  = 'FixedDialog'
@@ -2705,7 +2770,7 @@ function Show-PathInputDialog {
     if ($clip -match '^([A-Za-z]:\\|\\\\)') { $txt.Text = $clip }
 
     $btnBrowse          = New-Object System.Windows.Forms.Button
-    $btnBrowse.Text     = 'Browse...'
+    $btnBrowse.Text     = Get-ToolText 'Durchsuchen...' 'Browse...'
     $btnBrowse.Location = New-Object System.Drawing.Point(452, 11)
     $btnBrowse.Size     = New-Object System.Drawing.Size(100, 25)
     $btnBrowse.Anchor   = 'Top,Right'
@@ -2717,7 +2782,7 @@ function Show-PathInputDialog {
     $btnOk.Size            = New-Object System.Drawing.Size(78, 27)
 
     $btnCancel              = New-Object System.Windows.Forms.Button
-    $btnCancel.Text         = 'Cancel'
+    $btnCancel.Text         = Get-ToolText 'Abbrechen' 'Cancel'
     $btnCancel.DialogResult = 'Cancel'
     $btnCancel.Location     = New-Object System.Drawing.Point(474, 46)
     $btnCancel.Size         = New-Object System.Drawing.Size(78, 27)
@@ -2727,7 +2792,7 @@ function Show-PathInputDialog {
 
     $btnBrowse.Add_Click({
         $fbd                     = New-Object System.Windows.Forms.FolderBrowserDialog
-        $fbd.Description         = 'Select log directory'
+        $fbd.Description         = Get-ToolText 'Protokollordner auswaehlen' 'Select log directory'
         $fbd.ShowNewFolderButton = $false
         if ($txt.Text.Trim().Length -gt 0) {
             try { $fbd.SelectedPath = $txt.Text.Trim() } catch { }
@@ -2754,6 +2819,7 @@ $form.Add_FormClosing({ Stop-ParseRun; Stop-SearchRun })
 
 Set-GridColumns $ui.Grid 'SmtpReceive'
 Set-DefaultDirs $ui 'SmtpReceive'
+Update-LogRangeLabel $ui
 
 # Query-type switch: auto-update directories, columns, and available options
 $onQueryChange = {
@@ -2768,7 +2834,8 @@ $onQueryChange = {
     Set-GridColumns $ui.Grid $mode
     $ui.Grid.Rows.Clear()
     $ui.BtnExport.Enabled = $false
-    Set-Progress $ui 0 'Ready.'
+    Set-Progress $ui 0 (Get-ToolText 'Bereit.' 'Ready.')
+    Update-LogRangeLabel $ui   # Ordner haengen an der Familie - mit dem Wechsel neu bestimmen
 }
 
 $ui.QueryBox.Add_SelectedIndexChanged($onQueryChange)
@@ -2777,11 +2844,13 @@ $ui.BtnAdd.Add_Click({
     $path = Show-PathInputDialog $form
     if ($path -and $ui.DirList.Items -notcontains $path) {
         [void]$ui.DirList.Items.Add($path)
+        Update-LogRangeLabel $ui
     }
 })
 
 $ui.BtnRemove.Add_Click({
     @($ui.DirList.SelectedItems) | ForEach-Object { $ui.DirList.Items.Remove($_) }
+    Update-LogRangeLabel $ui
 })
 
 # Ctrl+V: paste one or more paths from clipboard; Delete: remove selected
@@ -2799,12 +2868,17 @@ $onDirKey = {
         @($s.SelectedItems) | ForEach-Object { $s.Items.Remove($_) }
         $e.Handled = $true
     }
+    # Nur die Ordnerliste des Statistik-Reiters hat die dauerhafte Datumszeile.
+    if ($s -eq $ui.DirList) { Update-LogRangeLabel $ui }
 }
 $ui.DirList.Add_KeyDown($onDirKey)
 
 $ui.ChkConn.Add_CheckedChanged({
     $ui.TxtConn.Enabled = $ui.ChkConn.Checked
 })
+
+# Unterordner beeinflussen, welche Dateien (v. a. IIS) gefunden werden - Datumszeile neu bestimmen.
+$ui.ChkSub.Add_CheckedChanged({ Update-LogRangeLabel $ui })
 
 $ui.ChkDate.Add_CheckedChanged({
     $en = $ui.ChkDate.Checked
@@ -2815,8 +2889,8 @@ $ui.ChkDate.Add_CheckedChanged({
 $ui.BtnStart.Add_Click({
     if ($ui.DirList.Items.Count -eq 0) {
         [System.Windows.Forms.MessageBox]::Show(
-            'Please add at least one directory.',
-            'No Directory', 'OK', 'Warning') | Out-Null
+            (Get-ToolText 'Bitte mindestens einen Ordner hinzufuegen.' 'Please add at least one directory.'),
+            (Get-ToolText 'Kein Ordner' 'No Directory'), 'OK', 'Warning') | Out-Null
         return
     }
 
@@ -2827,7 +2901,7 @@ $ui.BtnStart.Add_Click({
     $ui.BtnExport.Enabled = $false
     $ui.Grid.Rows.Clear()
     Set-GridColumns $ui.Grid $mode
-    Set-Progress $ui 0 'Collecting log files...'
+    Set-Progress $ui 0 (Get-ToolText 'Sammle Protokolldateien...' 'Collecting log files...')
 
     $recurse = $ui.ChkSub.Checked
     $found   = Get-LogFiles -Directory @($ui.DirList.Items) -Recurse $recurse
@@ -2868,13 +2942,13 @@ $ui.BtnStart.Add_Click({
             return $true
         })
         if ($files.Count -eq 0) {
-            Set-Progress $ui 0 'No files match the selected date range.'
+            Set-Progress $ui 0 (Get-ToolText 'Keine Dateien im gewaehlten Zeitraum.' 'No files match the selected date range.')
             $ui.BtnStart.Enabled = $true
             return
         }
     }
 
-    Set-Progress $ui 1 "$($files.Count) files — starting analysis..."
+    Set-Progress $ui 1 (Get-ToolText "$($files.Count) Dateien - Auswertung beginnt..." "$($files.Count) files — starting analysis...")
 
     try {
         if ($mode -eq 'SmtpReceive') {
@@ -2888,10 +2962,10 @@ $ui.BtnStart.Add_Click({
         }
     } catch [System.OperationCanceledException] {
         # Fenster geschlossen waehrend des Lesens: nichts mehr anzeigen
-        if (-not $form.IsDisposed -and $form.Visible) { Set-Progress $ui 0 'Cancelled.'; $ui.BtnStart.Enabled = $true }
+        if (-not $form.IsDisposed -and $form.Visible) { Set-Progress $ui 0 (Get-ToolText 'Abgebrochen.' 'Cancelled.'); $ui.BtnStart.Enabled = $true }
         return
     } catch {
-        Set-Progress $ui 0 "Analysis failed: $($_.Exception.GetBaseException().Message)"
+        Set-Progress $ui 0 (Get-ToolText "Auswertung fehlgeschlagen: $($_.Exception.GetBaseException().Message)" "Analysis failed: $($_.Exception.GetBaseException().Message)")
         $ui.BtnStart.Enabled = $true
         return
     }
@@ -2907,22 +2981,22 @@ $ui.BtnStart.Add_Click({
             }
         }
     } catch {
-        Set-Progress $ui 100 "Display error: $($_.Exception.Message)"
+        Set-Progress $ui 100 (Get-ToolText "Anzeigefehler: $($_.Exception.Message)" "Display error: $($_.Exception.Message)")
         $ui.BtnStart.Enabled = $true
         return
     }
     $ui.Grid.Refresh()
 
-    $note = if ($mode -eq 'SmtpReceive' -and -not $ui.ChkDns.Checked) { ' (no rDNS)' } else { '' }
-    if ($found.Unreadable.Count) { $note += " - incomplete, $($found.Unreadable.Count) folder(s) not readable" }
-    Set-Progress $ui 100 "Done — $($result.Count) entries from $($files.Count) files$note"
+    $note = if ($mode -eq 'SmtpReceive' -and -not $ui.ChkDns.Checked) { Get-ToolText ' (ohne rDNS)' ' (no rDNS)' } else { '' }
+    if ($found.Unreadable.Count) { $note += Get-ToolText " - unvollstaendig, $($found.Unreadable.Count) Ordner nicht lesbar" " - incomplete, $($found.Unreadable.Count) folder(s) not readable" }
+    Set-Progress $ui 100 (Get-ToolText "Fertig - $($result.Count) Eintraege aus $($files.Count) Dateien$note" "Done — $($result.Count) entries from $($files.Count) files$note")
     $ui.BtnStart.Enabled  = $true
     $ui.BtnExport.Enabled = ($ui.Grid.Rows.Count -gt 0)
 })
 
 $ui.BtnExport.Add_Click({
     $sfd          = New-Object System.Windows.Forms.SaveFileDialog
-    $sfd.Filter   = 'CSV files (*.csv)|*.csv|All files (*.*)|*.*'
+    $sfd.Filter   = Get-ToolText 'CSV-Dateien (*.csv)|*.csv|Alle Dateien (*.*)|*.*' 'CSV files (*.csv)|*.csv|All files (*.*)|*.*'
     $dayStr        = if ($ui.ChkDate.Checked) {
         "$([int](($ui.DtpTo.Value - $ui.DtpFrom.Value).TotalDays + 1))d"
     } else { 'all' }
@@ -2939,7 +3013,7 @@ $ui.BtnExport.Add_Click({
     }
     [System.IO.File]::WriteAllLines($sfd.FileName, $lines, [System.Text.Encoding]::UTF8)
     [System.Windows.Forms.MessageBox]::Show(
-        "Exported to:`n$($sfd.FileName)", 'Export Successful', 'OK', 'Information') | Out-Null
+        (Get-ToolText "Exportiert nach:`n$($sfd.FileName)" "Exported to:`n$($sfd.FileName)"), (Get-ToolText 'Export erfolgreich' 'Export Successful'), 'OK', 'Information') | Out-Null
 })
 
 # ── Reiter "Message search" ───────────────────────────────────────────────────
@@ -3023,12 +3097,12 @@ function Set-CellMenu {
     param($UI, $Grid)
     $m = $UI.CellMenu; $m.Items.Clear(); $m.Tag = $Grid
     $add = { param($t, $h) $i = New-Object System.Windows.Forms.ToolStripMenuItem($t); $i.Add_Click($h); [void]$m.Items.Add($i) }
-    & $add 'Copy cell' { Copy-Text $su (Get-CellText $su.CellMenu.Tag.CurrentCell) }
-    & $add 'Copy row'  { Copy-Text $su (Get-RowText $su.CellMenu.Tag $su.CellMenu.Tag.CurrentRow) }
+    & $add (Get-ToolText 'Zelle kopieren' 'Copy cell') { Copy-Text $su (Get-CellText $su.CellMenu.Tag.CurrentCell) }
+    & $add (Get-ToolText 'Zeile kopieren' 'Copy row')  { Copy-Text $su (Get-RowText $su.CellMenu.Tag $su.CellMenu.Tag.CurrentRow) }
     $t = Get-FollowTargets $Grid $Grid.CurrentCell
     if ($t) { [void]$m.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)); Add-FollowItems $m.Items $t $false }
     [void]$m.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
-    & $add 'Export this table to CSV...' { Show-ExportDialog $su $su.CellMenu.Tag 'Table_' }
+    & $add (Get-ToolText 'Diese Tabelle als CSV exportieren...' 'Export this table to CSV...') { Show-ExportDialog $su $su.CellMenu.Tag 'Table_' }
 }
 function Set-HeadMenu {
     param($UI, $Grid)

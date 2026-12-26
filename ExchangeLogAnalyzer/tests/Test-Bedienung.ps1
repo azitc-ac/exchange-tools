@@ -14,6 +14,9 @@
 [CmdletBinding()]
 param([string]$Skript)
 $ErrorActionPreference = 'Stop'
+# Anzeigesprache fest auf Englisch, damit die geprueften Meldungen unabhaengig von der
+# Windows-Sprache gelten (das Skript waehlt die Sprache beim Laden nach der Anzeigesprache).
+[Threading.Thread]::CurrentThread.CurrentUICulture = [Globalization.CultureInfo]'en-US'
 $hier = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path $MyInvocation.MyCommand.Path -Parent }
 if (-not $Skript) { $Skript = Join-Path (Split-Path $hier -Parent) 'Exchange Log Analyzer.ps1' }
 
@@ -60,6 +63,13 @@ try {
     Check 'SMTP ohne Dateien: Hinweis auf die Protokollierung' ((Get-NoFilesText @() 'Smtp') -match 'protocol logging enabled')
 } catch { Check "Ablauf ohne Ausnahme: $($_.Exception.Message)" $false }
 finally { Remove-Item function:Get-ChildItem -ErrorAction SilentlyContinue; $ui.Form.Dispose(); Remove-Item $temp -Recurse -Force -ErrorAction SilentlyContinue }
+
+# Sprachwechsel: dieselbe Schluesselmeldung erscheint unter 'en' englisch, unter 'de' deutsch.
+# Get-ToolText liest $script:ToolLanguage bei jedem Aufruf, deshalb genuegt das Umschalten.
+$script:ToolLanguage = 'en'; $enText = Get-NoFilesText @() 'Track'
+$script:ToolLanguage = 'de'; $deText = Get-NoFilesText @() 'Track'
+Check "Sprachwechsel: 'No .log files found.' auf Englisch" ($enText -eq 'No .log files found.')
+Check "Sprachwechsel: deutsche Fassung weicht ab und ist deutsch" ($deText -ne $enText -and $deText -match 'Keine .log-Dateien')
 
 Write-Output ("  {0} bestanden, {1} fehlgeschlagen" -f $script:pass, $script:fail)
 if ($script:fail) { exit 1 }
