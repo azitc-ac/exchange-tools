@@ -31,7 +31,10 @@ $kopie = Join-Path ([IO.Path]::GetTempPath()) ("verweis-{0}.ps1" -f [guid]::NewG
 # Ob jemand antworten kann, bestimmt der Test. Die Definition des Startblocks wird dafür ersetzt.
 $frei = [regex]::Matches($text, '(?m)^function Test-ToolInteractive \{')
 if ($frei.Count -ne 1) { Write-Output '  FEHL Test-ToolInteractive nicht gefunden'; exit 1 }
-$text = $text.Replace('# </prolog:start>', "# </prolog:start>`r`nfunction Test-ToolInteractive { -not `$global:Vp.OhneBediener }`r`nfunction Wait-ToolWindow { }")
+# Die Ausgabe ist jetzt zweisprachig und richtet sich sonst nach der Anzeigesprache des Testrechners.
+# Die Prüftexte unten sind englisch, darum hier fest auf Englisch - sonst schlüge der Test auf
+# deutschem Windows fehl, ohne dass am Werkzeug etwas falsch wäre.
+$text = $text.Replace('# </prolog:start>', "# </prolog:start>`r`n`$script:ToolLanguage = 'en'`r`nfunction Test-ToolInteractive { -not `$global:Vp.OhneBediener }`r`nfunction Wait-ToolWindow { }")
 [IO.File]::WriteAllText($kopie, $text, (New-Object Text.UTF8Encoding $true))
 
 $global:Vp = @{}

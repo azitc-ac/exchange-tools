@@ -29,6 +29,11 @@ $code = foreach ($fn in 'Get-TlsCertificateName', 'Get-ConnectorBindingState', '
 }
 . ([scriptblock]::Create($code -join "`n"))
 
+# Select-ExchangeCertificate und Stop-ByUser sind jetzt zweisprachig und rufen Get-ToolText; der Prolog
+# wird hier nicht geladen, darum die gleiche Attrappe. Die Prüfungen unten treffen auf sprachunabhängige
+# Werte (Thumbprint, Änderungseinträge, Befehlsnamen).
+function Get-ToolText([string]$De, [string]$En) { $En }
+
 function Zert($T, $S, $Tage, $I = 'CN=CA', $Selbst = $false) {
     [pscustomobject]@{ Thumbprint = $T; Subject = $S; Issuer = $I; NotBefore = (Get-Date).AddDays(-100); NotAfter = (Get-Date).AddDays($Tage); Services = 'SMTP'; IsSelfSigned = $Selbst }
 }

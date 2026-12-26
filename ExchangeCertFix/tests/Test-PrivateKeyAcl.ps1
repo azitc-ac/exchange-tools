@@ -13,6 +13,10 @@ $def = $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.Functi
 if (-not $def) { throw 'Funktion nicht gefunden: Test-PrivateKeyAcl' }
 Invoke-Expression $def[0].Extent.Text
 
+# Test-PrivateKeyAcl ist jetzt zweisprachig (die Warnung auf dem Fehlerpfad ruft Get-ToolText);
+# der Prolog wird hier nicht geladen, darum die gleiche Attrappe.
+function Get-ToolText([string]$De, [string]$En) { $En }
+
 # Attrappe: eine Warnung heißt hier, dass die Prüfung selbst gescheitert ist.
 $script:Warnungen = 0
 function Write-Warn { param([string]$m) $script:Warnungen++; Write-Output "  (Warnung: $m)" }

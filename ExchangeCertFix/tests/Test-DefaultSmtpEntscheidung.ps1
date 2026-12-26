@@ -16,6 +16,12 @@ foreach ($fn in 'Get-DefaultSmtpRecommendation', 'ConvertFrom-NetshSslCert') {
     Invoke-Expression $def[0].Extent.Text
 }
 
+# Get-DefaultSmtpRecommendation ist jetzt zweisprachig und ruft Get-ToolText; der Prolog mit dieser
+# Funktion wird hier nicht geladen (nur einzelne Funktionen per AST). Darum die gleiche Attrappe wie
+# im Prolog, umschaltbar über $script:TestLang. Die Action-Codes unten sind sprachunabhängig.
+$script:TestLang = 'de'
+function Get-ToolText([string]$De, [string]$En) { if ($script:TestLang -eq 'en') { $En } else { $De } }
+
 $pass = 0; $fail = 0
 function T($name, $ist, $soll) {
     if ("$ist" -eq "$soll") { $script:pass++; Write-Output "  OK   $name" }
@@ -52,6 +58,17 @@ Write-Output "`n######## Sonderfälle ########"
 T 'Ziel ist selbstsignierter Standard'          (E (Std $ziel.Thumbprint $true $true '2030-01-01') $true).Action 'AlreadyDefault'
 T 'nicht lesbar'                                (E ([pscustomobject]@{ Error = 'LDAP down' }) $true).Action 'Unknown'
 T 'selbstsigniert, aber weg: nicht behalten'    ((E (Std 'WEG2' $true $false '2030-01-01') $true).Action -ne 'Keep') $true
+
+Write-Output "`n######## Zweisprachigkeit ########"
+# Die Reason-Prosa folgt der Anzeigesprache: Englisch bei 'en', Deutsch bei 'de'. Der Action-Code bleibt gleich.
+# Gegenprobe: ohne die Übersetzung gäbe es den deutschen Text nicht - die 'de'-Richtung schlüge fehl.
+$script:TestLang = 'en'; $rEn = (E (Std 'SELF' $true $true '2030-01-01') $true).Reason
+$script:TestLang = 'de'; $rDe = (E (Std 'SELF' $true $true '2030-01-01') $true).Reason
+$script:TestLang = 'de'
+T 'Reason folgt der Anzeigesprache' (
+    ($rEn -match 'self-signed') -and ($rEn -notmatch 'selbstsigniert') -and
+    ($rDe -match 'selbstsigniert') -and ($rDe -notmatch 'self-signed')
+) $true
 
 Write-Output "`n######## netsh: Bindung Port 444 ########"
 $netsh = @'

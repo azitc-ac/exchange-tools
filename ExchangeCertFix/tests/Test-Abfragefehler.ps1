@@ -26,6 +26,10 @@ $text = [IO.File]::ReadAllText((Join-Path $Quelle 'Repair-ExchangeSmtpCertificat
 $marke = '#region ---------------------------------------------------------- Preflight'
 if (-not $text.Contains($marke)) { Write-Output '  FEHL Abschnitt Preflight fehlt'; exit 1 }
 $ersatz = @'
+# Die Ausgabe ist jetzt zweisprachig und richtet sich sonst nach der Anzeigesprache des Testrechners.
+# Die Prüftexte unten sind englisch, darum hier fest auf Englisch - sonst schlüge der Test auf
+# deutschem Windows fehl, ohne dass am Werkzeug etwas falsch wäre.
+$script:ToolLanguage = 'en'
 function Clear-Host { }
 function Test-ExchangeShell { $true }
 function Test-Elevation { $true }

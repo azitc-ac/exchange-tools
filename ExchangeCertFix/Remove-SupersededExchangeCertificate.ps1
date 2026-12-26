@@ -64,7 +64,8 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 # und wird von build/Sync-Prolog.ps1 gepflegt - nicht von Hand aendern.
 $script:RequiredCmdlets = @('Get-ExchangeCertificate', 'Remove-ExchangeCertificate', 'Get-ReceiveConnector', 'Set-ReceiveConnector', 'Get-SendConnector', 'Set-SendConnector', 'Get-TransportService')
 $script:ToolIsGui       = $false
-$script:ToolLanguage = 'en'
+# Sprache automatisch nach der Windows-Anzeigesprache (de sonst en)
+$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'de') { 'de' } else { 'en' })
 # <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
 #                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
 # Erwartet davor gesetzt:
@@ -275,13 +276,13 @@ function Get-OldCertificateProblem {
     # Why $Old must not be removed as the predecessor of $New. Nothing is returned if all is well.
     param($New, $Old)
     if ((Get-NormalizedTlsName ('<I>{0}<S>{1}' -f $Old.Issuer, $Old.Subject)) -ne (Get-NormalizedTlsName ('<I>{0}<S>{1}' -f $New.Issuer, $New.Subject))) {
-        return "Certificate $($Old.Thumbprint) has a different issuer/subject than the new certificate. This script only handles same-name renewals."
+        return (Get-ToolText "Zertifikat $($Old.Thumbprint) hat einen anderen Aussteller/Subject als das neue Zertifikat. Dieses Skript behandelt nur Erneuerungen gleichen Namens." "Certificate $($Old.Thumbprint) has a different issuer/subject than the new certificate. This script only handles same-name renewals.")
     }
     if ($New.NotAfter -le $Old.NotAfter) {
-        return "The certificate chosen as NEW ($($New.Thumbprint)) does not expire later than $($Old.Thumbprint). Are old and new swapped?"
+        return (Get-ToolText "Das als NEU gewählte Zertifikat ($($New.Thumbprint)) läuft nicht später ab als $($Old.Thumbprint). Sind alt und neu vertauscht?" "The certificate chosen as NEW ($($New.Thumbprint)) does not expire later than $($Old.Thumbprint). Are old and new swapped?")
     }
     if ($Old.Services.ToString() -match 'IIS') {
-        return "Certificate $($Old.Thumbprint) is still enabled for IIS. Enable the new certificate for IIS first."
+        return (Get-ToolText "Zertifikat $($Old.Thumbprint) ist noch für IIS aktiviert. Zuerst das neue Zertifikat für IIS aktivieren." "Certificate $($Old.Thumbprint) is still enabled for IIS. Enable the new certificate for IIS first.")
     }
 }
 
@@ -292,6 +293,10 @@ function Format-CertificateLine($Cert) {
 # Show the reason before the window closes. The error itself stays the same for the caller.
 trap { Write-Host "`n$($_.Exception.Message)" -ForegroundColor Red; if (Get-Command Wait-ToolWindow -ErrorAction SilentlyContinue) { Wait-ToolWindow }; break }
 
+# Titelzeile der Konsole: Werkzeugname in der gewählten Sprache plus Blog-Adresse.
+$script:BlogUrl = 'https://blog.zarenko.net'
+try { $Host.UI.RawUI.WindowTitle = (Get-ToolText 'Abgelöste Zertifikate entfernen' 'Remove superseded certificates') + "  -  $script:BlogUrl" } catch { }
+
 $server = $env:COMPUTERNAME
 # -ErrorAction Stop on every call: imported cmdlets (Exchange Management Shell, remote session) ignore
 # $ErrorActionPreference of this script. A failed query would otherwise look like "no references".
@@ -301,40 +306,40 @@ $certs  = @(Get-ExchangeCertificate -Server $server -ErrorAction Stop | Sort-Obj
 $asked = $false
 if (-not $NewThumbprint) {
     $candidates = @($certs | Where-Object { $_.Issuer -ne $_.Subject })
-    if (-not $candidates) { throw 'There is no CA-issued certificate on this server, so there is no renewal to clean up.' }
-    $pick = Read-ToolChoice -Prompt 'Which one is the NEW certificate? (sorted by expiry, latest first)' -ParameterName '-NewThumbprint' `
+    if (-not $candidates) { throw (Get-ToolText 'Auf diesem Server gibt es kein CA-ausgestelltes Zertifikat, also keine Erneuerung zum Aufräumen.' 'There is no CA-issued certificate on this server, so there is no renewal to clean up.') }
+    $pick = Read-ToolChoice -Prompt (Get-ToolText 'Welches ist das NEUE Zertifikat? (nach Ablauf sortiert, das späteste zuerst)' 'Which one is the NEW certificate? (sorted by expiry, latest first)') -ParameterName '-NewThumbprint' `
                             -Options @($candidates | ForEach-Object { Format-CertificateLine $_ })
     $NewThumbprint = $candidates[$pick].Thumbprint
     $asked = $true
 }
 $newCert = $certs | Where-Object { $_.Thumbprint -eq $NewThumbprint.Trim() }
-if (-not $newCert) { throw "Certificate $NewThumbprint was not found on $server." }
+if (-not $newCert) { throw (Get-ToolText "Zertifikat $NewThumbprint wurde auf $server nicht gefunden." "Certificate $NewThumbprint was not found on $server.") }
 
 # --- Safety checks -------------------------------------------------------------------
-if ($newCert.NotAfter -lt (Get-Date)) { throw "The certificate chosen as NEW ($($newCert.Thumbprint)) has expired. Are old and new swapped?" }
-if ($newCert.PSObject.Properties['HasPrivateKey'] -and -not $newCert.HasPrivateKey) { throw "The new certificate $($newCert.Thumbprint) has no private key." }
+if ($newCert.NotAfter -lt (Get-Date)) { throw (Get-ToolText "Das als NEU gewählte Zertifikat ($($newCert.Thumbprint)) ist abgelaufen. Sind alt und neu vertauscht?" "The certificate chosen as NEW ($($newCert.Thumbprint)) has expired. Are old and new swapped?") }
+if ($newCert.PSObject.Properties['HasPrivateKey'] -and -not $newCert.HasPrivateKey) { throw (Get-ToolText "Das neue Zertifikat $($newCert.Thumbprint) hat keinen privaten Schlüssel." "The new certificate $($newCert.Thumbprint) has no private key.") }
 if ($newCert.Services.ToString() -notmatch 'SMTP') {
-    throw "The new certificate $($newCert.Thumbprint) is not enabled for SMTP. Enable it first."
+    throw (Get-ToolText "Das neue Zertifikat $($newCert.Thumbprint) ist nicht für SMTP aktiviert. Zuerst aktivieren." "The new certificate $($newCert.Thumbprint) is not enabled for SMTP. Enable it first.")
 }
 
 try { $internalThumb = (Get-TransportService -Identity $server -ErrorAction Stop).InternalTransportCertificateThumbprint }
-catch { throw "The internal transport certificate of $server could not be determined, nothing was changed: $($_.Exception.Message)" }
-if (-not $internalThumb) { throw "The internal transport certificate of $server could not be determined, nothing was changed." }
+catch { throw (Get-ToolText "Das interne Transportzertifikat von $server ließ sich nicht ermitteln, nichts wurde geändert: $($_.Exception.Message)" "The internal transport certificate of $server could not be determined, nothing was changed: $($_.Exception.Message)") }
+if (-not $internalThumb) { throw (Get-ToolText "Das interne Transportzertifikat von $server ließ sich nicht ermitteln, nichts wurde geändert." "The internal transport certificate of $server could not be determined, nothing was changed.") }
 
 if (-not $OldThumbprint) {
     $sameName = @($certs | Where-Object { $_.Thumbprint -ne $newCert.Thumbprint -and $_.Issuer -eq $newCert.Issuer -and $_.Subject -eq $newCert.Subject })
     $removable = @()
     foreach ($c in $sameName) {
         $why = Get-OldCertificateProblem -New $newCert -Old $c
-        if (-not $why -and $c.Thumbprint -eq $internalThumb) { $why = "Certificate $($c.Thumbprint) is the internal transport certificate of $server. Repair-ExchangeSmtpCertificate.ps1 can assign a different one." }
-        if ($why) { Write-Host "  Not offered: $why" -ForegroundColor Yellow } else { $removable += $c }
+        if (-not $why -and $c.Thumbprint -eq $internalThumb) { $why = Get-ToolText "Zertifikat $($c.Thumbprint) ist das interne Transportzertifikat von $server. Repair-ExchangeSmtpCertificate.ps1 kann ein anderes zuweisen." "Certificate $($c.Thumbprint) is the internal transport certificate of $server. Repair-ExchangeSmtpCertificate.ps1 can assign a different one." }
+        if ($why) { Write-Host (Get-ToolText "  Nicht angeboten: $why" "  Not offered: $why") -ForegroundColor Yellow } else { $removable += $c }
     }
-    if (-not $removable) { Write-Host 'No superseded certificate of this name can be removed. Nothing was changed.'; Wait-ToolWindow; return }
-    Write-Host "`nSuperseded certificates of the same name:" -ForegroundColor Cyan
+    if (-not $removable) { Write-Host (Get-ToolText 'Kein abgelöstes Zertifikat dieses Namens kann entfernt werden. Nichts wurde geändert.' 'No superseded certificate of this name can be removed. Nothing was changed.'); Wait-ToolWindow; return }
+    Write-Host (Get-ToolText "`nAbgelöste Zertifikate gleichen Namens:" "`nSuperseded certificates of the same name:") -ForegroundColor Cyan
     for ($i = 0; $i -lt $removable.Count; $i++) { Write-Host ('  {0}  {1}' -f ($i + 1), (Format-CertificateLine $removable[$i])) }
-    $answer = Read-ToolValue -Prompt 'Which ones to remove? (numbers, comma separated)' -Default 'all' -Check {
+    $answer = Read-ToolValue -Prompt (Get-ToolText 'Welche entfernen? (Nummern, durch Komma getrennt)' 'Which ones to remove? (numbers, comma separated)') -Default 'all' -Check {
         param($v)
-        if ($v -ne 'all' -and @($v -split ',' | Where-Object { $_.Trim() -notmatch '^[1-9]\d{0,2}$' -or [int]$_ -gt $removable.Count }).Count) { "Please enter 'all' or numbers from 1 to $($removable.Count)." }
+        if ($v -ne 'all' -and @($v -split ',' | Where-Object { $_.Trim() -notmatch '^[1-9]\d{0,2}$' -or [int]$_ -gt $removable.Count }).Count) { Get-ToolText "Bitte 'all' oder Nummern von 1 bis $($removable.Count) eingeben." "Please enter 'all' or numbers from 1 to $($removable.Count)." }
     }
     $OldThumbprint = if ($answer -eq 'all') { $removable.Thumbprint } else { @($answer -split ',' | ForEach-Object { $removable[[int]$_ - 1].Thumbprint } | Select-Object -Unique) }
     $asked = $true
@@ -342,16 +347,16 @@ if (-not $OldThumbprint) {
 
 $oldSel = @(foreach ($t in @($OldThumbprint -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)) {
     $hit = $certs | Where-Object { $_.Thumbprint -eq $t }
-    if (-not $hit) { throw "Certificate $t was not found on $server." }
+    if (-not $hit) { throw (Get-ToolText "Zertifikat $t wurde auf $server nicht gefunden." "Certificate $t was not found on $server.") }
     $hit
 })
-if (-not $oldSel) { throw 'No certificate to remove was given.' }
+if (-not $oldSel) { throw (Get-ToolText 'Es wurde kein zu entfernendes Zertifikat angegeben.' 'No certificate to remove was given.') }
 foreach ($o in $oldSel) {
     $why = Get-OldCertificateProblem -New $newCert -Old $o
     if ($why) { throw $why }
 }
 if ($oldSel.Thumbprint -contains $internalThumb) {
-    throw "Certificate $internalThumb is the internal transport certificate of $server. Assign a different internal transport certificate first."
+    throw (Get-ToolText "Zertifikat $internalThumb ist das interne Transportzertifikat von $server. Zuerst ein anderes internes Transportzertifikat zuweisen." "Certificate $internalThumb is the internal transport certificate of $server. Assign a different internal transport certificate first.")
 }
 $tlsNorm = Get-NormalizedTlsName ('<I>{0}<S>{1}' -f $newCert.Issuer, $newCert.Subject)
 
@@ -362,25 +367,25 @@ try {
     $recvRefs = @(Get-ReceiveConnector -Server $server -ErrorAction Stop | Where-Object {
         $_.TlsCertificateName -and (Get-NormalizedTlsName $_.TlsCertificateName.ToString()) -eq $tlsNorm })
 }
-catch { throw "The connectors could not be checked for references, nothing was changed: $($_.Exception.Message)" }
+catch { throw (Get-ToolText "Die Connectors ließen sich nicht auf Verweise prüfen, nichts wurde geändert: $($_.Exception.Message)" "The connectors could not be checked for references, nothing was changed: $($_.Exception.Message)") }
 
 Write-Host ''
-Write-Host "Server:            $server"
-Write-Host "New certificate:   $($newCert.Thumbprint)  (NotAfter $($newCert.NotAfter))"
-Write-Host "Internal TLS cert: $internalThumb"
-Write-Host 'Old certificate(s) to remove:'
+Write-Host (Get-ToolText "Server:             $server" "Server:            $server")
+Write-Host (Get-ToolText "Neues Zertifikat:   $($newCert.Thumbprint)  (NotAfter $($newCert.NotAfter))" "New certificate:   $($newCert.Thumbprint)  (NotAfter $($newCert.NotAfter))")
+Write-Host (Get-ToolText "Internes TLS-Zert.: $internalThumb" "Internal TLS cert: $internalThumb")
+Write-Host (Get-ToolText 'Zu entfernende(s) alte(s) Zertifikat(e):' 'Old certificate(s) to remove:')
 $oldSel | ForEach-Object { Write-Host "  $($_.Thumbprint)  (NotAfter $($_.NotAfter))" }
-Write-Host 'Send connectors referencing the name:'
+Write-Host (Get-ToolText 'Send Connectors, die den Namen nennen:' 'Send connectors referencing the name:')
 $sendRefs | ForEach-Object { Write-Host "  $($_.Identity)" }
-Write-Host 'Receive connectors on this server referencing the name:'
+Write-Host (Get-ToolText 'Receive Connectors auf diesem Server, die den Namen nennen:' 'Receive connectors on this server referencing the name:')
 $recvRefs | ForEach-Object { Write-Host "  $($_.Identity)" }
 Write-Host ''
 
 if ($asked) {
-    Write-Host ('Next time directly: .\{0} -NewThumbprint {1} -OldThumbprint {2}' -f (Split-Path $PSCommandPath -Leaf), $newCert.Thumbprint, ($oldSel.Thumbprint -join ','))
+    Write-Host ((Get-ToolText 'Nächstes Mal direkt: .\{0} -NewThumbprint {1} -OldThumbprint {2}' 'Next time directly: .\{0} -NewThumbprint {1} -OldThumbprint {2}') -f (Split-Path $PSCommandPath -Leaf), $newCert.Thumbprint, ($oldSel.Thumbprint -join ','))
 }
-if (-not (Test-ToolInteractive)) { throw 'Removing certificates needs a confirmation at the keyboard. Nothing was changed.' }
-if (-not (Read-ToolYesNo -Prompt 'Remove the old certificate(s) now?')) { Write-Host 'Aborted. Nothing was changed.'; Wait-ToolWindow; return }
+if (-not (Test-ToolInteractive)) { throw (Get-ToolText 'Das Entfernen von Zertifikaten braucht eine Bestätigung an der Tastatur. Nichts wurde geändert.' 'Removing certificates needs a confirmation at the keyboard. Nothing was changed.') }
+if (-not (Read-ToolYesNo -Prompt (Get-ToolText 'Die alten Zertifikate jetzt entfernen?' 'Remove the old certificate(s) now?'))) { Write-Host (Get-ToolText 'Abgebrochen. Nichts wurde geändert.' 'Aborted. Nothing was changed.'); Wait-ToolWindow; return }
 
 # --- Clear, remove, restore ----------------------------------------------------------
 try {
@@ -389,7 +394,7 @@ try {
 
     foreach ($o in $oldSel) {
         Remove-ExchangeCertificate -Server $server -Thumbprint $o.Thumbprint -Confirm:$false -ErrorAction Stop
-        Write-Host "Removed $($o.Thumbprint)" -ForegroundColor Green
+        Write-Host (Get-ToolText "Entfernt $($o.Thumbprint)" "Removed $($o.Thumbprint)") -ForegroundColor Green
     }
 }
 finally {
@@ -398,17 +403,17 @@ finally {
         $name = $c.TlsCertificateName.ToString()
         try {
             Set-SendConnector -Identity $c.Identity -TlsCertificateName $name -ErrorAction Stop
-            Write-Host "Restored TlsCertificateName on send connector $($c.Identity)"
+            Write-Host (Get-ToolText "TlsCertificateName am Send Connector $($c.Identity) wiederhergestellt" "Restored TlsCertificateName on send connector $($c.Identity)")
         }
-        catch { Write-Warning "NOT restored: send connector $($c.Identity). Set TlsCertificateName to '$name' by hand. $($_.Exception.Message)" }
+        catch { Write-Warning (Get-ToolText "NICHT wiederhergestellt: Send Connector $($c.Identity). TlsCertificateName von Hand auf '$name' setzen. $($_.Exception.Message)" "NOT restored: send connector $($c.Identity). Set TlsCertificateName to '$name' by hand. $($_.Exception.Message)") }
     }
     foreach ($c in $recvRefs) {
         $name = $c.TlsCertificateName.ToString()
         try {
             Set-ReceiveConnector -Identity $c.Identity -TlsCertificateName $name -ErrorAction Stop
-            Write-Host "Restored TlsCertificateName on receive connector $($c.Identity)"
+            Write-Host (Get-ToolText "TlsCertificateName am Receive Connector $($c.Identity) wiederhergestellt" "Restored TlsCertificateName on receive connector $($c.Identity)")
         }
-        catch { Write-Warning "NOT restored: receive connector $($c.Identity). Set TlsCertificateName to '$name' by hand. $($_.Exception.Message)" }
+        catch { Write-Warning (Get-ToolText "NICHT wiederhergestellt: Receive Connector $($c.Identity). TlsCertificateName von Hand auf '$name' setzen. $($_.Exception.Message)" "NOT restored: receive connector $($c.Identity). Set TlsCertificateName to '$name' by hand. $($_.Exception.Message)") }
     }
 }
 
