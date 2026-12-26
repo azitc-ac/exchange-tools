@@ -120,7 +120,24 @@ param(
 
 Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
-$script:Version = '1.2.0'
+$script:Version = '1.3.0'
+
+# ---------------------------------------------------------------- Language (display only)
+# The window and the interactive prompts follow the Windows display language (German or English).
+# Everything a script, pipeline or test reads - the check results, the log protocol and the exit
+# codes - stays English and unchanged, so automation keeps working whatever the language is.
+function Resolve-ToolLanguage {
+    param([string]$Culture = [System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName)
+    if ($Culture -like 'de*') { 'de' } else { 'en' }
+}
+$script:ToolLanguage = Resolve-ToolLanguage
+function Get-ToolText {
+    # German or English, depending on $script:ToolLanguage. English when the variable is absent, for
+    # example where only the functions are loaded into a background runspace.
+    param([string]$De, [string]$En)
+    $lang = if (Test-Path 'variable:script:ToolLanguage') { $script:ToolLanguage } else { 'en' }
+    if ($lang -eq 'de') { $De } else { $En }
+}
 
 # Log sink: the console by default, the window's log box when the GUI is running.
 $script:LogSink = $null
@@ -256,11 +273,11 @@ function Get-NewPfxPassword {
         throw 'No PFX password given and nobody to ask: pass it with -PfxPassword (Read-Host -AsSecureString). Nothing was written.'
     }
     for ($try = 0; $try -lt 3; $try++) {
-        $first = Read-Host -AsSecureString 'Password for the new PFX'
-        if (-not $first -or $first.Length -eq 0) { Write-Step 'An empty password is refused.' WARN; continue }
-        $second = Read-Host -AsSecureString 'Repeat the password'
+        $first = Read-Host -AsSecureString (Get-ToolText 'Kennwort für die neue PFX' 'Password for the new PFX')
+        if (-not $first -or $first.Length -eq 0) { Write-Step (Get-ToolText 'Ein leeres Kennwort wird abgelehnt.' 'An empty password is refused.') WARN; continue }
+        $second = Read-Host -AsSecureString (Get-ToolText 'Kennwort wiederholen' 'Repeat the password')
         if ((ConvertFrom-SecureStringPlain $first) -ceq (ConvertFrom-SecureStringPlain $second)) { return $first }
-        Write-Step 'The two passwords do not match.' WARN
+        Write-Step (Get-ToolText 'Die beiden Kennwörter stimmen nicht überein.' 'The two passwords do not match.') WARN
     }
     throw 'No PFX password set - nothing was written.'
 }
@@ -1145,7 +1162,7 @@ function Show-Gui {
     [Windows.Forms.Application]::EnableVisualStyles()
 
     $f = New-Object Windows.Forms.Form
-    $f.Text = "Build a PFX file  $script:Version"
+    $f.Text = (Get-ToolText 'PFX-Datei bauen' 'Build a PFX file') + "  $script:Version  -  https://blog.zarenko.net"
     $f.Size = New-Object Drawing.Size(900, 720)
     $f.MinimumSize = New-Object Drawing.Size(780, 620)
     $f.StartPosition = 'CenterScreen'
@@ -1158,9 +1175,9 @@ function Show-Gui {
     $tabs = New-Object Windows.Forms.TabControl
     $tabs.Location = New-Object Drawing.Point(8, 6); $tabs.Size = New-Object Drawing.Size(868, 336); $tabs.Anchor = 'Top,Left,Right'
     $pgBuild = New-Object Windows.Forms.TabPage
-    $pgBuild.Text = 'Build PFX'
+    $pgBuild.Text = Get-ToolText 'PFX bauen' 'Build PFX'
     $pgTest = New-Object Windows.Forms.TabPage
-    $pgTest.Text = 'Check existing PFX'
+    $pgTest.Text = Get-ToolText 'Vorhandene PFX prüfen' 'Check existing PFX'
     $tabs.TabPages.AddRange(@($pgBuild, $pgTest))
     $head.Controls.Add($tabs)
 
@@ -1190,21 +1207,21 @@ function Show-Gui {
         return $null
     }
 
-    $rCert = New-Row 'Certificate'  12
-    $rKey  = New-Row 'Private key'  46
-    $rOut  = New-Row 'PFX to write' 150
+    $rCert = New-Row (Get-ToolText 'Zertifikat' 'Certificate')         12
+    $rKey  = New-Row (Get-ToolText 'Privater Schlüssel' 'Private key') 46
+    $rOut  = New-Row (Get-ToolText 'PFX-Zieldatei' 'PFX to write')     150
 
     $lKp = New-Object Windows.Forms.Label
     $lKp.Text = 'Passphrase'; $lKp.Location = New-Object Drawing.Point(12, 84); $lKp.Size = New-Object Drawing.Size(120, 20)
     $tKp = New-Object Windows.Forms.TextBox
     $tKp.Location = New-Object Drawing.Point(136, 80); $tKp.Size = New-Object Drawing.Size(240, 23); $tKp.UseSystemPasswordChar = $true
     $lKpHint = New-Object Windows.Forms.Label
-    $lKpHint.Text = 'only if the key is encrypted'; $lKpHint.ForeColor = 'DimGray'
+    $lKpHint.Text = Get-ToolText 'nur wenn der Schlüssel verschlüsselt ist' 'only if the key is encrypted'; $lKpHint.ForeColor = 'DimGray'
     $lKpHint.Location = New-Object Drawing.Point(384, 84); $lKpHint.Size = New-Object Drawing.Size(300, 20)
     $top.Controls.AddRange(@($lKp, $tKp, $lKpHint))
 
     $lCh = New-Object Windows.Forms.Label
-    $lCh.Text = 'Chain (optional)'; $lCh.Location = New-Object Drawing.Point(12, 116); $lCh.Size = New-Object Drawing.Size(120, 20)
+    $lCh.Text = Get-ToolText 'Kette (optional)' 'Chain (optional)'; $lCh.Location = New-Object Drawing.Point(12, 116); $lCh.Size = New-Object Drawing.Size(120, 20)
     $tCh = New-Object Windows.Forms.TextBox
     $tCh.Location = New-Object Drawing.Point(136, 112); $tCh.Size = New-Object Drawing.Size(600, 23); $tCh.Anchor = 'Top,Left,Right'
     $bCh = New-Object Windows.Forms.Button
@@ -1212,61 +1229,63 @@ function Show-Gui {
     $top.Controls.AddRange(@($lCh, $tCh, $bCh))
 
     $lPp = New-Object Windows.Forms.Label
-    $lPp.Text = 'PFX password'; $lPp.Location = New-Object Drawing.Point(12, 188); $lPp.Size = New-Object Drawing.Size(120, 20)
+    $lPp.Text = Get-ToolText 'PFX-Kennwort' 'PFX password'; $lPp.Location = New-Object Drawing.Point(12, 188); $lPp.Size = New-Object Drawing.Size(120, 20)
     $tPp = New-Object Windows.Forms.TextBox
     $tPp.Location = New-Object Drawing.Point(136, 184); $tPp.Size = New-Object Drawing.Size(240, 23); $tPp.UseSystemPasswordChar = $true
     $lPp2 = New-Object Windows.Forms.Label
-    $lPp2.Text = 'Repeat'; $lPp2.Location = New-Object Drawing.Point(384, 188); $lPp2.Size = New-Object Drawing.Size(80, 20)
+    $lPp2.Text = Get-ToolText 'Wiederholen' 'Repeat'; $lPp2.Location = New-Object Drawing.Point(384, 188); $lPp2.Size = New-Object Drawing.Size(80, 20)
     $tPp2 = New-Object Windows.Forms.TextBox
     $tPp2.Location = New-Object Drawing.Point(470, 184); $tPp2.Size = New-Object Drawing.Size(240, 23); $tPp2.UseSystemPasswordChar = $true
     $top.Controls.AddRange(@($lPp, $tPp, $lPp2, $tPp2))
 
     $cAuto = New-Object Windows.Forms.CheckBox
-    $cAuto.Text = 'Resolve missing chain links automatically (certificate store / AIA download)'
+    $cAuto.Text = Get-ToolText 'Fehlende Kettenglieder automatisch ermitteln (Zertifikatspeicher / AIA-Download)' 'Resolve missing chain links automatically (certificate store / AIA download)'
     $cAuto.Location = New-Object Drawing.Point(136, 216); $cAuto.Size = New-Object Drawing.Size(560, 22); $cAuto.Checked = $true
     $cRoot = New-Object Windows.Forms.CheckBox
-    $cRoot.Text = 'Include the root certificate (rarely needed)'
+    $cRoot.Text = Get-ToolText 'Stammzertifikat mit aufnehmen (selten nötig)' 'Include the root certificate (rarely needed)'
     $cRoot.Location = New-Object Drawing.Point(136, 240); $cRoot.Size = New-Object Drawing.Size(560, 22)
     $top.Controls.AddRange(@($cAuto, $cRoot))
 
     $bRun = New-Object Windows.Forms.Button
-    $bRun.Text = 'Build PFX'; $bRun.Location = New-Object Drawing.Point(136, 266); $bRun.Size = New-Object Drawing.Size(140, 30)
+    $bRun.Text = Get-ToolText 'PFX bauen' 'Build PFX'; $bRun.Location = New-Object Drawing.Point(136, 266); $bRun.Size = New-Object Drawing.Size(140, 30)
     $bCheck = New-Object Windows.Forms.Button
-    $bCheck.Text = 'Check only'; $bCheck.Location = New-Object Drawing.Point(286, 266); $bCheck.Size = New-Object Drawing.Size(110, 30)
+    $bCheck.Text = Get-ToolText 'Nur prüfen' 'Check only'; $bCheck.Location = New-Object Drawing.Point(286, 266); $bCheck.Size = New-Object Drawing.Size(110, 30)
     $top.Controls.AddRange(@($bRun, $bCheck))
 
     # Tab "Check existing PFX"
     $lTest = New-Object Windows.Forms.Label
-    $lTest.Text = 'PFX file'; $lTest.Location = New-Object Drawing.Point(24, 20); $lTest.Size = New-Object Drawing.Size(120, 20)
+    $lTest.Text = Get-ToolText 'PFX-Datei' 'PFX file'; $lTest.Location = New-Object Drawing.Point(24, 20); $lTest.Size = New-Object Drawing.Size(120, 20)
     $tTest = New-Object Windows.Forms.TextBox
     $tTest.Location = New-Object Drawing.Point(148, 16); $tTest.Size = New-Object Drawing.Size(600, 23); $tTest.Anchor = 'Top,Left,Right'
     $bTestFile = New-Object Windows.Forms.Button
     $bTestFile.Text = '...'; $bTestFile.Location = New-Object Drawing.Point(754, 15); $bTestFile.Size = New-Object Drawing.Size(36, 25); $bTestFile.Anchor = 'Top,Right'
     $lTestPw = New-Object Windows.Forms.Label
-    $lTestPw.Text = 'PFX password'; $lTestPw.Location = New-Object Drawing.Point(24, 52); $lTestPw.Size = New-Object Drawing.Size(120, 20)
+    $lTestPw.Text = Get-ToolText 'PFX-Kennwort' 'PFX password'; $lTestPw.Location = New-Object Drawing.Point(24, 52); $lTestPw.Size = New-Object Drawing.Size(120, 20)
     $tTestPw = New-Object Windows.Forms.TextBox
     $tTestPw.Location = New-Object Drawing.Point(148, 48); $tTestPw.Size = New-Object Drawing.Size(240, 23); $tTestPw.UseSystemPasswordChar = $true
     $lDays = New-Object Windows.Forms.Label
-    $lDays.Text = 'Warn within'; $lDays.Location = New-Object Drawing.Point(24, 84); $lDays.Size = New-Object Drawing.Size(120, 20)
+    $lDays.Text = Get-ToolText 'Warnen ab' 'Warn within'; $lDays.Location = New-Object Drawing.Point(24, 84); $lDays.Size = New-Object Drawing.Size(120, 20)
     $nDays = New-Object Windows.Forms.NumericUpDown
     $nDays.Location = New-Object Drawing.Point(148, 80); $nDays.Size = New-Object Drawing.Size(70, 23)
     $nDays.Minimum = 0; $nDays.Maximum = 3650; $nDays.Value = 30
     $lDays2 = New-Object Windows.Forms.Label
-    $lDays2.Text = 'days before it expires'; $lDays2.Location = New-Object Drawing.Point(226, 84); $lDays2.Size = New-Object Drawing.Size(300, 20)
+    $lDays2.Text = Get-ToolText 'Tagen vor Ablauf' 'days before it expires'; $lDays2.Location = New-Object Drawing.Point(226, 84); $lDays2.Size = New-Object Drawing.Size(300, 20)
     $lTestCh = New-Object Windows.Forms.Label
-    $lTestCh.Text = 'Root / chain'; $lTestCh.Location = New-Object Drawing.Point(24, 116); $lTestCh.Size = New-Object Drawing.Size(120, 20)
+    $lTestCh.Text = Get-ToolText 'Stamm / Kette' 'Root / chain'; $lTestCh.Location = New-Object Drawing.Point(24, 116); $lTestCh.Size = New-Object Drawing.Size(120, 20)
     $tTestCh = New-Object Windows.Forms.TextBox
     $tTestCh.Location = New-Object Drawing.Point(148, 112); $tTestCh.Size = New-Object Drawing.Size(600, 23); $tTestCh.Anchor = 'Top,Left,Right'
     $bTestCh = New-Object Windows.Forms.Button
     $bTestCh.Text = '...'; $bTestCh.Location = New-Object Drawing.Point(754, 111); $bTestCh.Size = New-Object Drawing.Size(36, 25); $bTestCh.Anchor = 'Top,Right'
     $lTestChHint = New-Object Windows.Forms.Label
-    $lTestChHint.Text = 'optional: the root of a private CA that this machine does not trust'; $lTestChHint.ForeColor = 'DimGray'
+    $lTestChHint.Text = Get-ToolText 'optional: der Stamm einer privaten CA, der dieser Rechner nicht vertraut' 'optional: the root of a private CA that this machine does not trust'; $lTestChHint.ForeColor = 'DimGray'
     $lTestChHint.Location = New-Object Drawing.Point(148, 138); $lTestChHint.Size = New-Object Drawing.Size(600, 20)
     $bTest = New-Object Windows.Forms.Button
-    $bTest.Text = 'Check PFX'; $bTest.Location = New-Object Drawing.Point(148, 164); $bTest.Size = New-Object Drawing.Size(140, 30)
+    $bTest.Text = Get-ToolText 'PFX prüfen' 'Check PFX'; $bTest.Location = New-Object Drawing.Point(148, 164); $bTest.Size = New-Object Drawing.Size(140, 30)
     $lTestHint = New-Object Windows.Forms.Label
-    $lTestHint.Text = ('Checks private key, key size, validity, Enhanced Key Usage, chain, signature algorithm and whether the ' +
-        'Subject Alternative Name contains the CN. Each point says OK, WARN or ERROR and what to do. The file is only read.')
+    $lTestHint.Text = (Get-ToolText ('Prüft privaten Schlüssel, Schlüssellänge, Gültigkeit, Enhanced Key Usage, Kette, Signaturalgorithmus und ob der ' +
+        'Subject Alternative Name den CN enthält. Jeder Punkt meldet OK, WARN oder ERROR und was zu tun ist. Die Datei wird nur gelesen.') `
+        ('Checks private key, key size, validity, Enhanced Key Usage, chain, signature algorithm and whether the ' +
+        'Subject Alternative Name contains the CN. Each point says OK, WARN or ERROR and what to do. The file is only read.'))
     $lTestHint.ForeColor = 'DimGray'; $lTestHint.Location = New-Object Drawing.Point(148, 204); $lTestHint.Size = New-Object Drawing.Size(640, 60)
     $lTestHint.Anchor = 'Top,Left,Right'
     $pgTest.Controls.AddRange(@($lTest, $tTest, $bTestFile, $lTestPw, $tTestPw, $lDays, $nDays, $lDays2,
@@ -1314,8 +1333,8 @@ function Show-Gui {
     }
     $script:LogSink = { param($m, $l) Add-Log $m $l }
 
-    $fCert = 'Certificates (*.cer;*.crt;*.pem;*.der;*.p7b)|*.cer;*.crt;*.pem;*.der;*.p7b|All files (*.*)|*.*'
-    $fKey  = 'Keys (*.key;*.pem;*.txt)|*.key;*.pem;*.txt|All files (*.*)|*.*'
+    $fCert = Get-ToolText 'Zertifikate (*.cer;*.crt;*.pem;*.der;*.p7b)|*.cer;*.crt;*.pem;*.der;*.p7b|Alle Dateien (*.*)|*.*' 'Certificates (*.cer;*.crt;*.pem;*.der;*.p7b)|*.cer;*.crt;*.pem;*.der;*.p7b|All files (*.*)|*.*'
+    $fKey  = Get-ToolText 'Schlüssel (*.key;*.pem;*.txt)|*.key;*.pem;*.txt|Alle Dateien (*.*)|*.*' 'Keys (*.key;*.pem;*.txt)|*.key;*.pem;*.txt|All files (*.*)|*.*'
     $rCert.Button.Add_Click({
         $p = Select-File -Filter $fCert
         if ($p) {
@@ -1339,7 +1358,7 @@ function Show-Gui {
         if ($p) { $tTestCh.Text = ($p -join '; ') }
     })
     $bTestFile.Add_Click({
-        $p = Select-File -Filter 'PFX (*.pfx;*.p12)|*.pfx;*.p12|All files (*.*)|*.*'
+        $p = Select-File -Filter (Get-ToolText 'PFX (*.pfx;*.p12)|*.pfx;*.p12|Alle Dateien (*.*)|*.*' 'PFX (*.pfx;*.p12)|*.pfx;*.p12|All files (*.*)|*.*')
         if ($p) { $tTest.Text = $p }
     })
 
@@ -1352,18 +1371,18 @@ function Show-Gui {
         $cert = $rCert.Text.Text.Trim(); $key = $rKey.Text.Text.Trim(); $out = $rOut.Text.Text.Trim()
         $testFile = $tTest.Text.Trim().Trim('"')
         if ($Mode -eq 'TestPfx') {
-            if (-not $testFile) { Add-Log 'Please choose the PFX file to check.' 'ERROR'; return }
-        } elseif (-not $cert -or -not $key) { Add-Log 'Please choose a certificate and a private key.' 'ERROR'; return }
+            if (-not $testFile) { Add-Log (Get-ToolText 'Bitte die zu prüfende PFX-Datei wählen.' 'Please choose the PFX file to check.') 'ERROR'; return }
+        } elseif (-not $cert -or -not $key) { Add-Log (Get-ToolText 'Bitte ein Zertifikat und einen privaten Schlüssel wählen.' 'Please choose a certificate and a private key.') 'ERROR'; return }
         if ($Mode -eq 'Build') {
-            if (-not $out) { Add-Log 'Please choose where to write the PFX.' 'ERROR'; return }
-            if ($tPp.Text -ne $tPp2.Text) { Add-Log 'The two PFX passwords do not match.' 'ERROR'; return }
-            if (-not $tPp.Text) { Add-Log 'A PFX without a password can be built, but almost every importer insists on one. Please set it.' 'ERROR'; return }
+            if (-not $out) { Add-Log (Get-ToolText 'Bitte wählen, wohin die PFX geschrieben werden soll.' 'Please choose where to write the PFX.') 'ERROR'; return }
+            if ($tPp.Text -ne $tPp2.Text) { Add-Log (Get-ToolText 'Die beiden PFX-Kennwörter stimmen nicht überein.' 'The two PFX passwords do not match.') 'ERROR'; return }
+            if (-not $tPp.Text) { Add-Log (Get-ToolText 'Eine PFX ohne Kennwort ist baubar, aber fast jeder Import besteht auf einem. Bitte eines setzen.' 'A PFX without a password can be built, but almost every importer insists on one. Please set it.') 'ERROR'; return }
         }
         # The save dialog asks before overwriting; a typed path gets the same question here.
         $overwrite = $false
         if ($Mode -eq 'Build' -and (Test-Path -LiteralPath $out -PathType Leaf)) {
-            $answer = [Windows.Forms.MessageBox]::Show("$out already exists. Overwrite it?", 'Build a PFX file', 'YesNo', 'Warning', 'Button2')
-            if ($answer -ne 'Yes') { Add-Log 'Not overwritten - choose another file name.' 'INFO'; return }
+            $answer = [Windows.Forms.MessageBox]::Show((Get-ToolText "Die Datei $out ist bereits vorhanden. Überschreiben?" "$out already exists. Overwrite it?"), (Get-ToolText 'PFX-Datei bauen' 'Build a PFX file'), 'YesNo', 'Warning', 'Button2')
+            if ($answer -ne 'Yes') { Add-Log (Get-ToolText 'Nicht überschrieben - bitte einen anderen Dateinamen wählen.' 'Not overwritten - choose another file name.') 'INFO'; return }
             $overwrite = $true
         }
         $testChain = @()
@@ -1371,7 +1390,7 @@ function Show-Gui {
 
         $script:Busy = $true
         $script:BtnRun.Enabled = $false; $script:BtnCheck.Enabled = $false; $script:BtnTest.Enabled = $false
-        $script:LblState.Text = switch ($Mode) { 'Build' { 'Building the PFX ...' } 'Check' { 'Checking ...' } default { 'Checking the PFX ...' } }
+        $script:LblState.Text = switch ($Mode) { 'Build' { Get-ToolText 'PFX wird gebaut ...' 'Building the PFX ...' } 'Check' { Get-ToolText 'Prüfung läuft ...' 'Checking ...' } default { Get-ToolText 'PFX wird geprüft ...' 'Checking the PFX ...' } }
 
         $chainFiles = @()
         if ($tCh.Text.Trim()) { $chainFiles = @($tCh.Text -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
@@ -1451,25 +1470,25 @@ function Show-Gui {
                 foreach ($m in $r.Messages) { Add-Log $m[0] $m[1] }
                 if ($r.Error) {
                     Add-Log $r.Error 'ERROR'
-                    $script:LblState.Text = 'Failed'
+                    $script:LblState.Text = Get-ToolText 'Fehlgeschlagen' 'Failed'
                 } elseif ($r.Result -and $r.Result.PSObject.Properties['Results']) {
                     $script:LblState.Text = switch ($r.Result.Status) {
-                        'ERROR' { 'PFX checked: not usable as it is (see ERROR)' }
-                        'WARN'  { 'PFX checked: usable, with warnings' }
-                        default { 'PFX checked: everything fine' }
+                        'ERROR' { Get-ToolText 'PFX geprüft: so nicht verwendbar (siehe ERROR)' 'PFX checked: not usable as it is (see ERROR)' }
+                        'WARN'  { Get-ToolText 'PFX geprüft: verwendbar, mit Warnungen' 'PFX checked: usable, with warnings' }
+                        default { Get-ToolText 'PFX geprüft: alles in Ordnung' 'PFX checked: everything fine' }
                     }
                 } elseif ($r.Result) {
                     Add-Log '' 'INFO'
-                    Add-Log 'Done. The PFX is ready at:' 'STEP'
+                    Add-Log (Get-ToolText 'Fertig. Die PFX liegt bereit unter:' 'Done. The PFX is ready at:') 'STEP'
                     Add-Log "  $($r.Result.Path)" 'INFO'
-                    Add-Log "  Thumbprint $($r.Result.Thumbprint), valid to $($r.Result.NotAfter.ToString('yyyy-MM-dd'))" 'INFO'
-                    $script:LblState.Text = 'PFX created'
+                    Add-Log "  Thumbprint $($r.Result.Thumbprint), $(Get-ToolText 'gültig bis' 'valid to') $($r.Result.NotAfter.ToString('yyyy-MM-dd'))" 'INFO'
+                    $script:LblState.Text = Get-ToolText 'PFX erstellt' 'PFX created'
                 } else {
-                    $script:LblState.Text = 'Check finished'
+                    $script:LblState.Text = Get-ToolText 'Prüfung abgeschlossen' 'Check finished'
                 }
             } catch {
-                Add-Log "Unexpected error: $($_.Exception.Message)" 'ERROR'
-                $script:LblState.Text = 'Failed'
+                Add-Log ((Get-ToolText 'Unerwarteter Fehler: ' 'Unexpected error: ') + $_.Exception.Message) 'ERROR'
+                $script:LblState.Text = Get-ToolText 'Fehlgeschlagen' 'Failed'
             } finally {
                 $script:JobPs.Dispose(); $script:JobRs.Close(); $script:JobRs.Dispose()
                 $script:Busy = $false
@@ -1484,10 +1503,10 @@ function Show-Gui {
     $bCheck.Add_Click({ Invoke-Work -Mode Check })
     $bTest.Add_Click({ Invoke-Work -Mode TestPfx })
 
-    Add-Log "PFX builder $script:Version - no external dependencies, Windows built-ins only." 'STEP'
-    Add-Log 'Choose a certificate and its private key, set a password for the PFX, then "Build PFX".' 'INFO'
-    Add-Log '"Check only" tells you up front whether key and certificate match, whether the chain is complete and whether the SAN contains the CN.' 'INFO'
-    Add-Log 'Tab "Check existing PFX" checks a PFX you already have.' 'INFO'
+    Add-Log (Get-ToolText "PFX-Baukasten $script:Version - keine externen Abhängigkeiten, nur Windows-Bordmittel." "PFX builder $script:Version - no external dependencies, Windows built-ins only.") 'STEP'
+    Add-Log (Get-ToolText 'Zertifikat und privaten Schlüssel wählen, ein Kennwort für die PFX setzen, dann "PFX bauen".' 'Choose a certificate and its private key, set a password for the PFX, then "Build PFX".') 'INFO'
+    Add-Log (Get-ToolText '"Nur prüfen" sagt vorab, ob Schlüssel und Zertifikat zusammenpassen, ob die Kette vollständig ist und ob der SAN den CN enthält.' '"Check only" tells you up front whether key and certificate match, whether the chain is complete and whether the SAN contains the CN.') 'INFO'
+    Add-Log (Get-ToolText 'Reiter "Vorhandene PFX prüfen" prüft eine PFX, die du schon hast.' 'Tab "Check existing PFX" checks a PFX you already have.') 'INFO'
 
     [void]$f.ShowDialog()
     $script:LogSink = $null
@@ -1497,11 +1516,12 @@ function Show-Gui {
 # ----------------------------------------------------------------- Entry point
 # Exit code: 0 done (check: OK), 2 check found WARN, 1 check found ERROR or the run was aborted -
 # also with powershell.exe -File, where an exception alone would not say so reliably.
+try { $Host.UI.RawUI.WindowTitle = (Get-ToolText 'PFX-Datei bauen' 'Build a PFX file') + " $script:Version  -  https://blog.zarenko.net" } catch { }
 $exitCode = 0
 try {
     if ($PSCmdlet.ParameterSetName -eq 'Test') {
         if (-not $PSBoundParameters.ContainsKey('PfxPassword') -and (Test-ToolInteractive)) {
-            $PfxPassword = Read-Host -AsSecureString 'PFX password (Enter if it has none)'
+            $PfxPassword = Read-Host -AsSecureString (Get-ToolText 'PFX-Kennwort (Enter, falls keines)' 'PFX password (Enter if it has none)')
         }
         $extra = @()
         foreach ($p in $ChainPath) { if ($p) { $extra += @(Import-Certificates -Path $p) } }

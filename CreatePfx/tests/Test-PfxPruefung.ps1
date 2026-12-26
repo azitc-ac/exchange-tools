@@ -371,6 +371,28 @@ try {
     $aus = & $exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $skript -CertPath (Join-Path $arbeit 'gut.crt') -KeyPath (Join-Path $arbeit 'gut.key') -OutPath $nopw -NoAutoChain 2>&1 | Out-String
     Check "[Kennwort] [NoAutoChain] -File ohne -PfxPassword, mit -NoAutoChain: Exit 1, keine Datei, Meldung zum Kennwort ($LASTEXITCODE)" ($LASTEXITCODE -eq 1 -and
         -not (Test-Path $nopw) -and $aus -match 'No PFX password')
+    # --- 20. Sprache: Anzeige zweisprachig, Daten stabil [Sprache]
+    #     Rückbau-Gegenprobe: baut man Get-ToolText auf "immer Englisch" zurück oder entfernt die
+    #     Sprachwahl, schlagen die de-Prüfpunkte fehl.
+    Check '[Sprache] Windows-Deutsch -> de' ((Resolve-ToolLanguage 'de-DE') -eq 'de' -and (Resolve-ToolLanguage 'de') -eq 'de')
+    Check '[Sprache] alles andere -> en' ((Resolve-ToolLanguage 'en-US') -eq 'en' -and (Resolve-ToolLanguage 'fr-FR') -eq 'en')
+    $script:ToolLanguage = 'de'
+    Check '[Sprache] de: Get-ToolText nimmt den deutschen Text' ((Get-ToolText 'Zertifikat' 'Certificate') -eq 'Zertifikat')
+    $script:ToolLanguage = 'en'
+    Check '[Sprache] en: Get-ToolText nimmt den englischen Text' ((Get-ToolText 'Zertifikat' 'Certificate') -eq 'Certificate')
+    # Die interaktive Kennwortabfrage folgt der Sprache (Anzeige); das Protokoll und die Prüftexte nicht (Daten).
+    $script:ToolLanguage = 'de'
+    $script:Prompts = New-Object Collections.ArrayList
+    function Read-Host { param($Prompt, [switch]$AsSecureString) [void]$script:Prompts.Add($Prompt); ConvertTo-SecureString 'gleich' -AsPlainText -Force }
+    $null = Get-NewPfxPassword -Given $false -Interactive $true
+    Remove-Item function:Read-Host
+    Check '[Sprache] de: Kennwortabfrage erscheint deutsch' (@($script:Prompts | Where-Object { $_ -match 'Kennwort für die neue PFX' }).Count -ge 1)
+    $script:ToolLanguage = 'en'
+    $script:Prompts = New-Object Collections.ArrayList
+    function Read-Host { param($Prompt, [switch]$AsSecureString) [void]$script:Prompts.Add($Prompt); ConvertTo-SecureString 'gleich' -AsPlainText -Force }
+    $null = Get-NewPfxPassword -Given $false -Interactive $true
+    Remove-Item function:Read-Host
+    Check '[Sprache] en: Kennwortabfrage erscheint englisch' (@($script:Prompts | Where-Object { $_ -match 'Password for the new PFX' }).Count -ge 1)
 } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }

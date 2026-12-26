@@ -6,14 +6,10 @@
     Bundle       = $true
     Notes        = 'Läuft mit Windows PowerShell 5.1 oder PowerShell 7, braucht weder Exchange noch OpenSSL. Das Fenster braucht Windows.'
     # Neu in dieser Version; erscheint in den Release-Notizen. Mit jeder Version neu schreiben.
-    ChangesVersion = '1.2.0'
+    ChangesVersion = '1.3.0'
     Changes      = @(
-        'Neu: -TestPfx bzw. Reiter "Check existing PFX" prüft eine vorhandene PFX: Schlüssel, Schlüssellänge, Ablauf, EKU, Kette, SHA1 und SAN, je Punkt OK, WARN oder ERROR mit Abhilfe. Exit-Code 0 OK, 2 WARN, 1 ERROR oder Abbruch.'
-        'Fehlt der SAN oder steht der CN nicht darin, warnt das Werkzeug deutlich, auch beim Erzeugen und bei "Check only". Steht *.domain.tld ohne domain.tld im SAN, kommt ein Hinweis.'
-        'Ohne -PfxPassword fragt das Werkzeug zweimal nach und bricht ohne Bediener ab, statt eine PFX ohne Kennwort zu schreiben. Eine vorhandene Zieldatei ersetzt es nur mit -Force.'
-        'Relative Pfade gelten ab dem aktuellen PowerShell-Ordner. PEM-codierte .p7b werden gelesen. Erzeugen geht auch unter PowerShell 7.'
-        'Die Kettenmeldung unterscheidet ein fehlendes Zwischenzertifikat von einem hier unbekannten Stamm; beim Prüfen nimmt -ChainPath den Stamm einer privaten CA an.'
-        'Neu -NoAutoChain, auch mit -File nutzbar. Klare Meldungen bei EC-Schlüsseln und fehlender Passphrase (-KeyPassword). Get-Help beschreibt jeden Parameter.'
-        'Hinweis zur Verwendung als SMTP-Zertifikat gegenüber Exchange Online (TlsCertificateName, TlsSenderCertificateName).'
+        'Das Fenster und die interaktiven Abfragen erscheinen auf Deutsch oder Englisch, je nach Anzeigesprache von Windows; die Titelzeile nennt blog.zarenko.net.'
+        'Die Prüfergebnisse, das Protokoll und die Exit-Codes bleiben in jeder Sprache gleich, damit Skripte und Auswertungen unverändert weiterlaufen.'
+        'Es ist nichts zu tun; die Sprache wird beim Start automatisch gewählt.'
     )
 }
