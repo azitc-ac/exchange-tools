@@ -31,6 +31,11 @@ foreach ($t in @(
 }
 $text = $text.Replace('Get-ChildItem Cert:\LocalMachine\My -ErrorAction SilentlyContinue', '$global:Zertifikate')
 $text = $text.Replace('| Out-Host', '| Out-String -Width 300 | Write-Host')
+# Die Sprache haengt sonst an der Windows-Anzeigesprache - fuer feste Erwartungen umschaltbar machen.
+$sprachZeile = '$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq ''de'') { ''de'' } else { ''en'' })'
+if (-not $text.Contains($sprachZeile)) { throw 'Sprachzeile nicht gefunden' }
+$text = $text.Replace($sprachZeile, '$script:ToolLanguage = $(if ($global:TestSprache) { $global:TestSprache } else { ''en'' })')
+$global:TestSprache = 'en'
 $ordner = Join-Path ([IO.Path]::GetTempPath()) ('hfb-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 [void](New-Item -ItemType Directory (Join-Path $ordner 'Logging\Ews'))
 $kopie = Join-Path $ordner 'kopie.ps1'
@@ -93,6 +98,17 @@ try {
     Pruefe 'übrige Ergebnisse bleiben, Log als SKIP'        ($r.Code -eq 0 -and $r.Text -match '6 OK\s+EvoSts' -and $r.Text -match '8 SKIP\s+EWS log errors' -and $r.Text -match 'run the shell as administrator')
     $r = Lauf @() $false
     Pruefe 'lesbares Log wird ausgewertet'                  ($r.Text -match '8 OK\s+EWS log errors')
+
+    '--- Zweisprachigkeit ---'
+    # Die Pruefpunkte oben liefen unter 'en'. Hier belegt 'de', dass Ausgabe und Ergebniszeile
+    # mitwechseln: deutscher Text da, englischer weg. Bei Rueckbau (Texte nicht in Get-ToolText)
+    # bliebe unter 'de' das Englische stehen -> der deutsche -match schlaegt fehl.
+    $global:TestSprache = 'de'
+    $r = Lauf @() $false
+    Pruefe 'Deutsch: Ergebniszeile und Beschriftung wechseln mit' (
+        $r.Text -match 'ERGEBNIS: kein Fehlschlag' -and $r.Text -notmatch 'RESULT: no failure' -and
+        $r.Text -match 'Hybrid-Frei/Gebucht-Prüfung' -and $r.Text -match 'Ziel ist ein Remote-Postfach')
+    $global:TestSprache = 'en'
 } finally {
     $env:ExchangeInstallPath = $alt
     Remove-Item -LiteralPath $ordner -Recurse -Force

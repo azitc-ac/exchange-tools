@@ -9,6 +9,12 @@ $hier = if ($PSScriptRoot) { $PSScriptRoot }
         else { (Get-Location).Path }
 if (-not $Skript) { $Skript = Join-Path (Split-Path $hier -Parent) 'Test-HybridFreeBusy.ps1' }
 
+# Der Prolog mit Get-ToolText wird hier nicht geladen, die per AST herausgeloesten Funktionen
+# rufen es aber auf. Deshalb dieselbe Zweisprachigkeits-Attrappe wie im Prolog, umschaltbar
+# ueber $script:TestLang. Vorgabe 'en', damit die bestehenden (englischen) Erwartungen greifen.
+$script:TestLang = 'en'
+function Get-ToolText([string]$De, [string]$En) { if ($script:TestLang -eq 'en') { $En } else { $De } }
+
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Skript, [ref]$null, [ref]$null)
 $fns = 'New-CheckResult', 'ConvertTo-ExchangeBuild', 'Get-DedicatedAppMinBuild', 'Test-ServerBuild',
        'Get-TenantRoutingDomain', 'Test-RemoteRouting', 'Test-IntraOrgConnector', 'Test-DedicatedAppOverride',
@@ -229,6 +235,22 @@ $ews = @((Datei 'Ews_2026122302-1.LOG' '2026-12-23T01:00'), (Datei 'Ews_20261223
 T 'Name entscheidet, nicht die Zeit'  (@(Get-NewestLog $ews 3 | ForEach-Object Name) -join ' ') 'Ews_2026122301-2.LOG Ews_2026122301-10.LOG Ews_2026122302-1.LOG'
 T 'keine Datei: leer'                 @(Get-NewestLog @() 3).Count 0
 T 'Skript nutzt die Auswahl'          ([IO.File]::ReadAllText($Skript) -match 'Sort-Object LastWriteTime') $false
+
+Write-Output "`n######## Zweisprachigkeit ########"
+# Die bestehenden Pruefpunkte oben laufen unter 'en'. Hier belegt der Wechsel auf 'de', dass
+# die Findings mit der Anzeigesprache wechseln (deutscher Text da, englischer weg), und 'en'
+# liefert weiter das Englische. Bei Rueckbau (Text nicht in Get-ToolText gewrappt) bleibt unter
+# 'de' das Englische stehen, der deutsche -match schlaegt fehl - der Pruefpunkt wird rot.
+$script:TestLang = 'de'
+$deFb = Test-IntraOrgConnector @() ''
+T 'de: Finding auf Deutsch'           ($deFb.Finding -match 'Abfragen fallen auf die Organisationsbeziehung') $true
+T 'de: kein englischer Text'          ($deFb.Finding -match 'lookups fall back') $false
+$deBuild = @(Test-ServerBuild @((Srv 'EX1' '15.2.2562.17' '15.2.2562.17')))[0]
+T 'de: Build-Finding deutsch'         ($deBuild.Finding -match 'nur EWS-Weg') $true
+$script:TestLang = 'en'
+$enFb = Test-IntraOrgConnector @() ''
+T 'en: Finding wieder Englisch'       ($enFb.Finding -match 'lookups fall back to the organization relationship') $true
+T 'en: kein deutscher Text'           ($enFb.Finding -match 'Abfragen fallen auf') $false
 
 Write-Output "`n######## Exitcode ########"
 T 'ohne FAIL: 0'                      (Get-OverallExitCode @((New-CheckResult 1 'a' 'WARN' 'x'), (New-CheckResult 2 'b' 'OK' 'y'))) 0

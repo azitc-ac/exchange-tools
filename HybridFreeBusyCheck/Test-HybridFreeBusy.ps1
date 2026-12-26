@@ -68,7 +68,7 @@ param(
     [switch]$PassThru
 )
 
-$script:Version = '1.2.0'
+$script:Version = '1.3.0'
 $ErrorActionPreference = 'Stop'
 # Keep the window open after "Run with PowerShell", so that the reason can be read.
 trap { Write-Host "$_" -ForegroundColor Red; Wait-ToolWindow; break }
@@ -77,7 +77,8 @@ trap { Write-Host "$_" -ForegroundColor Red; Wait-ToolWindow; break }
 # und wird von build/Sync-Prolog.ps1 gepflegt - nicht von Hand aendern.
 $script:RequiredCmdlets = @('Get-ExchangeServer', 'Get-IntraOrganizationConnector', 'Get-SettingOverride', 'Get-AuthServer', 'Get-AuthConfig')
 $script:ToolIsGui       = $false
-$script:ToolLanguage = 'en'
+# Sprache automatisch nach der Windows-Anzeigesprache (de sonst en)
+$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'de') { 'de' } else { 'en' })
 # <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
 #                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
 # Erwartet davor gesetzt:
@@ -321,28 +322,30 @@ function Test-ServerBuild {
     # FileBuild comes from ExSetup.exe on this server; AdminDisplayVersion does not include
     # hotfix updates, so a low DisplayBuild alone is only a warning.
     param([object[]]$Servers)
+    $fixExSetup = Get-ToolText 'ExSetup.exe auf diesem Server prüfen: (Get-Command ExSetup.exe).FileVersionInfo.ProductVersion' `
+                               'Check ExSetup.exe on that server: (Get-Command ExSetup.exe).FileVersionInfo.ProductVersion'
     foreach ($s in $Servers) {
         if (-not $s.FileBuild -and -not $s.DisplayBuild) {
-            New-CheckResult 4 "Build $($s.Name)" 'WARN' 'Build could not be read' 'Check ExSetup.exe on that server: (Get-Command ExSetup.exe).FileVersionInfo.ProductVersion'
+            New-CheckResult 4 "Build $($s.Name)" 'WARN' (Get-ToolText 'Build nicht lesbar' 'Build could not be read') $fixExSetup
             continue
         }
         $build  = if ($s.FileBuild) { [version]$s.FileBuild } else { [version]$s.DisplayBuild }
         $source = if ($s.FileBuild) { 'ExSetup.exe' } else { 'AdminDisplayVersion' }
         $min    = Get-DedicatedAppMinBuild $build
-        $graph  = if ($build -ge $script:GraphMinBuild) { 'Graph route supported' } else { 'EWS route only (Graph needs 15.2.2562.41)' }
+        $graph  = if ($build -ge $script:GraphMinBuild) { Get-ToolText 'Graph-Weg unterstützt' 'Graph route supported' } else { Get-ToolText 'nur EWS-Weg (Graph braucht 15.2.2562.41)' 'EWS route only (Graph needs 15.2.2562.41)' }
         $check  = "Build $($s.Name)"
         if (-not $min) {
             if ($s.FileBuild) {
-                New-CheckResult 4 $check 'FAIL' "$build ($source) cannot use the dedicated hybrid app" 'Update to a supported build: SE, 2019 CU14/CU15 or 2016 CU23 with the April 2025 HU or later.'
+                New-CheckResult 4 $check 'FAIL' (Get-ToolText "$build ($source) kann die dedizierte Hybrid-App nicht nutzen" "$build ($source) cannot use the dedicated hybrid app") (Get-ToolText 'Auf einen unterstützten Build aktualisieren: SE, 2019 CU14/CU15 oder 2016 CU23 mit dem April-2025-HU oder neuer.' 'Update to a supported build: SE, 2019 CU14/CU15 or 2016 CU23 with the April 2025 HU or later.')
             } else {
-                New-CheckResult 4 $check 'WARN' "$build ($source) is not a known dedicated-app build line" 'AdminDisplayVersion does not show hotfix updates - check ExSetup.exe on that server: (Get-Command ExSetup.exe).FileVersionInfo.ProductVersion'
+                New-CheckResult 4 $check 'WARN' (Get-ToolText "$build ($source) ist keine bekannte Build-Linie der dedizierten App" "$build ($source) is not a known dedicated-app build line") (Get-ToolText 'AdminDisplayVersion zeigt keine Hotfix-Updates - ExSetup.exe auf diesem Server prüfen: (Get-Command ExSetup.exe).FileVersionInfo.ProductVersion' 'AdminDisplayVersion does not show hotfix updates - check ExSetup.exe on that server: (Get-Command ExSetup.exe).FileVersionInfo.ProductVersion')
             }
         } elseif ($build -ge $min) {
-            New-CheckResult 4 $check 'OK' "$build ($source) - dedicated app supported, $graph"
+            New-CheckResult 4 $check 'OK' (Get-ToolText "$build ($source) - dedizierte App unterstützt, $graph" "$build ($source) - dedicated app supported, $graph")
         } elseif ($s.FileBuild) {
-            New-CheckResult 4 $check 'FAIL' "$build ($source) is below $min - the shared service principal is blocked since 31 Oct 2025" "Install the hotfix update that brings the server to $min or later."
+            New-CheckResult 4 $check 'FAIL' (Get-ToolText "$build ($source) liegt unter $min - der gemeinsame Dienstprinzipal ist seit 31.10.2025 gesperrt" "$build ($source) is below $min - the shared service principal is blocked since 31 Oct 2025") (Get-ToolText "Installiere das Hotfix-Update, das den Server auf $min oder neuer bringt." "Install the hotfix update that brings the server to $min or later.")
         } else {
-            New-CheckResult 4 $check 'WARN' "$build ($source) is below $min, but AdminDisplayVersion does not show hotfix updates" 'Check ExSetup.exe on that server: (Get-Command ExSetup.exe).FileVersionInfo.ProductVersion'
+            New-CheckResult 4 $check 'WARN' (Get-ToolText "$build ($source) liegt unter $min, aber AdminDisplayVersion zeigt keine Hotfix-Updates" "$build ($source) is below $min, but AdminDisplayVersion does not show hotfix updates") $fixExSetup
         }
     }
 }
@@ -357,15 +360,16 @@ function Get-TenantRoutingDomain {
 function Test-RemoteRouting {
     # Step 2. $Recipient: Get-RemoteMailbox output (RemoteRoutingAddress) or $null.
     param($Recipient, [string]$Address)
-    if (-not $Address) { return New-CheckResult 2 'Target is a remote mailbox' 'SKIP' 'Pass -ExoMailbox to check the target object.' }
+    $check = Get-ToolText 'Ziel ist ein Remote-Postfach' 'Target is a remote mailbox'
+    if (-not $Address) { return New-CheckResult 2 $check 'SKIP' (Get-ToolText 'Gib -ExoMailbox an, um das Zielobjekt zu prüfen.' 'Pass -ExoMailbox to check the target object.') }
     if (-not $Recipient) {
-        return New-CheckResult 2 'Target is a remote mailbox' 'FAIL' "$Address is not a remote mailbox on-premises" 'Free/busy for a cloud mailbox needs an on-premises remote mailbox object (Enable-RemoteMailbox / directory sync).'
+        return New-CheckResult 2 $check 'FAIL' (Get-ToolText "$Address ist on-premises kein Remote-Postfach" "$Address is not a remote mailbox on-premises") (Get-ToolText 'Frei/Gebucht für ein Cloud-Postfach braucht ein on-premises Remote-Postfach-Objekt (Enable-RemoteMailbox / Verzeichnissynchronisierung).' 'Free/busy for a cloud mailbox needs an on-premises remote mailbox object (Enable-RemoteMailbox / directory sync).')
     }
     $rra = "$($Recipient.RemoteRoutingAddress)" -replace '^(?i)smtp:', ''
     if ($rra -match '@[^@]+\.mail\.onmicrosoft\.com$') {
-        New-CheckResult 2 'Target is a remote mailbox' 'OK' "$Address routes to $rra"
+        New-CheckResult 2 $check 'OK' (Get-ToolText "$Address leitet nach $rra" "$Address routes to $rra")
     } else {
-        New-CheckResult 2 'Target is a remote mailbox' 'FAIL' "$Address routes to '$rra', not to <tenant>.mail.onmicrosoft.com" "Set-RemoteMailbox '$Address' -RemoteRoutingAddress <alias>@<tenant>.mail.onmicrosoft.com"
+        New-CheckResult 2 $check 'FAIL' (Get-ToolText "$Address leitet nach '$rra', nicht nach <tenant>.mail.onmicrosoft.com" "$Address routes to '$rra', not to <tenant>.mail.onmicrosoft.com") "Set-RemoteMailbox '$Address' -RemoteRoutingAddress <alias>@<tenant>.mail.onmicrosoft.com"
     }
 }
 
@@ -376,11 +380,11 @@ function Test-IntraOrgConnector {
     $check = 'IntraOrganizationConnector'
     $all = @($Connectors | Where-Object { $_ })
     if (-not $all) {
-        return New-CheckResult 3 $check 'FAIL' 'No IntraOrganizationConnector - lookups fall back to the organization relationship (DAuth), which no longer reaches Exchange Online' 'Run the Hybrid Configuration Wizard with "OAuth, Intra Organization Connector and Organization Relationship".'
+        return New-CheckResult 3 $check 'FAIL' (Get-ToolText 'Kein IntraOrganizationConnector - Abfragen fallen auf die Organisationsbeziehung (DAuth) zurück, die Exchange Online nicht mehr erreicht' 'No IntraOrganizationConnector - lookups fall back to the organization relationship (DAuth), which no longer reaches Exchange Online') (Get-ToolText 'Den Hybrid Configuration Wizard mit "OAuth, Intra Organization Connector and Organization Relationship" ausführen.' 'Run the Hybrid Configuration Wizard with "OAuth, Intra Organization Connector and Organization Relationship".')
     }
     $enabled = @($all | Where-Object { "$($_.Enabled)" -eq 'True' })
     if (-not $enabled) {
-        return New-CheckResult 3 $check 'FAIL' "Connector(s) disabled: $(@($all.Name) -join ', ')" "Set-IntraOrganizationConnector '$($all[0].Name)' -Enabled `$true"
+        return New-CheckResult 3 $check 'FAIL' (Get-ToolText "Connector(s) deaktiviert: $(@($all.Name) -join ', ')" "Connector(s) disabled: $(@($all.Name) -join ', ')") "Set-IntraOrganizationConnector '$($all[0].Name)' -Enabled `$true"
     }
     $want = if ($RoutingDomain) { $RoutingDomain } else { $null }
     $hit = @($enabled | Where-Object {
@@ -389,10 +393,12 @@ function Test-IntraOrgConnector {
     })
     if ($hit) {
         $c = $hit[0]
-        New-CheckResult 3 $check 'OK' ("'{0}' enabled for {1}, discovery {2}" -f $c.Name, ((@($c.TargetAddressDomains) | ForEach-Object { "$_" }) -join ', '), $c.DiscoveryEndpoint)
+        New-CheckResult 3 $check 'OK' (Get-ToolText `
+            ("'{0}' aktiviert für {1}, Discovery {2}" -f $c.Name, ((@($c.TargetAddressDomains) | ForEach-Object { "$_" }) -join ', '), $c.DiscoveryEndpoint) `
+            ("'{0}' enabled for {1}, discovery {2}" -f $c.Name, ((@($c.TargetAddressDomains) | ForEach-Object { "$_" }) -join ', '), $c.DiscoveryEndpoint))
     } else {
         $missing = if ($want) { $want } else { '<tenant>.mail.onmicrosoft.com' }
-        New-CheckResult 3 $check 'FAIL' "No enabled connector lists $missing" "Set-IntraOrganizationConnector '$($enabled[0].Name)' -TargetAddressDomains @{Add='$missing'}"
+        New-CheckResult 3 $check 'FAIL' (Get-ToolText "Kein aktivierter Connector führt $missing" "No enabled connector lists $missing") "Set-IntraOrganizationConnector '$($enabled[0].Name)' -TargetAddressDomains @{Add='$missing'}"
     }
 }
 
@@ -400,47 +406,47 @@ function Test-DedicatedAppOverride {
     # Step 5. $Overrides: Get-SettingOverride output. Matched by section, never by name:
     # the name is free text and differs between HCW, script and hand-made overrides.
     param([object[]]$Overrides, [datetime]$Now = (Get-Date))
-    $check = 'Dedicated hybrid app enabled'
+    $check = Get-ToolText 'Dedizierte Hybrid-App aktiviert' 'Dedicated hybrid app enabled'
     $ov = @($Overrides | Where-Object { "$($_.SectionName)" -eq 'ExchangeOnpremAsThirdPartyAppId' })
     $enable = 'New-SettingOverride -Name "EnableExchangeHybrid3PAppFeature" -Component Global -Section ExchangeOnpremAsThirdPartyAppId -Parameters @("Enabled=true") -Reason "Enable dedicated Exchange hybrid app"; Get-ExchangeDiagnosticInfo -Process Microsoft.Exchange.Directory.TopologyService -Component VariantConfiguration -Argument Refresh'
     if (-not $ov) {
-        return New-CheckResult 5 $check 'FAIL' 'No setting override for section ExchangeOnpremAsThirdPartyAppId - Exchange still uses the shared service principal (blocked since 31 Oct 2025). HCW creates the app but does not enable it.' $enable
+        return New-CheckResult 5 $check 'FAIL' (Get-ToolText 'Kein Setting-Override für die Sektion ExchangeOnpremAsThirdPartyAppId - Exchange nutzt weiter den gemeinsamen Dienstprinzipal (seit 31.10.2025 gesperrt). HCW legt die App an, aktiviert sie aber nicht.' 'No setting override for section ExchangeOnpremAsThirdPartyAppId - Exchange still uses the shared service principal (blocked since 31 Oct 2025). HCW creates the app but does not enable it.') $enable
     }
     $on = @($ov | Where-Object { @($_.Parameters | ForEach-Object { "$_" }) -match '^\s*Enabled\s*=\s*true\s*$' })
     if (-not $on) {
-        return New-CheckResult 5 $check 'FAIL' "Override '$($ov[0].Name)' exists but is not Enabled=true" "Set-SettingOverride '$($ov[0].Name)' -Parameters @('Enabled=true'), then refresh VariantConfiguration."
+        return New-CheckResult 5 $check 'FAIL' (Get-ToolText "Override '$($ov[0].Name)' ist vorhanden, aber nicht Enabled=true" "Override '$($ov[0].Name)' exists but is not Enabled=true") (Get-ToolText "Set-SettingOverride '$($ov[0].Name)' -Parameters @('Enabled=true'), danach VariantConfiguration aktualisieren." "Set-SettingOverride '$($ov[0].Name)' -Parameters @('Enabled=true'), then refresh VariantConfiguration.")
     }
     $o = $on[0]
     $scope = @($o.Server | Where-Object { "$_" })
     if ($scope) {
-        return New-CheckResult 5 $check 'WARN' "Override '$($o.Name)' applies only to: $($scope -join ', ')" 'Other servers still use the shared service principal - create the override without -Server.'
+        return New-CheckResult 5 $check 'WARN' (Get-ToolText "Override '$($o.Name)' gilt nur für: $($scope -join ', ')" "Override '$($o.Name)' applies only to: $($scope -join ', ')") (Get-ToolText 'Andere Server nutzen weiter den gemeinsamen Dienstprinzipal - den Override ohne -Server anlegen.' 'Other servers still use the shared service principal - create the override without -Server.')
     }
     if ($o.WhenChanged -and ($Now - [datetime]$o.WhenChanged).TotalMinutes -lt 60) {
         $min = [int]($Now - [datetime]$o.WhenChanged).TotalMinutes
-        return New-CheckResult 5 $check 'WARN' "Override '$($o.Name)' enabled, but changed only $min minute(s) ago" 'Exchange can take up to 60 minutes to pick it up. Refresh VariantConfiguration, recycle MSExchangeServicesAppPool, test again later.'
+        return New-CheckResult 5 $check 'WARN' (Get-ToolText "Override '$($o.Name)' aktiviert, aber erst vor $min Minute(n) geändert" "Override '$($o.Name)' enabled, but changed only $min minute(s) ago") (Get-ToolText 'Exchange kann bis zu 60 Minuten brauchen, um ihn zu übernehmen. VariantConfiguration aktualisieren, MSExchangeServicesAppPool neu starten, später erneut testen.' 'Exchange can take up to 60 minutes to pick it up. Refresh VariantConfiguration, recycle MSExchangeServicesAppPool, test again later.')
     }
-    New-CheckResult 5 $check 'OK' "Override '$($o.Name)' enabled organization-wide"
+    New-CheckResult 5 $check 'OK' (Get-ToolText "Override '$($o.Name)' organisationsweit aktiviert" "Override '$($o.Name)' enabled organization-wide")
 }
 
 function Test-AuthServerAppId {
     # Step 6. $AuthServers: Get-AuthServer output. Returns the result rows; the app IDs found
     # are in the Finding text and also returned by Get-DedicatedAppId.
     param([object[]]$AuthServers)
-    $check = 'EvoSts auth server app ID'
+    $check = Get-ToolText 'App-ID des EvoSts-AuthServers' 'EvoSts auth server app ID'
     $evo = @($AuthServers | Where-Object { "$($_.Name)" -like '*EvoSts*' })
     if (-not $evo) {
-        return New-CheckResult 6 $check 'FAIL' 'No EvoSts auth server - hybrid OAuth is not configured' 'Run the Hybrid Configuration Wizard (OAuth), then ConfigureExchangeHybridApplication.ps1.'
+        return New-CheckResult 6 $check 'FAIL' (Get-ToolText 'Kein EvoSts-AuthServer - Hybrid-OAuth ist nicht konfiguriert' 'No EvoSts auth server - hybrid OAuth is not configured') (Get-ToolText 'Den Hybrid Configuration Wizard (OAuth) ausführen, danach ConfigureExchangeHybridApplication.ps1.' 'Run the Hybrid Configuration Wizard (OAuth), then ConfigureExchangeHybridApplication.ps1.')
     }
     foreach ($a in $evo) {
         $id = "$($a.ApplicationIdentifier)".Trim()
         if ("$($a.Enabled)" -ne 'True') {
-            New-CheckResult 6 $check 'FAIL' "'$($a.Name)' is disabled" "Set-AuthServer '$($a.Name)' -Enabled `$true"
+            New-CheckResult 6 $check 'FAIL' (Get-ToolText "'$($a.Name)' ist deaktiviert" "'$($a.Name)' is disabled") "Set-AuthServer '$($a.Name)' -Enabled `$true"
         } elseif (-not $id) {
-            New-CheckResult 6 $check 'FAIL' "'$($a.Name)' has no ApplicationIdentifier - Exchange requests tokens as the shared first-party app" '.\ConfigureExchangeHybridApplication.ps1 -FullyConfigureExchangeHybridApplication (or -ConfigureAuthServer -CustomAppId <appId> -TenantId <tenantId>)'
+            New-CheckResult 6 $check 'FAIL' (Get-ToolText "'$($a.Name)' hat keinen ApplicationIdentifier - Exchange fordert Token als gemeinsame First-Party-App an" "'$($a.Name)' has no ApplicationIdentifier - Exchange requests tokens as the shared first-party app") '.\ConfigureExchangeHybridApplication.ps1 -FullyConfigureExchangeHybridApplication (or -ConfigureAuthServer -CustomAppId <appId> -TenantId <tenantId>)'
         } elseif ($id -eq $script:FirstPartyAppId) {
-            New-CheckResult 6 $check 'FAIL' "'$($a.Name)' points to the shared first-party app $id" '.\ConfigureExchangeHybridApplication.ps1 -FullyConfigureExchangeHybridApplication'
+            New-CheckResult 6 $check 'FAIL' (Get-ToolText "'$($a.Name)' zeigt auf die gemeinsame First-Party-App $id" "'$($a.Name)' points to the shared first-party app $id") '.\ConfigureExchangeHybridApplication.ps1 -FullyConfigureExchangeHybridApplication'
         } else {
-            New-CheckResult 6 $check 'OK' "'$($a.Name)' uses app $id"
+            New-CheckResult 6 $check 'OK' (Get-ToolText "'$($a.Name)' nutzt App $id" "'$($a.Name)' uses app $id")
         }
     }
 }
@@ -463,46 +469,47 @@ function Get-OAuthAppId {
 function Test-OAuthResult {
     # Step 7. $Result: Test-OAuthConnectivity output (ResultType, Detail). $ExpectedAppIds from step 6.
     param($Result, [string[]]$ExpectedAppIds, [string]$Mailbox, [string]$ErrorText)
-    $check = 'Token for the dedicated app'
-    if (-not $Mailbox) { return New-CheckResult 7 $check 'SKIP' 'Pass -OnPremMailbox to run Test-OAuthConnectivity.' }
-    if ($ErrorText) { return New-CheckResult 7 $check 'FAIL' "Test-OAuthConnectivity failed: $ErrorText" 'Run it by hand and read $r.Detail.FullId.' }
+    $check = Get-ToolText 'Token für die dedizierte App' 'Token for the dedicated app'
+    if (-not $Mailbox) { return New-CheckResult 7 $check 'SKIP' (Get-ToolText 'Gib -OnPremMailbox an, um Test-OAuthConnectivity auszuführen.' 'Pass -OnPremMailbox to run Test-OAuthConnectivity.') }
+    if ($ErrorText) { return New-CheckResult 7 $check 'FAIL' (Get-ToolText "Test-OAuthConnectivity ist gescheitert: $ErrorText" "Test-OAuthConnectivity failed: $ErrorText") (Get-ToolText 'Von Hand ausführen und $r.Detail.FullId lesen.' 'Run it by hand and read $r.Detail.FullId.') }
     $type = "$($Result.ResultType)"
     $app  = Get-OAuthAppId $Result
-    $certHint = 'Check: auth certificate uploaded to the app (ConfigureExchangeHybridApplication.ps1 -UpdateCertificate), API permissions consented, outbound login.microsoftonline.com, Entra service principal sign-ins / Conditional Access.'
+    $certHint = Get-ToolText 'Prüfe: Auth-Zertifikat in der App hinterlegt (ConfigureExchangeHybridApplication.ps1 -UpdateCertificate), API-Berechtigungen zugestimmt, ausgehend login.microsoftonline.com, Entra-Dienstprinzipal-Anmeldungen / Conditional Access.' `
+                           'Check: auth certificate uploaded to the app (ConfigureExchangeHybridApplication.ps1 -UpdateCertificate), API permissions consented, outbound login.microsoftonline.com, Entra service principal sign-ins / Conditional Access.'
     if ($type -ne 'Success') {
         $detail = ("$($Result.Detail)" -replace '\s+', ' ').Trim()
         if ($detail.Length -gt 300) { $detail = $detail.Substring(0, 300) + '...' }
         return New-CheckResult 7 $check 'FAIL' "ResultType $type. $detail" $certHint
     }
     if (-not $app) {
-        return New-CheckResult 7 $check 'WARN' 'Success, but no app ID found in Detail.FullId' 'Read $r.Detail.FullId by hand.'
+        return New-CheckResult 7 $check 'WARN' (Get-ToolText 'Success, aber keine App-ID in Detail.FullId gefunden' 'Success, but no app ID found in Detail.FullId') (Get-ToolText 'Von Hand $r.Detail.FullId lesen.' 'Read $r.Detail.FullId by hand.')
     }
     if ($app -eq $script:FirstPartyAppId) {
-        return New-CheckResult 7 $check 'FAIL' "Token issued to the shared first-party app $app" 'Enable the dedicated app (step 5) and set the auth server app ID (step 6).'
+        return New-CheckResult 7 $check 'FAIL' (Get-ToolText "Token für die gemeinsame First-Party-App $app ausgestellt" "Token issued to the shared first-party app $app") (Get-ToolText 'Die dedizierte App aktivieren (Schritt 5) und die App-ID des AuthServers setzen (Schritt 6).' 'Enable the dedicated app (step 5) and set the auth server app ID (step 6).')
     }
     if ($ExpectedAppIds -and ($ExpectedAppIds -notcontains $app)) {
-        return New-CheckResult 7 $check 'FAIL' "Token issued to $app, but the EvoSts auth server names $($ExpectedAppIds -join ', ')" 'Check which app is configured; rerun ConfigureExchangeHybridApplication.ps1.'
+        return New-CheckResult 7 $check 'FAIL' (Get-ToolText "Token für $app ausgestellt, aber der EvoSts-AuthServer nennt $($ExpectedAppIds -join ', ')" "Token issued to $app, but the EvoSts auth server names $($ExpectedAppIds -join ', ')") (Get-ToolText 'Prüfen, welche App konfiguriert ist; ConfigureExchangeHybridApplication.ps1 erneut ausführen.' 'Check which app is configured; rerun ConfigureExchangeHybridApplication.ps1.')
     }
-    New-CheckResult 7 $check 'OK' "Success, token issued to app $app (tested from this server)"
+    New-CheckResult 7 $check 'OK' (Get-ToolText "Erfolg, Token für App $app ausgestellt (von diesem Server getestet)" "Success, token issued to app $app (tested from this server)")
 }
 
 function Test-AuthCertificate {
     # Step 7. $AuthConfig: Get-AuthConfig output. $Certificates: certificates of this server
     # (Thumbprint, NotAfter).
     param($AuthConfig, [object[]]$Certificates, [datetime]$Now = (Get-Date))
-    $check = 'Auth certificate'
+    $check = Get-ToolText 'Auth-Zertifikat' 'Auth certificate'
     $tp = "$($AuthConfig.CurrentCertificateThumbprint)".Trim()
-    if (-not $tp) { return New-CheckResult 7 $check 'FAIL' 'Get-AuthConfig has no CurrentCertificateThumbprint' 'Create and publish a new auth certificate (Microsoft Learn: Maintain the Exchange Server OAuth certificate).' }
+    if (-not $tp) { return New-CheckResult 7 $check 'FAIL' (Get-ToolText 'Get-AuthConfig hat keinen CurrentCertificateThumbprint' 'Get-AuthConfig has no CurrentCertificateThumbprint') (Get-ToolText 'Ein neues Auth-Zertifikat erstellen und veröffentlichen (Microsoft Learn: Maintain the Exchange Server OAuth certificate).' 'Create and publish a new auth certificate (Microsoft Learn: Maintain the Exchange Server OAuth certificate).') }
     $c = @($Certificates | Where-Object { "$($_.Thumbprint)" -eq $tp })
-    if (-not $c) { return New-CheckResult 7 $check 'WARN' "Auth certificate $tp is not in this server's store" 'Every server needs the auth certificate - check Get-ExchangeCertificate -Thumbprint on this server.' }
+    if (-not $c) { return New-CheckResult 7 $check 'WARN' (Get-ToolText "Auth-Zertifikat $tp ist nicht im Speicher dieses Servers" "Auth certificate $tp is not in this server's store") (Get-ToolText 'Jeder Server braucht das Auth-Zertifikat - Get-ExchangeCertificate -Thumbprint auf diesem Server prüfen.' 'Every server needs the auth certificate - check Get-ExchangeCertificate -Thumbprint on this server.') }
     $days = [int]([datetime]$c[0].NotAfter - $Now).TotalDays
-    if ($days -lt 0) { return New-CheckResult 7 $check 'FAIL' "Auth certificate $tp expired $(-$days) day(s) ago" 'Renew the auth certificate, then ConfigureExchangeHybridApplication.ps1 -UpdateCertificate.' }
+    if ($days -lt 0) { return New-CheckResult 7 $check 'FAIL' (Get-ToolText "Auth-Zertifikat $tp ist vor $(-$days) Tag(en) abgelaufen" "Auth certificate $tp expired $(-$days) day(s) ago") (Get-ToolText 'Das Auth-Zertifikat erneuern, danach ConfigureExchangeHybridApplication.ps1 -UpdateCertificate.' 'Renew the auth certificate, then ConfigureExchangeHybridApplication.ps1 -UpdateCertificate.') }
     $next = "$($AuthConfig.NextCertificateThumbprint)".Trim()
     if ($days -lt 30) {
-        $extra = if ($next) { " Next certificate $next is staged - upload it to the app as well." } else { '' }
-        return New-CheckResult 7 $check 'WARN' "Auth certificate $tp expires in $days day(s).$extra" 'Renew it and run ConfigureExchangeHybridApplication.ps1 -UpdateCertificate.'
+        $extra = if ($next) { Get-ToolText " Das nächste Zertifikat $next liegt bereit - lade es ebenfalls in die App." " Next certificate $next is staged - upload it to the app as well." } else { '' }
+        return New-CheckResult 7 $check 'WARN' (Get-ToolText "Auth-Zertifikat $tp läuft in $days Tag(en) ab.$extra" "Auth certificate $tp expires in $days day(s).$extra") (Get-ToolText 'Erneuern und ConfigureExchangeHybridApplication.ps1 -UpdateCertificate ausführen.' 'Renew it and run ConfigureExchangeHybridApplication.ps1 -UpdateCertificate.')
     }
-    New-CheckResult 7 $check 'OK' "Auth certificate $tp valid for $days more day(s)"
+    New-CheckResult 7 $check 'OK' (Get-ToolText "Auth-Zertifikat $tp noch $days Tag(e) gültig" "Auth certificate $tp valid for $days more day(s)")
 }
 
 function Get-GraphOverride {
@@ -516,7 +523,7 @@ function Get-GraphOverride {
 function Test-GraphRoute {
     # Step 8. Which route is configured to Exchange Online? Test-EwsLogRoute shows the one used.
     param([object[]]$Overrides, [object[]]$Servers)
-    $check = 'Route to Exchange Online'
+    $check = Get-ToolText 'Weg nach Exchange Online' 'Route to Exchange Online'
     $g = @(Get-GraphOverride $Overrides)
     $on = @(Get-GraphOverride $Overrides -EnabledOnly)
     # Below the Graph build for sure (ExSetup.exe on this server) or only by AdminDisplayVersion,
@@ -525,16 +532,16 @@ function Test-GraphRoute {
     $lowUnsure = @($Servers | Where-Object { -not $_.FileBuild -and (-not $_.DisplayBuild -or [version]$_.DisplayBuild -lt $script:GraphMinBuild) })
     if ($on) {
         if ($lowSure) {
-            return New-CheckResult 8 $check 'FAIL' "Graph route enabled, but below 15.2.2562.41: $(@($lowSure.Name) -join ', ')" 'Install the May 2026 HU (or later) on every server, or remove the override.'
+            return New-CheckResult 8 $check 'FAIL' (Get-ToolText "Graph-Weg aktiviert, aber unter 15.2.2562.41: $(@($lowSure.Name) -join ', ')" "Graph route enabled, but below 15.2.2562.41: $(@($lowSure.Name) -join ', ')") (Get-ToolText 'Das Mai-2026-HU (oder neuer) auf jedem Server installieren oder den Override entfernen.' 'Install the May 2026 HU (or later) on every server, or remove the override.')
         }
         if ($lowUnsure) {
-            return New-CheckResult 8 $check 'WARN' "Graph route enabled; AdminDisplayVersion shows below 15.2.2562.41 for: $(@($lowUnsure.Name) -join ', ')" 'AdminDisplayVersion does not show hotfix updates - check ExSetup.exe on those servers, or run this script there.'
+            return New-CheckResult 8 $check 'WARN' (Get-ToolText "Graph-Weg aktiviert; AdminDisplayVersion zeigt unter 15.2.2562.41 für: $(@($lowUnsure.Name) -join ', ')" "Graph route enabled; AdminDisplayVersion shows below 15.2.2562.41 for: $(@($lowUnsure.Name) -join ', ')") (Get-ToolText 'AdminDisplayVersion zeigt keine Hotfix-Updates - ExSetup.exe auf diesen Servern prüfen oder dieses Skript dort ausführen.' 'AdminDisplayVersion does not show hotfix updates - check ExSetup.exe on those servers, or run this script there.')
         }
-        return New-CheckResult 8 $check 'OK' "Graph route enabled ('$($on[0].Name)') - lookups go to graph.microsoft.com"
+        return New-CheckResult 8 $check 'OK' (Get-ToolText "Graph-Weg aktiviert ('$($on[0].Name)') - Abfragen gehen an graph.microsoft.com" "Graph route enabled ('$($on[0].Name)') - lookups go to graph.microsoft.com")
     }
-    $how = if ($g) { "Graph override '$($g[0].Name)' is not Enabled=true" } else { 'No Graph override' }
-    $fix = if ($lowSure) { 'Graph needs Exchange SE with the May 2026 HU (15.2.2562.41) on all servers.' } else { 'To switch to Graph: .\ConfigureExchangeHybridApplication.ps1 -FullyConfigureExchangeHybridApplication (adds Graph permissions and the override).' }
-    New-CheckResult 8 $check 'INFO' "$how - lookups use EWS in Exchange Online (outlook.office365.com)" $fix
+    $how = if ($g) { Get-ToolText "Graph-Override '$($g[0].Name)' ist nicht Enabled=true" "Graph override '$($g[0].Name)' is not Enabled=true" } else { Get-ToolText 'Kein Graph-Override' 'No Graph override' }
+    $fix = if ($lowSure) { Get-ToolText 'Graph braucht Exchange SE mit dem Mai-2026-HU (15.2.2562.41) auf allen Servern.' 'Graph needs Exchange SE with the May 2026 HU (15.2.2562.41) on all servers.' } else { Get-ToolText 'Auf Graph umstellen: .\ConfigureExchangeHybridApplication.ps1 -FullyConfigureExchangeHybridApplication (fügt Graph-Berechtigungen und den Override hinzu).' 'To switch to Graph: .\ConfigureExchangeHybridApplication.ps1 -FullyConfigureExchangeHybridApplication (adds Graph permissions and the override).' }
+    New-CheckResult 8 $check 'INFO' (Get-ToolText "$how - Abfragen nutzen EWS in Exchange Online (outlook.office365.com)" "$how - lookups use EWS in Exchange Online (outlook.office365.com)") $fix
 }
 
 function Test-EndpointResult {
@@ -544,9 +551,9 @@ function Test-EndpointResult {
     foreach ($r in $Results) {
         $step = if ($r.Host -eq 'login.microsoftonline.com') { 7 } else { 8 }
         $check = "TCP 443 $($r.Host)"
-        if ($r.Ok) { New-CheckResult $step $check 'OK' 'reachable directly' }
-        elseif ($Proxy) { New-CheckResult $step $check 'WARN' "not reachable directly ($($r.Error)); InternetWebProxy is $Proxy" 'Direct test only - verify the proxy allows this host and does not inspect TLS.' }
-        else { New-CheckResult $step $check 'FAIL' "not reachable ($($r.Error))" 'Allow outbound 443 to this host (firewall, proxy, TLS inspection).' }
+        if ($r.Ok) { New-CheckResult $step $check 'OK' (Get-ToolText 'direkt erreichbar' 'reachable directly') }
+        elseif ($Proxy) { New-CheckResult $step $check 'WARN' (Get-ToolText "nicht direkt erreichbar ($($r.Error)); InternetWebProxy ist $Proxy" "not reachable directly ($($r.Error)); InternetWebProxy is $Proxy") (Get-ToolText 'Nur Direkttest - prüfen, ob der Proxy diesen Host erlaubt und kein TLS aufbricht.' 'Direct test only - verify the proxy allows this host and does not inspect TLS.') }
+        else { New-CheckResult $step $check 'FAIL' (Get-ToolText "nicht erreichbar ($($r.Error))" "not reachable ($($r.Error))") (Get-ToolText 'Ausgehend 443 zu diesem Host erlauben (Firewall, Proxy, TLS-Inspektion).' 'Allow outbound 443 to this host (firewall, proxy, TLS inspection).') }
     }
 }
 
@@ -598,52 +605,54 @@ function Test-EwsLogRoute {
     # first. $Addresses: the target's addresses - the log names the routing address, not the
     # primary one. $Overrides: Get-SettingOverride output; -OverridesUnknown when it failed.
     param([object[]]$Lines, [int]$FileCount, [string[]]$Addresses, [object[]]$Overrides, [switch]$OverridesUnknown)
-    $check = 'Route used (EWS log, this server)'
-    $again = 'Trigger a lookup On-Prem -> EXO through this server (Outlook, or ExchangeTester Free/Busy), then run the check again; -EwsLogFiles searches further back.'
-    if ($FileCount -eq 0) { return New-CheckResult 8 $check 'SKIP' 'No EWS log files found on this server.' }
+    $check = Get-ToolText 'Benutzter Weg (EWS-Log, dieser Server)' 'Route used (EWS log, this server)'
+    $again = Get-ToolText 'Löse eine Abfrage On-Prem -> EXO über diesen Server aus (Outlook oder ExchangeTester Frei/Gebucht), dann die Prüfung erneut ausführen; -EwsLogFiles sucht weiter zurück.' `
+                          'Trigger a lookup On-Prem -> EXO through this server (Outlook, or ExchangeTester Free/Busy), then run the check again; -EwsLogFiles searches further back.'
+    if ($FileCount -eq 0) { return New-CheckResult 8 $check 'SKIP' (Get-ToolText 'Keine EWS-Logdateien auf diesem Server gefunden.' 'No EWS log files found on this server.') }
     $all = @(Get-EwsLogLookup $Lines)
-    if (-not $all) { return New-CheckResult 8 $check 'SKIP' "No lookup to Exchange Online in the last $FileCount file(s). $again" }
+    if (-not $all) { return New-CheckResult 8 $check 'SKIP' (Get-ToolText "Keine Abfrage an Exchange Online in den letzten $FileCount Datei(en). $again" "No lookup to Exchange Online in the last $FileCount file(s). $again") }
     $hit = $all
     if (@($Addresses | Where-Object { $_ })) {
         $hit = @($all | Where-Object { Test-ContainsAddress $_.Section $Addresses })
-        if (-not $hit) { return New-CheckResult 8 $check 'SKIP' "$($all.Count) lookup(s) to Exchange Online in the last $FileCount file(s), none for $($Addresses[0]). $again" }
+        if (-not $hit) { return New-CheckResult 8 $check 'SKIP' (Get-ToolText "$($all.Count) Abfrage(n) an Exchange Online in den letzten $FileCount Datei(en), keine für $($Addresses[0]). $again" "$($all.Count) lookup(s) to Exchange Online in the last $FileCount file(s), none for $($Addresses[0]). $again") }
     }
     $last = $hit[-1]
-    $when = if ($last.Time) { $last.Time.ToString('yyyy-MM-dd HH:mm:ss') + ' UTC' } else { 'time unknown' }
-    $what = "Last lookup used $($last.Route) ($($last.HostName), $when, $($last.Filename):$($last.LineNumber))"
-    if ($OverridesUnknown) { return New-CheckResult 8 $check 'INFO' "$what; the configured route is unknown" }
+    $when = if ($last.Time) { $last.Time.ToString('yyyy-MM-dd HH:mm:ss') + ' UTC' } else { Get-ToolText 'Zeit unbekannt' 'time unknown' }
+    $what = Get-ToolText "Letzte Abfrage nutzte $($last.Route) ($($last.HostName), $when, $($last.Filename):$($last.LineNumber))" `
+                         "Last lookup used $($last.Route) ($($last.HostName), $when, $($last.Filename):$($last.LineNumber))"
+    if ($OverridesUnknown) { return New-CheckResult 8 $check 'INFO' (Get-ToolText "$what; der konfigurierte Weg ist unbekannt" "$what; the configured route is unknown") }
     $on = @(Get-GraphOverride $Overrides -EnabledOnly)
     if ($on) {
-        if ($last.Route -eq 'Graph') { return New-CheckResult 8 $check 'OK' "$what - matches the Graph override" }
+        if ($last.Route -eq 'Graph') { return New-CheckResult 8 $check 'OK' (Get-ToolText "$what - passt zum Graph-Override" "$what - matches the Graph override") }
         $changed = if ($on[0].WhenChanged) { ([datetime]$on[0].WhenChanged).ToUniversalTime() } else { $null }
         if ($changed -and $last.Time -and $last.Time -lt $changed) {
-            return New-CheckResult 8 $check 'WARN' "$what, but the Graph override was changed later ($($changed.ToString('yyyy-MM-dd HH:mm:ss')) UTC)" "The log entry is older than the override. $again"
+            return New-CheckResult 8 $check 'WARN' (Get-ToolText "$what, aber der Graph-Override wurde später geändert ($($changed.ToString('yyyy-MM-dd HH:mm:ss')) UTC)" "$what, but the Graph override was changed later ($($changed.ToString('yyyy-MM-dd HH:mm:ss')) UTC)") (Get-ToolText "Der Log-Eintrag ist älter als der Override. $again" "The log entry is older than the override. $again")
         }
-        return New-CheckResult 8 $check 'WARN' "$what, although the Graph override is enabled" 'The override has not taken effect on this server, or not when that lookup ran: refresh VariantConfiguration (Get-ExchangeDiagnosticInfo -Process Microsoft.Exchange.Directory.TopologyService -Component VariantConfiguration -Argument Refresh), recycle MSExchangeServicesAppPool, allow some time, trigger a new lookup. Check the build of this server (step 4) as well.'
+        return New-CheckResult 8 $check 'WARN' (Get-ToolText "$what, obwohl der Graph-Override aktiviert ist" "$what, although the Graph override is enabled") (Get-ToolText 'Der Override greift auf diesem Server nicht, oder griff nicht, als diese Abfrage lief: VariantConfiguration aktualisieren (Get-ExchangeDiagnosticInfo -Process Microsoft.Exchange.Directory.TopologyService -Component VariantConfiguration -Argument Refresh), MSExchangeServicesAppPool neu starten, etwas warten, eine neue Abfrage auslösen. Auch den Build dieses Servers prüfen (Schritt 4).' 'The override has not taken effect on this server, or not when that lookup ran: refresh VariantConfiguration (Get-ExchangeDiagnosticInfo -Process Microsoft.Exchange.Directory.TopologyService -Component VariantConfiguration -Argument Refresh), recycle MSExchangeServicesAppPool, allow some time, trigger a new lookup. Check the build of this server (step 4) as well.')
     }
     if ($last.Route -eq 'Graph') {
-        return New-CheckResult 8 $check 'WARN' "$what, but no Graph override is enabled" "Either the override was removed after that lookup, or it has a name this script does not know. $again"
+        return New-CheckResult 8 $check 'WARN' (Get-ToolText "$what, aber kein Graph-Override ist aktiviert" "$what, but no Graph override is enabled") (Get-ToolText "Entweder wurde der Override nach dieser Abfrage entfernt, oder er hat einen Namen, den dieses Skript nicht kennt. $again" "Either the override was removed after that lookup, or it has a name this script does not know. $again")
     }
-    New-CheckResult 8 $check 'INFO' "$what - matches the configuration (no Graph override)"
+    New-CheckResult 8 $check 'INFO' (Get-ToolText "$what - passt zur Konfiguration (kein Graph-Override)" "$what - matches the configuration (no Graph override)")
 }
 
 function Test-EwsLogHit {
     # Step 8. $Hits: Select-String results (Line, Filename, LineNumber). $FileCount: files searched.
     # $Addresses: the target's addresses, the first one is shown.
     param([object[]]$Hits, [int]$FileCount, [string[]]$Addresses)
-    $check = 'EWS log errors (this server)'
-    if ($FileCount -eq 0) { return New-CheckResult 8 $check 'SKIP' 'No EWS log files found on this server.' }
+    $check = Get-ToolText 'EWS-Log-Fehler (dieser Server)' 'EWS log errors (this server)'
+    if ($FileCount -eq 0) { return New-CheckResult 8 $check 'SKIP' (Get-ToolText 'Keine EWS-Logdateien auf diesem Server gefunden.' 'No EWS log files found on this server.') }
     $h = @($Hits | Where-Object { $_ })
     $adr = @($Addresses | Where-Object { $_ })
     if ($adr) { $h = @($h | Where-Object { Test-ContainsAddress "$($_.Line)" $adr }) }
-    $scope = if ($adr) { " for $($adr[0])" } else { '' }
-    if (-not $h) { return New-CheckResult 8 $check 'OK' "No EXNL/ErrorProxy/Forbidden entries$scope in the last $FileCount file(s)" }
+    $scope = if ($adr) { Get-ToolText " für $($adr[0])" " for $($adr[0])" } else { '' }
+    if (-not $h) { return New-CheckResult 8 $check 'OK' (Get-ToolText "Keine EXNL/ErrorProxy/Forbidden-Einträge$scope in den letzten $FileCount Datei(en)" "No EXNL/ErrorProxy/Forbidden entries$scope in the last $FileCount file(s)") }
     $graph = @($h | Where-Object { "$($_.Line)" -match 'GraphWebRequest' }).Count
     $last = $h[-1]
     $line = ("$($last.Line)" -replace '\s+', ' ')
     if ($line.Length -gt 250) { $line = $line.Substring(0, 250) + '...' }
-    $fix = if ($graph) { 'Graph request errors: check Graph API permissions/consent on the app and outbound graph.microsoft.com; delegate scenario see KB 5127092.' } else { 'Read the full lines in the EWS log; the inner error names the failing hop.' }
-    New-CheckResult 8 $check 'WARN' ("{0} hit(s){1}, {2} Graph-related. Last: {3}:{4} {5}" -f $h.Count, $scope, $graph, $last.Filename, $last.LineNumber, $line) $fix
+    $fix = if ($graph) { Get-ToolText 'Graph-Anfragefehler: Graph-API-Berechtigungen/Zustimmung der App und ausgehend graph.microsoft.com prüfen; delegiertes Szenario siehe KB 5127092.' 'Graph request errors: check Graph API permissions/consent on the app and outbound graph.microsoft.com; delegate scenario see KB 5127092.' } else { Get-ToolText 'Die vollständigen Zeilen im EWS-Log lesen; der innere Fehler nennt den fehlschlagenden Schritt.' 'Read the full lines in the EWS log; the inner error names the failing hop.' }
+    New-CheckResult 8 $check 'WARN' (Get-ToolText ("{0} Treffer{1}, {2} Graph-bezogen. Letzter: {3}:{4} {5}" -f $h.Count, $scope, $graph, $last.Filename, $last.LineNumber, $line) ("{0} hit(s){1}, {2} Graph-related. Last: {3}:{4} {5}" -f $h.Count, $scope, $graph, $last.Filename, $last.LineNumber, $line)) $fix
 }
 
 function Get-ResultLine {
@@ -651,12 +660,12 @@ function Get-ResultLine {
     # that has no row of its own.
     param([object[]]$Results, [string[]]$NotChecked)
     $first = $Results | Where-Object Status -eq 'FAIL' | Select-Object -First 1
-    if ($first) { return "RESULT: first broken step is $($first.Step) ($($first.Check)). Fix this first, then run again." }
-    $open = @($Results | Where-Object Status -eq 'SKIP' | ForEach-Object { "$($_.Check) (step $($_.Step))" }) + @($NotChecked | Where-Object { $_ })
+    if ($first) { return Get-ToolText "ERGEBNIS: erste gebrochene Stufe ist Schritt $($first.Step) ($($first.Check)). Zuerst diese beheben, dann erneut ausführen." "RESULT: first broken step is $($first.Step) ($($first.Check)). Fix this first, then run again." }
+    $open = @($Results | Where-Object Status -eq 'SKIP' | ForEach-Object { Get-ToolText "$($_.Check) (Schritt $($_.Step))" "$($_.Check) (step $($_.Step))" }) + @($NotChecked | Where-Object { $_ })
     $warn = @($Results | Where-Object Status -eq 'WARN').Count
-    $line = if ($warn) { "RESULT: no failure, $warn warning(s)" } else { 'RESULT: no failure' }
-    if ($open) { return "$line, but NOT CHECKED: $($open -join '; ')." }
-    if ($warn) { "$line. Read them above." } else { "$line, everything on this side is in place." }
+    $line = if ($warn) { Get-ToolText "ERGEBNIS: kein Fehlschlag, $warn Warnung(en)" "RESULT: no failure, $warn warning(s)" } else { Get-ToolText 'ERGEBNIS: kein Fehlschlag' 'RESULT: no failure' }
+    if ($open) { return Get-ToolText "$line, aber NICHT GEPRÜFT: $($open -join '; ')." "$line, but NOT CHECKED: $($open -join '; ')." }
+    if ($warn) { Get-ToolText "$line. Siehe oben." "$line. Read them above." } else { Get-ToolText "$line, auf dieser Seite ist alles vorhanden." "$line, everything on this side is in place." }
 }
 
 function Get-OverallExitCode {
@@ -702,22 +711,22 @@ function Get-EwsLogData {
 
 function Read-MailboxInput {
     # Asks for the two mailboxes. Both are optional, without them parts of the check are skipped.
-    Write-Host 'The check needs two mailboxes to be complete.' -ForegroundColor Cyan
+    Write-Host (Get-ToolText 'Für eine vollständige Prüfung braucht es zwei Postfächer.' 'The check needs two mailboxes to be complete.') -ForegroundColor Cyan
     $own = $null
     try { $own = "$((Get-Mailbox -Identity "$env:USERDOMAIN\$env:USERNAME" -ErrorAction Stop).PrimarySmtpAddress)" } catch { }
     $checkOnPrem = {
         param($v)
         if (-not (Get-Command Get-Mailbox -ErrorAction SilentlyContinue)) { return }
-        try { $null = Get-Mailbox -Identity $v -ErrorAction Stop } catch { "No on-premises mailbox: $($_.Exception.Message)" }
+        try { $null = Get-Mailbox -Identity $v -ErrorAction Stop } catch { Get-ToolText "Kein on-premises Postfach: $($_.Exception.Message)" "No on-premises mailbox: $($_.Exception.Message)" }
     }
     # A missing remote mailbox object is a finding of step 2, so only the format is checked here.
-    $checkExo = { param($v) if ($v -notmatch '^[^@\s]+@[^@\s]+\.[^@\s]+$') { 'Please enter an e-mail address, e.g. ben@contoso.com.' } }
-    $a = Read-ToolValue -Prompt 'On-premises mailbox for the token test' -Default $own -Check $checkOnPrem -Optional -ParameterName OnPremMailbox
-    $b = Read-ToolValue -Prompt 'Exchange Online mailbox whose free/busy is missing' -Check $checkExo -Optional -ParameterName ExoMailbox
+    $checkExo = { param($v) if ($v -notmatch '^[^@\s]+@[^@\s]+\.[^@\s]+$') { Get-ToolText 'Bitte eine E-Mail-Adresse eingeben, z. B. ben@contoso.com.' 'Please enter an e-mail address, e.g. ben@contoso.com.' } }
+    $a = Read-ToolValue -Prompt (Get-ToolText 'On-premises-Postfach für den Token-Test' 'On-premises mailbox for the token test') -Default $own -Check $checkOnPrem -Optional -ParameterName OnPremMailbox
+    $b = Read-ToolValue -Prompt (Get-ToolText 'Exchange-Online-Postfach, dessen Frei/Gebucht fehlt' 'Exchange Online mailbox whose free/busy is missing') -Check $checkExo -Optional -ParameterName ExoMailbox
     $cmd = '.\Test-HybridFreeBusy.ps1'
     if ($a) { $cmd += " -OnPremMailbox '$($a -replace "'", "''")'" }
     if ($b) { $cmd += " -ExoMailbox '$($b -replace "'", "''")'" }
-    if ($a -or $b) { Write-Host "Next time directly: $cmd" -ForegroundColor DarkGray }
+    if ($a -or $b) { Write-Host (Get-ToolText "Nächstes Mal direkt: $cmd" "Next time directly: $cmd") -ForegroundColor DarkGray }
     @{ OnPremMailbox = $a; ExoMailbox = $b }
 }
 
@@ -740,12 +749,12 @@ function Invoke-HybridFreeBusyCheck {
     $add = { param($r) foreach ($x in @($r)) { if ($x) { $results.Add($x) } } }
     $local = $env:COMPUTERNAME
 
-    Write-Host "Hybrid free/busy check $script:Version on $local" -ForegroundColor Cyan
+    Write-Host (Get-ToolText "Hybrid-Frei/Gebucht-Prüfung $script:Version auf $local" "Hybrid free/busy check $script:Version on $local") -ForegroundColor Cyan
 
     # Step 4 data: all Mailbox servers.
     $servers = @()
     $exs = Invoke-Guarded { Get-ExchangeServer -ErrorAction Stop | Where-Object { "$($_.ServerRole)" -match 'Mailbox' } }
-    if ($null -eq $exs) { & $add (New-CheckResult 4 'Server builds' 'FAIL' "Get-ExchangeServer failed: $script:LastGuardError") }
+    if ($null -eq $exs) { & $add (New-CheckResult 4 (Get-ToolText 'Server-Builds' 'Server builds') 'FAIL' (Get-ToolText "Get-ExchangeServer ist gescheitert: $script:LastGuardError" "Get-ExchangeServer failed: $script:LastGuardError")) }
     else {
         $localBuild = Get-LocalExSetupBuild
         $servers = @($exs | ForEach-Object {
@@ -770,13 +779,13 @@ function Invoke-HybridFreeBusyCheck {
                 $routing = @(Get-TenantRoutingDomain @(("$($rmObj.RemoteRoutingAddress)" -replace '^(?i)smtp:', '' -split '@')[-1]))[0]
             }
         } else {
-            & $add (New-CheckResult 2 'Target is a remote mailbox' 'SKIP' 'Get-RemoteMailbox is not available (RBAC role).')
+            & $add (New-CheckResult 2 (Get-ToolText 'Ziel ist ein Remote-Postfach' 'Target is a remote mailbox') 'SKIP' (Get-ToolText 'Get-RemoteMailbox ist nicht verfügbar (RBAC-Rolle).' 'Get-RemoteMailbox is not available (RBAC role).'))
         }
     } else { & $add (Test-RemoteRouting -Recipient $null -Address '') }
 
     # Step 3
     $ioc = Invoke-Guarded { Get-IntraOrganizationConnector -ErrorAction Stop }
-    if ($null -eq $ioc) { & $add (New-CheckResult 3 'IntraOrganizationConnector' 'FAIL' "Get-IntraOrganizationConnector failed: $script:LastGuardError") }
+    if ($null -eq $ioc) { & $add (New-CheckResult 3 'IntraOrganizationConnector' 'FAIL' (Get-ToolText "Get-IntraOrganizationConnector ist gescheitert: $script:LastGuardError" "Get-IntraOrganizationConnector failed: $script:LastGuardError")) }
     else { & $add (Test-IntraOrgConnector -Connectors $ioc -RoutingDomain $routing) }
 
     # Step 4
@@ -784,29 +793,29 @@ function Invoke-HybridFreeBusyCheck {
 
     # Step 5 + 8 data
     $ov = Invoke-Guarded { Get-SettingOverride -ErrorAction Stop }
-    if ($null -eq $ov) { & $add (New-CheckResult 5 'Dedicated hybrid app enabled' 'FAIL' "Get-SettingOverride failed: $script:LastGuardError") }
+    if ($null -eq $ov) { & $add (New-CheckResult 5 (Get-ToolText 'Dedizierte Hybrid-App aktiviert' 'Dedicated hybrid app enabled') 'FAIL' (Get-ToolText "Get-SettingOverride ist gescheitert: $script:LastGuardError" "Get-SettingOverride failed: $script:LastGuardError")) }
     else { & $add (Test-DedicatedAppOverride -Overrides $ov) }
 
     # Step 6
     $as = Invoke-Guarded { Get-AuthServer -ErrorAction Stop }
     $appIds = @()
-    if ($null -eq $as) { & $add (New-CheckResult 6 'EvoSts auth server app ID' 'FAIL' "Get-AuthServer failed: $script:LastGuardError") }
+    if ($null -eq $as) { & $add (New-CheckResult 6 (Get-ToolText 'App-ID des EvoSts-AuthServers' 'EvoSts auth server app ID') 'FAIL' (Get-ToolText "Get-AuthServer ist gescheitert: $script:LastGuardError" "Get-AuthServer failed: $script:LastGuardError")) }
     else { & $add (Test-AuthServerAppId -AuthServers $as); $appIds = Get-DedicatedAppId -AuthServers $as }
 
     # Step 7: token, certificate, login endpoint
     if ($OnPremMailbox) {
         if (Get-Command Test-OAuthConnectivity -ErrorAction SilentlyContinue) {
-            Write-Host "Running Test-OAuthConnectivity for $OnPremMailbox ..." -ForegroundColor DarkGray
+            Write-Host (Get-ToolText "Führe Test-OAuthConnectivity für $OnPremMailbox aus ..." "Running Test-OAuthConnectivity for $OnPremMailbox ...") -ForegroundColor DarkGray
             $oa = Invoke-Guarded { Test-OAuthConnectivity -Service EWS -TargetUri 'https://outlook.office365.com' -Mailbox $OnPremMailbox -ErrorAction Stop }
             if ($null -eq $oa) { & $add (Test-OAuthResult -Mailbox $OnPremMailbox -ErrorText $script:LastGuardError) }
             else { & $add (Test-OAuthResult -Result $oa[0] -ExpectedAppIds $appIds -Mailbox $OnPremMailbox) }
         } else {
-            & $add (New-CheckResult 7 'Token for the dedicated app' 'SKIP' 'Test-OAuthConnectivity is not available (RBAC role).')
+            & $add (New-CheckResult 7 (Get-ToolText 'Token für die dedizierte App' 'Token for the dedicated app') 'SKIP' (Get-ToolText 'Test-OAuthConnectivity ist nicht verfügbar (RBAC-Rolle).' 'Test-OAuthConnectivity is not available (RBAC role).'))
         }
     } else { & $add (Test-OAuthResult -Mailbox '') }
 
     $ac = Invoke-Guarded { Get-AuthConfig -ErrorAction Stop }
-    if ($null -eq $ac) { & $add (New-CheckResult 7 'Auth certificate' 'FAIL' "Get-AuthConfig failed: $script:LastGuardError") }
+    if ($null -eq $ac) { & $add (New-CheckResult 7 (Get-ToolText 'Auth-Zertifikat' 'Auth certificate') 'FAIL' (Get-ToolText "Get-AuthConfig ist gescheitert: $script:LastGuardError" "Get-AuthConfig failed: $script:LastGuardError")) }
     else {
         $certs = @(Get-ChildItem Cert:\LocalMachine\My -ErrorAction SilentlyContinue | Select-Object Thumbprint, NotAfter)
         & $add (Test-AuthCertificate -AuthConfig $ac[0] -Certificates $certs)
@@ -824,8 +833,8 @@ function Invoke-HybridFreeBusyCheck {
     $logDir = if ($env:ExchangeInstallPath) { Join-Path $env:ExchangeInstallPath 'Logging\Ews' } else { $null }
     $log = Get-EwsLogData -LogDir $logDir -Count $EwsLogFiles
     if ($log.Error) {
-        foreach ($c in 'Route used (EWS log, this server)', 'EWS log errors (this server)') {
-            & $add (New-CheckResult 8 $c 'SKIP' "EWS log not readable: $($log.Error) If access is denied, run the shell as administrator.")
+        foreach ($c in (Get-ToolText 'Benutzter Weg (EWS-Log, dieser Server)' 'Route used (EWS log, this server)'), (Get-ToolText 'EWS-Log-Fehler (dieser Server)' 'EWS log errors (this server)')) {
+            & $add (New-CheckResult 8 $c 'SKIP' (Get-ToolText "EWS-Log nicht lesbar: $($log.Error) Bei verweigertem Zugriff die Shell als Administrator ausführen." "EWS log not readable: $($log.Error) If access is denied, run the shell as administrator."))
         }
     } else {
         & $add (Test-EwsLogRoute -Lines $log.Lookups -FileCount $log.Files.Count -Addresses $addresses -Overrides $ov -OverridesUnknown:($null -eq $ov))
@@ -834,16 +843,21 @@ function Invoke-HybridFreeBusyCheck {
 
     # Sort-Object is not stable in Windows PowerShell 5.1: group by step, keep the order inside.
     $sorted = @(foreach ($st in @($results | ForEach-Object Step | Sort-Object -Unique)) { $results | Where-Object Step -eq $st })
-    $sorted | Format-Table Step, Status, Check, Finding -AutoSize -Wrap | Out-Host
+    # Spaltenkoepfe zweisprachig, die Feldwerte (Step/Status/Check/Finding) bleiben unveraendert.
+    $sorted | Format-Table `
+        @{ Label = (Get-ToolText 'Schritt' 'Step');  Expression = { $_.Step } },
+        @{ Label = 'Status';                         Expression = { $_.Status } },
+        @{ Label = (Get-ToolText 'Prüfung' 'Check'); Expression = { $_.Check } },
+        @{ Label = (Get-ToolText 'Befund' 'Finding'); Expression = { $_.Finding } } -AutoSize -Wrap | Out-Host
     $todo = @($sorted | Where-Object { $_.Status -in 'FAIL', 'WARN' -and $_.Fix })
     if ($todo) {
-        Write-Host 'What to do:' -ForegroundColor Yellow
+        Write-Host (Get-ToolText 'Zu tun:' 'What to do:') -ForegroundColor Yellow
         foreach ($t in $todo) {
             $col = if ($t.Status -eq 'FAIL') { 'Red' } else { 'Yellow' }
             Write-Host ("  [{0}] {1}: {2}" -f $t.Step, $t.Check, $t.Fix) -ForegroundColor $col
         }
     }
-    Write-Host 'Not checked here: steps 1 and 9 (client view) - use ExchangeTester, Free/Busy, On-Prem -> EXO.' -ForegroundColor DarkGray
+    Write-Host (Get-ToolText 'Hier nicht geprüft: Schritte 1 und 9 (Client-Sicht) - ExchangeTester, Frei/Gebucht, On-Prem -> EXO verwenden.' 'Not checked here: steps 1 and 9 (client view) - use ExchangeTester, Free/Busy, On-Prem -> EXO.') -ForegroundColor DarkGray
 
     if ($OutputPath) {
         $dir = Split-Path $OutputPath -Parent
@@ -851,10 +865,18 @@ function Invoke-HybridFreeBusyCheck {
         $sorted | Export-Csv -Path $OutputPath -NoTypeInformation -Encoding UTF8
         Write-Host "CSV: $OutputPath" -ForegroundColor DarkGray
     }
-    $line = Get-ResultLine -Results $sorted -NotChecked $(if ($SkipNetwork) { 'TCP 443 tests (-SkipNetwork)' })
-    Write-Host "`n$line" -ForegroundColor $(if ($line -match 'broken') { 'Red' } elseif ($line -match 'warning|NOT CHECKED') { 'Yellow' } else { 'Green' })
+    $line = Get-ResultLine -Results $sorted -NotChecked $(if ($SkipNetwork) { Get-ToolText 'TCP-443-Tests (-SkipNetwork)' 'TCP 443 tests (-SkipNetwork)' })
+    # Farbe aus den Ergebnissen ableiten, nicht aus dem (sprachabhaengigen) Text.
+    $color = if (@($sorted | Where-Object Status -eq 'FAIL').Count) { 'Red' }
+             elseif (@($sorted | Where-Object { $_.Status -in 'WARN', 'SKIP' }).Count -or $SkipNetwork) { 'Yellow' }
+             else { 'Green' }
+    Write-Host "`n$line" -ForegroundColor $color
     $sorted
 }
+
+# Titelzeile der Konsole: Werkzeugname in der gewählten Sprache plus Blog-Adresse.
+$script:BlogUrl = 'https://blog.zarenko.net'
+try { $Host.UI.RawUI.WindowTitle = (Get-ToolText 'Hybrid Frei/Gebucht prüfen' 'Hybrid free/busy check') + "  -  $script:BlogUrl" } catch { }
 
 if ($PSBoundParameters.Count -eq 0 -and (Test-ToolInteractive)) {
     $eingabe = Read-MailboxInput
