@@ -21,7 +21,10 @@ function Pruefe([string]$Name, [bool]$Bedingung) {
 $text = [IO.File]::ReadAllText($Source)
 $i = $text.IndexOf('# <prolog:exo '); $j = $text.IndexOf('# </prolog:exo>')
 if ($i -lt 0 -or $j -lt 0) { throw 'Prolog nicht gefunden' }
-$text = $text.Substring(0, $i) + '$global:Ablauf += "Anmeldung"; $script:ExoConnection = [pscustomobject]@{ Organization = "contoso.onmicrosoft.com"; UserPrincipalName = "admin@contoso.com" }' + "`n" + $text.Substring($j)
+# Die Ausgabe ist jetzt zweisprachig und richtet sich sonst nach der Anzeigesprache des Testrechners.
+# Die Prüftexte unten sind englisch, darum hier fest auf Englisch - sonst schlüge der Test auf
+# deutschem Windows fehl, ohne dass am Werkzeug etwas falsch wäre.
+$text = $text.Substring(0, $i) + '$script:ToolLanguage = ''en''; $global:Ablauf += "Anmeldung"; $script:ExoConnection = [pscustomobject]@{ Organization = "contoso.onmicrosoft.com"; UserPrincipalName = "admin@contoso.com" }' + "`n" + $text.Substring($j)
 $kopf = 'function Test-ToolInteractive {'
 if (-not $text.Contains($kopf)) { throw 'Test-ToolInteractive nicht gefunden' }
 $text = $text.Replace($kopf, "$kopf`n    return `$global:Bediener")
@@ -79,6 +82,9 @@ try {
     $def = $ast.Find({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq 'Initialize-AdModule' }, $false)
     if ($def) { . ([scriptblock]::Create($def.Extent.Text)) } else { function Initialize-AdModule { } }
     # Ab hier nur noch Attrappen: Get-Command kennt Get-ADUser nicht, installiert wird nur auf dem Papier.
+    # Initialize-AdModule ist jetzt zweisprachig und ruft Get-ToolText; der Prolog wird hier nicht geladen,
+    # darum die gleiche Attrappe. Die Prüfungen unten treffen auf die (sprachunabhängigen) Befehlsnamen.
+    function Get-ToolText([string]$De, [string]$En) { $En }
     function Get-Command { [CmdletBinding()] param($Name) }
     function Get-Module { [CmdletBinding()] param([switch]$ListAvailable, $Name) }
     function Import-Module { [CmdletBinding()] param($Name) $script:spur += "Import $Name" }

@@ -35,6 +35,10 @@ function Usr($upn, $typ, $guid, $ext, $mail = $upn, $proxy = "SMTP:$upn") {
 $g1 = '11111111-1111-1111-1111-111111111111'; $g2 = '22222222-2222-2222-2222-222222222222'
 $e2 = 'bbbbbbbb-0000-0000-0000-000000000002'; $e3 = 'cccccccc-0000-0000-0000-000000000003'
 $remoteUser = [int64]2147483648; $remoteShared = [int64]34359738368
+# Der Prolog mit Get-ToolText wird hier nicht geladen - nur einzelne Funktionen per AST. Darum die
+# gleiche Zweisprachigkeits-Attrappe wie im Prolog, umschaltbar über $script:TestLang.
+$script:TestLang = 'de'
+function Get-ToolText([string]$De, [string]$En) { if ($script:TestLang -eq 'en') { $En } else { $De } }
 $cat = Get-FindingCatalog
 
 function Finding($m, $users, $c = $cat) {
@@ -78,6 +82,16 @@ $vor = Get-FindingCatalog -BeforeWriteback
 $u = @(Usr 'd@contoso.com' 1 $g1 $null)
 T 'Warnfall vorab nur WARN'           (Finding (Mbx 'd@contoso.com' 'UserMailbox' 'True' $g1 $null) $u $vor).Severity 'WARN'
 T 'Katalog nachher unverändert'       $cat['TYPE-WRONG-Cloud'].Severity 'FAIL'
+
+Write-Output "`n######## Zweisprachigkeit ########"
+# Die Meaning-Prosa folgt der Anzeigesprache: Englisch bei 'en', Deutsch bei 'de'.
+# Gegenprobe: ohne die Übersetzung gäbe es den deutschen Text nicht - die 'de'-Richtung schlüge fehl.
+$script:TestLang = 'en'; $en = Get-FindingCatalog
+$script:TestLang = 'de'; $de = Get-FindingCatalog
+T 'Meaning folgt der Anzeigesprache' (
+    ($en['OK-Cloud'].Text -match 'Cloud-managed') -and ($en['OK-Cloud'].Text -notmatch 'Cloud-verwaltet') -and
+    ($de['OK-Cloud'].Text -match 'Cloud-verwaltet') -and ($de['OK-Cloud'].Text -notmatch 'Cloud-managed')
+) $true
 
 Write-Output "`n######## Gesamturteil ########"
 function F($code, $sev) { [pscustomobject]@{ Finding = $code; Severity = $sev } }
