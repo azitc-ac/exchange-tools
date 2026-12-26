@@ -22,6 +22,11 @@ if (-not $Skript) {
 }
 $ErrorActionPreference = 'Stop'
 
+# Get-ToolText lebt im Prolog, der hier nicht mitläuft; Sprache festnageln (Englisch hält die
+# bisherigen englischen Erwartungen grün).
+$script:ToolLanguage = 'en'
+function Get-ToolText([string]$De, [string]$En) { if ($script:ToolLanguage -eq 'en') { $En } else { $De } }
+
 $baum = [System.Management.Automation.Language.Parser]::ParseFile($Skript, [ref]$null, [ref]$null)
 foreach ($name in 'Invoke-QueueCommand', 'Export-QueueMessage') {
     $def = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq $name }, $true)

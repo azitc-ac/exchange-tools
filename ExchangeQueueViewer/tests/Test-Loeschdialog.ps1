@@ -25,6 +25,10 @@ $script:pass = 0; $script:fail = 0
 function Check([string]$Name, $Ok) {
     if ($Ok) { $script:pass++; Write-Output "  OK   $Name" } else { $script:fail++; Write-Output "  FEHL $Name" }
 }
+# Get-ToolText lebt im Prolog, der hier nicht mitläuft; Sprache festnageln (Englisch hält die
+# bisherigen englischen Erwartungen grün; der deutsche Prüfpunkt unten setzt sie bewusst auf 'de').
+$script:ToolLanguage = 'en'
+function Get-ToolText([string]$De, [string]$En) { if ($script:ToolLanguage -eq 'en') { $En } else { $De } }
 
 $baum = [System.Management.Automation.Language.Parser]::ParseFile($Skript, [ref]$null, [ref]$null)
 $def = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq 'New-DeleteAllDialog' }, $true)
@@ -56,6 +60,17 @@ Check 'Delete ohne Häkchen: ohne NDR' ($win.Tag -and $win.Tag.WithNdr -eq $fals
 
 $t = Get-Teile (New-DeleteAllDialog -Queue (1..12 | ForEach-Object { "EX01\$_" }) -Count 99)
 Check 'mehrere Warteschlangen: Anzahl, zehn Namen und Rest' ($t.Text -match 'these 12 queues' -and $t.Text -match 'EX01\\10' -and $t.Text -notmatch 'EX01\\11' -and $t.Text -match '2 more')
+
+# Zweisprachig: unter deutscher Anzeigesprache erscheinen deutsche Beschriftungen, die englischen weg.
+$script:ToolLanguage = 'de'
+$winDe = New-DeleteAllDialog -Queue 'EX01\Submission' -Count 42
+$alleDe = @($winDe.Content.Children) + @($winDe.Content.Children | Where-Object { $_ -is [Windows.Controls.StackPanel] } | ForEach-Object { $_.Children })
+$textDe = ($alleDe | Where-Object { $_ -is [Windows.Controls.TextBlock] } | ForEach-Object { $_.Text }) -join ' '
+$knoepfeDe = @($alleDe | Where-Object { $_ -is [Windows.Controls.Button] } | ForEach-Object { "$($_.Content)" }) -join '|'
+Check 'Deutsch: Text und Knöpfe wechseln mit der Anzeigesprache' (
+    $textDe -match 'Alle Nachrichten in' -and $textDe -notmatch 'Delete all messages in' -and
+    $knoepfeDe -match 'Löschen' -and $knoepfeDe -match 'Abbrechen' -and $knoepfeDe -notmatch 'Delete' -and $knoepfeDe -notmatch 'Cancel')
+$script:ToolLanguage = 'en'
 
 # Löschblock mit nachgebildeten Cmdlets
 foreach ($f in 'Invoke-ForEachItem') {

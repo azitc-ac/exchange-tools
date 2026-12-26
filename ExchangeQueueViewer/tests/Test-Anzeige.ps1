@@ -21,6 +21,10 @@ $script:pass = 0; $script:fail = 0
 function Check([string]$Name, $Ok) {
     if ($Ok) { $script:pass++; Write-Output "  OK   $Name" } else { $script:fail++; Write-Output "  FEHL $Name" }
 }
+# Get-ToolText lebt im Prolog, der hier nicht mitläuft; Sprache für den Test festnageln.
+# Englisch hält die bisherigen (englischen) Erwartungen grün.
+$script:ToolLanguage = 'en'
+function Get-ToolText([string]$De, [string]$En) { if ($script:ToolLanguage -eq 'en') { $En } else { $De } }
 function Hole-Funktion($Baum, [string]$Name) {
     $d = $Baum.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq $Name }, $true)
     if ($d) { $d.Extent.Text } else { "function $Name { throw '$Name fehlt' }" }

@@ -15,11 +15,12 @@
 # mit "Get-Queue wird nicht erkannt" ab. Der Block zwischen den Markern stammt
 # aus build/Prolog.OnPrem.ps1 und wird von build/Sync-Prolog.ps1 gepflegt.
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.2.0'
+$script:Version = '1.3.0'
 
 $script:RequiredCmdlets = @('Get-Queue', 'Get-Message')
 $script:ToolIsGui       = $true
-$script:ToolLanguage = 'en'
+# Sprache automatisch nach der Windows-Anzeigesprache (de sonst en)
+$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'de') { 'de' } else { 'en' })
 # <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
 #                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
 # Erwartet davor gesetzt:
@@ -220,6 +221,9 @@ function Initialize-OnPremPrerequisite {
 Initialize-OnPremPrerequisite
 # </prolog:onprem>
 
+# Blog-Adresse für die Titelzeile des Hauptfensters.
+$script:BlogUrl = 'https://blog.zarenko.net'
+
 # ===========================
 # EML-Export
 # ===========================
@@ -262,7 +266,7 @@ function Export-QueueMessage {
                                      -SessionOption (New-PSSessionOption -OpenTimeout 15000 -OperationTimeout 60000)
         }
         $msg = @(Invoke-QueueCommand 'Get-Message' @{ Identity = $Identity } $session)
-        if ($msg.Count -ne 1) { throw "Message not found (it may have been delivered already): $Identity" }
+        if ($msg.Count -ne 1) { throw (Get-ToolText "Nachricht nicht gefunden (sie wurde möglicherweise schon zugestellt): $Identity" "Message not found (it may have been delivered already): $Identity") }
         if ("$($msg[0].Status)" -notin 'Suspended', 'PendingSuspend') {
             [void](Invoke-QueueCommand 'Suspend-Message' @{ Identity = $Identity; Confirm = $false } $session)
             $selbstAngehalten = $true
@@ -272,13 +276,13 @@ function Export-QueueMessage {
             $bytes = [byte[]]$teil.FileData
             if ($bytes) { $puffer.Write($bytes, 0, $bytes.Length) }
         }
-        if (-not $puffer.Length) { throw 'Export-Message returned no data.' }
+        if (-not $puffer.Length) { throw (Get-ToolText 'Export-Message hat keine Daten geliefert.' 'Export-Message returned no data.') }
         [System.IO.File]::WriteAllBytes($Path, $puffer.ToArray())
     } catch { $fehler = $_.Exception.Message }
     finally {
         if ($selbstAngehalten) {
             try { [void](Invoke-QueueCommand 'Resume-Message' @{ Identity = $Identity; Confirm = $false } $session) }
-            catch { $hinweis = "The message is still suspended, resuming it failed: $($_.Exception.Message)" }
+            catch { $hinweis = Get-ToolText "Die Nachricht ist noch angehalten, das Fortsetzen ist gescheitert: $($_.Exception.Message)" "The message is still suspended, resuming it failed: $($_.Exception.Message)" }
         }
         if ($session) { Remove-PSSession $session }
     }
@@ -294,7 +298,7 @@ function New-DeleteAllDialog {
     # Gelöscht wird nur nach Klick auf "Delete"; das Ergebnis steht dann in Tag, sonst $null.
     param([string[]]$Queue, $Count)
     $win = New-Object Windows.Window
-    $win.Title = 'Delete All Messages'
+    $win.Title = Get-ToolText 'Alle Nachrichten löschen' 'Delete All Messages'
     $win.SizeToContent = 'WidthAndHeight'; $win.MinWidth = 420; $win.MaxWidth = 640
     $win.ResizeMode = 'NoResize'; $win.ShowInTaskbar = $false
     $win.WindowStartupLocation = 'CenterOwner'
@@ -302,25 +306,25 @@ function New-DeleteAllDialog {
     $panel = New-Object Windows.Controls.StackPanel
     $panel.Margin = '16'
     $frage = New-Object Windows.Controls.TextBlock
-    $ziel = if ($Queue.Count -eq 1) { 'this queue' } else { "these $($Queue.Count) queues" }
-    $frage.Text = "Delete all messages in $ziel`? ($Count at the last refresh)"
+    $ziel = if ($Queue.Count -eq 1) { Get-ToolText 'dieser Warteschlange' 'this queue' } else { Get-ToolText "diesen $($Queue.Count) Warteschlangen" "these $($Queue.Count) queues" }
+    $frage.Text = Get-ToolText "Alle Nachrichten in $ziel löschen? ($Count beim letzten Aktualisieren)" "Delete all messages in $ziel`? ($Count at the last refresh)"
     $frage.TextWrapping = 'Wrap'
     $name = New-Object Windows.Controls.TextBlock
     # Höchstens zehn Namen, sonst wächst der Dialog über den Bildschirm hinaus.
     $zeilen = @($Queue | Select-Object -First 10)
-    if ($Queue.Count -gt 10) { $zeilen += "... and $($Queue.Count - 10) more" }
+    if ($Queue.Count -gt 10) { $zeilen += Get-ToolText "... und $($Queue.Count - 10) weitere" "... and $($Queue.Count - 10) more" }
     $name.Text = $zeilen -join "`n"; $name.FontWeight = 'SemiBold'; $name.TextWrapping = 'Wrap'; $name.Margin = '0,8,0,12'
     $ndr = New-Object Windows.Controls.CheckBox
-    $ndr.Content = 'Send a non-delivery report (NDR) to the senders'; $ndr.IsChecked = $true
+    $ndr.Content = Get-ToolText 'Eine Unzustellbarkeitsbenachrichtigung (NDR) an die Absender senden' 'Send a non-delivery report (NDR) to the senders'; $ndr.IsChecked = $true
     $hinweis = New-Object Windows.Controls.TextBlock
-    $hinweis.Text = 'Deleted messages cannot be restored.'; $hinweis.Margin = '0,12,0,16'
+    $hinweis.Text = Get-ToolText 'Gelöschte Nachrichten lassen sich nicht wiederherstellen.' 'Deleted messages cannot be restored.'; $hinweis.Margin = '0,12,0,16'
 
     $knoepfe = New-Object Windows.Controls.StackPanel
     $knoepfe.Orientation = 'Horizontal'; $knoepfe.HorizontalAlignment = 'Right'
     $loeschen = New-Object Windows.Controls.Button
-    $loeschen.Content = 'Delete'; $loeschen.MinWidth = 90; $loeschen.Height = 26; $loeschen.Margin = '0,0,8,0'
+    $loeschen.Content = Get-ToolText 'Löschen' 'Delete'; $loeschen.MinWidth = 90; $loeschen.Height = 26; $loeschen.Margin = '0,0,8,0'
     $abbrechen = New-Object Windows.Controls.Button
-    $abbrechen.Content = 'Cancel'; $abbrechen.MinWidth = 90; $abbrechen.Height = 26
+    $abbrechen.Content = Get-ToolText 'Abbrechen' 'Cancel'; $abbrechen.MinWidth = 90; $abbrechen.Height = 26
     $abbrechen.IsCancel = $true; $abbrechen.IsDefault = $true
     $loeschen.Add_Click({ $win.Tag = @{ WithNdr = [bool]$ndr.IsChecked }; $win.Close() }.GetNewClosure())
     $abbrechen.Add_Click({ $win.Close() }.GetNewClosure())
@@ -347,7 +351,7 @@ function New-SuspendQueueDialog {
     # Angehalten wird nur nach Klick auf "Suspend", dann steht $true in Tag. Enter und Esc brechen ab.
     param([string[]]$Queue)
     $win = New-Object Windows.Window
-    $win.Title = 'Suspend Queue'
+    $win.Title = Get-ToolText 'Warteschlange anhalten' 'Suspend Queue'
     $win.SizeToContent = 'WidthAndHeight'; $win.MinWidth = 420; $win.MaxWidth = 640
     $win.ResizeMode = 'NoResize'; $win.ShowInTaskbar = $false
     $win.WindowStartupLocation = 'CenterOwner'
@@ -355,22 +359,22 @@ function New-SuspendQueueDialog {
     $panel = New-Object Windows.Controls.StackPanel
     $panel.Margin = '16'
     $frage = New-Object Windows.Controls.TextBlock
-    $frage.Text = if ($Queue.Count -eq 1) { 'Suspend this queue?' } else { "Suspend these $($Queue.Count) queues?" }
+    $frage.Text = if ($Queue.Count -eq 1) { Get-ToolText 'Diese Warteschlange anhalten?' 'Suspend this queue?' } else { Get-ToolText "Diese $($Queue.Count) Warteschlangen anhalten?" "Suspend these $($Queue.Count) queues?" }
     $name = New-Object Windows.Controls.TextBlock
     # Höchstens zehn Namen, sonst wächst der Dialog über den Bildschirm hinaus.
     $zeilen = @($Queue | Select-Object -First 10)
-    if ($Queue.Count -gt 10) { $zeilen += "... and $($Queue.Count - 10) more" }
+    if ($Queue.Count -gt 10) { $zeilen += Get-ToolText "... und $($Queue.Count - 10) weitere" "... and $($Queue.Count - 10) more" }
     $name.Text = $zeilen -join "`n"; $name.FontWeight = 'SemiBold'; $name.TextWrapping = 'Wrap'; $name.Margin = '0,8,0,12'
     $hinweis = New-Object Windows.Controls.TextBlock
-    $hinweis.Text = 'Messages stay in a suspended queue and are not delivered until someone selects "Resume Queue".'
+    $hinweis.Text = Get-ToolText 'Nachrichten bleiben in einer angehaltenen Warteschlange und werden erst zugestellt, wenn jemand "Warteschlange fortsetzen" wählt.' 'Messages stay in a suspended queue and are not delivered until someone selects "Resume Queue".'
     $hinweis.TextWrapping = 'Wrap'; $hinweis.Margin = '0,0,0,16'
 
     $knoepfe = New-Object Windows.Controls.StackPanel
     $knoepfe.Orientation = 'Horizontal'; $knoepfe.HorizontalAlignment = 'Right'
     $anhalten = New-Object Windows.Controls.Button
-    $anhalten.Content = 'Suspend'; $anhalten.MinWidth = 90; $anhalten.Height = 26; $anhalten.Margin = '0,0,8,0'
+    $anhalten.Content = Get-ToolText 'Anhalten' 'Suspend'; $anhalten.MinWidth = 90; $anhalten.Height = 26; $anhalten.Margin = '0,0,8,0'
     $abbrechen = New-Object Windows.Controls.Button
-    $abbrechen.Content = 'Cancel'; $abbrechen.MinWidth = 90; $abbrechen.Height = 26
+    $abbrechen.Content = Get-ToolText 'Abbrechen' 'Cancel'; $abbrechen.MinWidth = 90; $abbrechen.Height = 26
     $abbrechen.IsCancel = $true; $abbrechen.IsDefault = $true
     $anhalten.Add_Click({ $win.Tag = $true; $win.Close() }.GetNewClosure())
     $abbrechen.Add_Click({ $win.Close() }.GetNewClosure())
@@ -403,10 +407,10 @@ function Show-ItemError {
     param([string]$Verb, [int]$Total, [string[]]$Failed, [string]$Kind)
     if (-not $Failed.Count) { return }
     $zeilen = @($Failed | Select-Object -First 10)
-    if ($Failed.Count -gt 10) { $zeilen += "... and $($Failed.Count - 10) more" }
+    if ($Failed.Count -gt 10) { $zeilen += Get-ToolText "... und $($Failed.Count - 10) weitere" "... and $($Failed.Count - 10) more" }
     [System.Windows.MessageBox]::Show(
-        "$Verb`: $($Failed.Count) error(s) for $Total $Kind(s).`n`n$($zeilen -join "`n")",
-        "$Verb incomplete", 'OK', 'Warning') | Out-Null
+        (Get-ToolText "$Verb`: $($Failed.Count) Fehler bei $Total $Kind.`n`n$($zeilen -join "`n")" "$Verb`: $($Failed.Count) error(s) for $Total $Kind(s).`n`n$($zeilen -join "`n")"),
+        (Get-ToolText "$Verb unvollständig" "$Verb incomplete"), 'OK', 'Warning') | Out-Null
 }
 
 function Get-DefaultServerIndex {
@@ -458,7 +462,7 @@ function Copy-Text {
     if (-not $Text) { return }
     # Ein anderes Programm kann die Zwischenablage kurz sperren.
     try { [System.Windows.Clipboard]::SetDataObject($Text, $true) }
-    catch { [System.Windows.MessageBox]::Show("The clipboard is in use by another program. Try again.`n$($_.Exception.Message)", 'Copy', 'OK', 'Warning') | Out-Null }
+    catch { [System.Windows.MessageBox]::Show((Get-ToolText "Die Zwischenablage wird gerade von einem anderen Programm benutzt. Bitte erneut versuchen.`n$($_.Exception.Message)" "The clipboard is in use by another program. Try again.`n$($_.Exception.Message)"), (Get-ToolText 'Kopieren' 'Copy'), 'OK', 'Warning') | Out-Null }
 }
 
 function Set-ErrorColumn {
@@ -476,8 +480,8 @@ function Add-CopySupport {
     $Grid.Resources.Add([Windows.Controls.ToolTip], [Windows.Markup.XamlReader]::Parse('<Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="ToolTip"><Setter Property="ContentTemplate"><Setter.Value><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" MaxWidth="700"/></DataTemplate></Setter.Value></Setter></Style>'))
     $menue = $Grid.ContextMenu
     [void]$menue.Items.Add((New-Object Windows.Controls.Separator))
-    $fehler = New-Object Windows.Controls.MenuItem; $fehler.Header = 'Copy Last Error'; $fehler.Tag = $Grid
-    $zeile = New-Object Windows.Controls.MenuItem; $zeile.Header = 'Copy Row'; $zeile.InputGestureText = 'Ctrl+C'; $zeile.Tag = $Grid
+    $fehler = New-Object Windows.Controls.MenuItem; $fehler.Header = (Get-ToolText 'Letzten Fehler kopieren' 'Copy Last Error'); $fehler.Tag = $Grid
+    $zeile = New-Object Windows.Controls.MenuItem; $zeile.Header = (Get-ToolText 'Zeile kopieren' 'Copy Row'); $zeile.InputGestureText = 'Ctrl+C'; $zeile.Tag = $Grid
     [void]$menue.Items.Add($fehler); [void]$menue.Items.Add($zeile)
     $fehler.Add_Click({ Copy-Text (Get-ErrorText $this.Tag.SelectedItems) })
     $zeile.Add_Click({ Copy-Text (Get-RowText $this.Tag) })
@@ -497,13 +501,15 @@ function Add-CopySupport {
 
 function Open-QueueViewerDialog {
     param (
-        [string]$Title = "Exchange Queue Viewer"
+        [string]$Title
     )
 
     Add-Type -AssemblyName PresentationFramework
     Add-Type -AssemblyName PresentationCore
 
     # ---------- Window ----------
+    # Titelzeile: Werkzeugname in der gewählten Sprache plus Blog-Adresse.
+    if (-not $Title) { $Title = (Get-ToolText 'Exchange-Warteschlangen' 'Exchange Queue Viewer') + "  -  $script:BlogUrl" }
     $window = New-Object Windows.Window
     $window.Title  = $Title
     $window.Width  = 1100
@@ -546,7 +552,7 @@ function Open-QueueViewerDialog {
     }
 
     $lbl = New-Object Windows.Controls.TextBlock
-    $lbl.Text = "Server:"
+    $lbl.Text = Get-ToolText "Server:" "Server:"
     $lbl.VerticalAlignment = 'Center'
     $lbl.Margin = "0,0,6,0"
     $toolbar.Children.Add($lbl) | Out-Null
@@ -561,19 +567,19 @@ function Open-QueueViewerDialog {
     [Windows.Controls.Grid]::SetColumn($combo, 1)
 
     $btnConnect = New-Object Windows.Controls.Button
-    $btnConnect.Content = "Connect"
+    $btnConnect.Content = Get-ToolText "Verbinden" "Connect"
     $btnConnect.MinWidth = 100; $btnConnect.Height = 26; $btnConnect.Margin = "0,0,8,0"
     $toolbar.Children.Add($btnConnect) | Out-Null
     [Windows.Controls.Grid]::SetColumn($btnConnect, 3)
 
     $btnRefresh = New-Object Windows.Controls.Button
-    $btnRefresh.Content = "Refresh"
+    $btnRefresh.Content = Get-ToolText "Aktualisieren" "Refresh"
     $btnRefresh.MinWidth = 90; $btnRefresh.Height = 26
     $toolbar.Children.Add($btnRefresh) | Out-Null
     [Windows.Controls.Grid]::SetColumn($btnRefresh, 4)
 
     $chkAutoRefresh = New-Object Windows.Controls.CheckBox
-    $chkAutoRefresh.Content = "Auto-Refresh"
+    $chkAutoRefresh.Content = Get-ToolText "Automatisch aktualisieren" "Auto-Refresh"
     $chkAutoRefresh.VerticalAlignment = 'Center'
     $chkAutoRefresh.Margin = "0,0,4,0"
     $toolbar.Children.Add($chkAutoRefresh) | Out-Null
@@ -612,31 +618,31 @@ function Open-QueueViewerDialog {
     $actionBar.Margin = "10,0,10,6"
 
     $btnSuspendQueue = New-Object Windows.Controls.Button
-    $btnSuspendQueue.Content = "Suspend Queue"
+    $btnSuspendQueue.Content = Get-ToolText "Warteschlange anhalten" "Suspend Queue"
     $btnSuspendQueue.MinWidth = 100; $btnSuspendQueue.Height = 26; $btnSuspendQueue.Margin = "0,0,6,0"
     $btnSuspendQueue.IsEnabled = $false
     $actionBar.Children.Add($btnSuspendQueue) | Out-Null
 
     $btnResumeQueue = New-Object Windows.Controls.Button
-    $btnResumeQueue.Content = "Resume Queue"
+    $btnResumeQueue.Content = Get-ToolText "Warteschlange fortsetzen" "Resume Queue"
     $btnResumeQueue.MinWidth = 100; $btnResumeQueue.Height = 26; $btnResumeQueue.Margin = "0,0,6,0"
     $btnResumeQueue.IsEnabled = $false
     $actionBar.Children.Add($btnResumeQueue) | Out-Null
 
     $btnRetryQueue = New-Object Windows.Controls.Button
-    $btnRetryQueue.Content = "Retry Queue"
+    $btnRetryQueue.Content = Get-ToolText "Warteschlange wiederholen" "Retry Queue"
     $btnRetryQueue.MinWidth = 90; $btnRetryQueue.Height = 26; $btnRetryQueue.Margin = "0,0,14,0"
     $btnRetryQueue.IsEnabled = $false
     $actionBar.Children.Add($btnRetryQueue) | Out-Null
 
     $btnViewMsgs = New-Object Windows.Controls.Button
-    $btnViewMsgs.Content = "View Messages..."
+    $btnViewMsgs.Content = Get-ToolText "Nachrichten anzeigen..." "View Messages..."
     $btnViewMsgs.MinWidth = 110; $btnViewMsgs.Height = 26; $btnViewMsgs.Margin = "0,0,14,0"
     $btnViewMsgs.IsEnabled = $false
     $actionBar.Children.Add($btnViewMsgs) | Out-Null
 
     $btnDeleteAllMsgs = New-Object Windows.Controls.Button
-    $btnDeleteAllMsgs.Content = "Delete All Messages..."
+    $btnDeleteAllMsgs.Content = Get-ToolText "Alle Nachrichten löschen..." "Delete All Messages..."
     $btnDeleteAllMsgs.MinWidth = 140; $btnDeleteAllMsgs.Height = 26
     $btnDeleteAllMsgs.IsEnabled = $false
     $actionBar.Children.Add($btnDeleteAllMsgs) | Out-Null
@@ -667,28 +673,28 @@ function Open-QueueViewerDialog {
     $contextMenu = New-Object System.Windows.Controls.ContextMenu
 
     $miSuspend = New-Object System.Windows.Controls.MenuItem
-    $miSuspend.Header = "Suspend Queue"; $miSuspend.IsEnabled = $false
+    $miSuspend.Header = Get-ToolText "Warteschlange anhalten" "Suspend Queue"; $miSuspend.IsEnabled = $false
     $contextMenu.Items.Add($miSuspend) | Out-Null
 
     $miResume = New-Object System.Windows.Controls.MenuItem
-    $miResume.Header = "Resume Queue"; $miResume.IsEnabled = $false
+    $miResume.Header = Get-ToolText "Warteschlange fortsetzen" "Resume Queue"; $miResume.IsEnabled = $false
     $contextMenu.Items.Add($miResume) | Out-Null
 
     $miRetry = New-Object System.Windows.Controls.MenuItem
-    $miRetry.Header = "Retry Queue"; $miRetry.IsEnabled = $false
+    $miRetry.Header = Get-ToolText "Warteschlange wiederholen" "Retry Queue"; $miRetry.IsEnabled = $false
     $contextMenu.Items.Add($miRetry) | Out-Null
 
     $contextMenu.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
 
     $miView = New-Object System.Windows.Controls.MenuItem
-    $miView.Header = "View Messages..."
+    $miView.Header = Get-ToolText "Nachrichten anzeigen..." "View Messages..."
     $miView.IsEnabled = $false
     $contextMenu.Items.Add($miView) | Out-Null
 
     $contextMenu.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
 
     $miDelete = New-Object System.Windows.Controls.MenuItem
-    $miDelete.Header = "Delete All Messages..."; $miDelete.IsEnabled = $false
+    $miDelete.Header = Get-ToolText "Alle Nachrichten löschen..." "Delete All Messages..."; $miDelete.IsEnabled = $false
     $contextMenu.Items.Add($miDelete) | Out-Null
 
     $dataGrid.ContextMenu = $contextMenu
@@ -700,7 +706,7 @@ function Open-QueueViewerDialog {
     $errorPanel = New-Object Windows.Controls.DockPanel
     $errorPanel.Margin = "10,0,10,10"
     $lblError = New-Object Windows.Controls.TextBlock
-    $lblError.Text = "Last error:"
+    $lblError.Text = Get-ToolText "Letzter Fehler:" "Last error:"
     $lblError.Margin = "0,4,8,0"
     [Windows.Controls.DockPanel]::SetDock($lblError, 'Left')
     [void]$errorPanel.Children.Add($lblError)
@@ -765,11 +771,11 @@ function Open-QueueViewerDialog {
 
     $loadQueues = {
         param([string]$server, [switch]$Quiet)
-        $txtStatus.Text = "Connecting to $server..."
+        $txtStatus.Text = Get-ToolText "Verbindung zu $server..." "Connecting to $server..."
         & $flushUI
         $window.Cursor = [System.Windows.Input.Cursors]::Wait
         try {
-            $txtStatus.Text = "Loading queues on $server..."
+            $txtStatus.Text = Get-ToolText "Warteschlangen auf $server werden geladen..." "Loading queues on $server..."
             & $flushUI
             $localFQDN = "$($env:COMPUTERNAME).$((Get-WmiObject Win32_ComputerSystem).Domain)"
             if ($server -and ($server -eq $env:COMPUTERNAME -or $server -eq $localFQDN)) {
@@ -778,23 +784,23 @@ function Open-QueueViewerDialog {
                 $qs = Get-Queue -Server $server -ResultSize Unlimited -ErrorAction Stop
             }
 
-            $txtStatus.Text = "Processing data..."
+            $txtStatus.Text = Get-ToolText "Daten werden aufbereitet..." "Processing data..."
             & $flushUI
             $data = @($qs | Select-Object Identity, NextHopDomain, DeliveryType, Status, MessageCount, NextRetryTime, @{ n = 'LastError'; e = { if ("$($_.LastError)") { "$($_.LastError)" } } })   # ohne Fehler $null: kein leerer Tooltip
 
             if ($data.Count -gt 0) { & $createColumns $data[0] }
             Update-GridRows -Grid $dataGrid -Rows $data
-            $txtStatus.Text = "$(Get-Date -Format 'HH:mm:ss')  |  Queues: $($data.Count)  |  Server: $server"
+            $txtStatus.Text = Get-ToolText "$(Get-Date -Format 'HH:mm:ss')  |  Warteschlangen: $($data.Count)  |  Server: $server" "$(Get-Date -Format 'HH:mm:ss')  |  Queues: $($data.Count)  |  Server: $server"
         }
         catch {
             $grund = $_.Exception.Message
             Update-GridRows -Grid $dataGrid -Rows @()
-            $txtStatus.Text = "$(Get-Date -Format 'HH:mm:ss')  |  Error: $grund"
+            $txtStatus.Text = Get-ToolText "$(Get-Date -Format 'HH:mm:ss')  |  Fehler: $grund" "$(Get-Date -Format 'HH:mm:ss')  |  Error: $grund"
             # Die automatische Aktualisierung meldet nur in der Statuszeile, sonst käme je Takt ein Fenster.
             if (-not $Quiet) {
                 [System.Windows.MessageBox]::Show(
-                    "Failed to load queues on $server`n$grund",
-                    "Get-Queue Error", 'OK', 'Error'
+                    (Get-ToolText "Warteschlangen auf $server ließen sich nicht laden`n$grund" "Failed to load queues on $server`n$grund"),
+                    (Get-ToolText 'Fehler beim Laden der Warteschlangen' 'Get-Queue Error'), 'OK', 'Error'
                 ) | Out-Null
             }
         }
@@ -841,8 +847,8 @@ function Open-QueueViewerDialog {
         $errors = @(Invoke-ForEachItem -Identity $Ids -Action $Action)
         $server = if ($combo.SelectedItem) { $combo.SelectedItem } else { $combo.Text }
         & $loadQueues $server
-        $txtStatus.Text = "$Done $($Ids.Count - $errors.Count) of $($Ids.Count) queue(s)  |  $($txtStatus.Text)"
-        Show-ItemError -Verb $Verb -Total $Ids.Count -Failed $errors -Kind 'queue'
+        $txtStatus.Text = Get-ToolText "$Done $($Ids.Count - $errors.Count) von $($Ids.Count) Warteschlange(n)  |  $($txtStatus.Text)" "$Done $($Ids.Count - $errors.Count) of $($Ids.Count) queue(s)  |  $($txtStatus.Text)"
+        Show-ItemError -Verb $Verb -Total $Ids.Count -Failed $errors -Kind (Get-ToolText 'Warteschlangen' 'queue')
     }
     $selectedQueues = { $dataGrid.SelectedItems | ForEach-Object { $_.Identity.ToString() } }
 
@@ -851,16 +857,16 @@ function Open-QueueViewerDialog {
         $names = @(& $selectedQueues)
         if (-not $names.Count) { return }
         if (-not (Show-SuspendQueueDialog -Queue $names -Owner $window)) { return }
-        & $runOnQueues 'Suspend' 'Suspended' $names { param($id) Suspend-Queue -Identity $id -Confirm:$false -ErrorAction Stop }
+        & $runOnQueues (Get-ToolText 'Anhalten' 'Suspend') (Get-ToolText 'Angehalten' 'Suspended') $names { param($id) Suspend-Queue -Identity $id -Confirm:$false -ErrorAction Stop }
     }
     $miSuspend.Add_Click({ & $doSuspendQueue })
     $btnSuspendQueue.Add_Click({ & $doSuspendQueue })
 
-    $doResumeQueue = { & $runOnQueues 'Resume' 'Resumed' @(& $selectedQueues) { param($id) Resume-Queue -Identity $id -Confirm:$false -ErrorAction Stop } }
+    $doResumeQueue = { & $runOnQueues (Get-ToolText 'Fortsetzen' 'Resume') (Get-ToolText 'Fortgesetzt' 'Resumed') @(& $selectedQueues) { param($id) Resume-Queue -Identity $id -Confirm:$false -ErrorAction Stop } }
     $miResume.Add_Click({ & $doResumeQueue })
     $btnResumeQueue.Add_Click({ & $doResumeQueue })
 
-    $doRetryQueue = { & $runOnQueues 'Retry' 'Retry triggered for' @(& $selectedQueues) { param($id) Retry-Queue -Identity $id -Resubmit $false -Confirm:$false -ErrorAction Stop } }
+    $doRetryQueue = { & $runOnQueues (Get-ToolText 'Wiederholen' 'Retry') (Get-ToolText 'Wiederholung ausgelöst für' 'Retry triggered for') @(& $selectedQueues) { param($id) Retry-Queue -Identity $id -Resubmit $false -Confirm:$false -ErrorAction Stop } }
     $miRetry.Add_Click({ & $doRetryQueue })
     $btnRetryQueue.Add_Click({ & $doRetryQueue })
 
@@ -877,7 +883,7 @@ function Open-QueueViewerDialog {
                 Select-Object $messageColumns)
 
             $msgWin = New-Object Windows.Window
-            $msgWin.Title = "Messages in $queueId  ($($messages.Count))"
+            $msgWin.Title = Get-ToolText "Nachrichten in $queueId  ($($messages.Count))" "Messages in $queueId  ($($messages.Count))"
             $msgWin.Width = 980
             $msgWin.Height = 600
             $msgWin.MinWidth = 600
@@ -896,36 +902,36 @@ function Open-QueueViewerDialog {
             $msgBar.Margin = "10,8,10,6"
 
             $btnSuspendMsg = New-Object Windows.Controls.Button
-            $btnSuspendMsg.Content = "Suspend"
+            $btnSuspendMsg.Content = Get-ToolText "Anhalten" "Suspend"
             $btnSuspendMsg.MinWidth = 80; $btnSuspendMsg.Height = 26; $btnSuspendMsg.Margin = "0,0,6,0"
             $btnSuspendMsg.IsEnabled = $false
             $msgBar.Children.Add($btnSuspendMsg) | Out-Null
 
             $btnResumeMsg = New-Object Windows.Controls.Button
-            $btnResumeMsg.Content = "Resume"
+            $btnResumeMsg.Content = Get-ToolText "Fortsetzen" "Resume"
             $btnResumeMsg.MinWidth = 80; $btnResumeMsg.Height = 26; $btnResumeMsg.Margin = "0,0,14,0"
             $btnResumeMsg.IsEnabled = $false
             $msgBar.Children.Add($btnResumeMsg) | Out-Null
 
             $btnViewDetails = New-Object Windows.Controls.Button
-            $btnViewDetails.Content = "View Details..."
+            $btnViewDetails.Content = Get-ToolText "Details anzeigen..." "View Details..."
             $btnViewDetails.MinWidth = 100; $btnViewDetails.Height = 26; $btnViewDetails.Margin = "0,0,14,0"
             $msgBar.Children.Add($btnViewDetails) | Out-Null
 
             $btnDeleteNdr = New-Object Windows.Controls.Button
-            $btnDeleteNdr.Content = "Delete with NDR..."
+            $btnDeleteNdr.Content = Get-ToolText "Mit NDR löschen..." "Delete with NDR..."
             $btnDeleteNdr.MinWidth = 110; $btnDeleteNdr.Height = 26; $btnDeleteNdr.Margin = "0,0,6,0"
             $btnDeleteNdr.IsEnabled = $false
             $msgBar.Children.Add($btnDeleteNdr) | Out-Null
 
             $btnDeleteNoNdr = New-Object Windows.Controls.Button
-            $btnDeleteNoNdr.Content = "Delete without NDR..."
+            $btnDeleteNoNdr.Content = Get-ToolText "Ohne NDR löschen..." "Delete without NDR..."
             $btnDeleteNoNdr.MinWidth = 130; $btnDeleteNoNdr.Height = 26; $btnDeleteNoNdr.Margin = "0,0,14,0"
             $btnDeleteNoNdr.IsEnabled = $false
             $msgBar.Children.Add($btnDeleteNoNdr) | Out-Null
 
             $btnExportCsv = New-Object Windows.Controls.Button
-            $btnExportCsv.Content = "Export CSV..."
+            $btnExportCsv.Content = Get-ToolText "CSV exportieren..." "Export CSV..."
             $btnExportCsv.MinWidth = 90; $btnExportCsv.Height = 26
             $msgBar.Children.Add($btnExportCsv) | Out-Null
 
@@ -949,7 +955,7 @@ function Open-QueueViewerDialog {
                 $updated = @(Get-Message -Queue $queueId -IncludeRecipientInfo -ResultSize Unlimited -ErrorAction Stop |
                     Select-Object $messageColumns)
                 $msgGrid.ItemsSource = $updated
-                $msgWin.Title = "Messages in $queueId  ($($updated.Count))"
+                $msgWin.Title = Get-ToolText "Nachrichten in $queueId  ($($updated.Count))" "Messages in $queueId  ($($updated.Count))"
             }
 
             $btnViewDetails.IsEnabled = $false
@@ -976,7 +982,7 @@ function Open-QueueViewerDialog {
                 if ($null -eq $msg) { return }
 
                         $detailWin = New-Object Windows.Window
-                        $detailWin.Title = "Message Details"
+                        $detailWin.Title = Get-ToolText "Nachrichtendetails" "Message Details"
                         $detailWin.Width = 660
                         $detailWin.Height = 460
                         $detailWin.MinWidth = 400
@@ -994,7 +1000,7 @@ function Open-QueueViewerDialog {
                         $detailBar.Orientation = 'Horizontal'
                         $detailBar.Margin = "10,8,10,6"
                         $btnExportEml = New-Object Windows.Controls.Button
-                        $btnExportEml.Content = "Export as .eml..."
+                        $btnExportEml.Content = Get-ToolText "Als .eml exportieren..." "Export as .eml..."
                         $btnExportEml.MinWidth = 150; $btnExportEml.Height = 26
                         $detailBar.Children.Add($btnExportEml) | Out-Null
                         $detailRoot.Children.Add($detailBar) | Out-Null
@@ -1047,22 +1053,22 @@ function Open-QueueViewerDialog {
                         $msgIdentity = $msg.Identity.ToString()
                         $btnExportEml.Add_Click({
                             $dlg = New-Object Microsoft.Win32.SaveFileDialog
-                            $dlg.Filter = "EML Files|*.eml|All Files|*.*"
+                            $dlg.Filter = Get-ToolText "EML-Dateien|*.eml|Alle Dateien|*.*" "EML Files|*.eml|All Files|*.*"
                             $dlg.FileName = "message_$(Get-Date -Format 'yyyyMMdd_HHmmss').eml"
                             if ($dlg.ShowDialog() -ne $true) { return }
                             try {
                                 $hinweis = Export-QueueMessage -Identity $msgIdentity -Path $dlg.FileName
-                                $text = "Exported to:`n$($dlg.FileName)"
+                                $text = Get-ToolText "Exportiert nach:`n$($dlg.FileName)" "Exported to:`n$($dlg.FileName)"
                                 if ($hinweis) {
-                                    [System.Windows.MessageBox]::Show("$text`n`n$hinweis", "Exported with warning", 'OK', 'Warning') | Out-Null
+                                    [System.Windows.MessageBox]::Show("$text`n`n$hinweis", (Get-ToolText "Mit Warnung exportiert" "Exported with warning"), 'OK', 'Warning') | Out-Null
                                 } else {
-                                    [System.Windows.MessageBox]::Show($text, "Export Successful", 'OK', 'Information') | Out-Null
+                                    [System.Windows.MessageBox]::Show($text, (Get-ToolText "Export erfolgreich" "Export Successful"), 'OK', 'Information') | Out-Null
                                 }
                             }
                             catch {
                                 [System.Windows.MessageBox]::Show(
-                                    "Export failed:`n$($_.Exception.Message)",
-                                    "Error", 'OK', 'Error') | Out-Null
+                                    (Get-ToolText "Export gescheitert:`n$($_.Exception.Message)" "Export failed:`n$($_.Exception.Message)"),
+                                    (Get-ToolText "Fehler" "Error"), 'OK', 'Error') | Out-Null
                             }
                         })
 
@@ -1089,22 +1095,22 @@ function Open-QueueViewerDialog {
                 if (-not $ids.Count) { return }
                 $errors = @(Invoke-ForEachItem -Identity $ids -Action $Action)
                 try { & $reloadMessages }
-                catch { $errors += "The list could not be reloaded: $($_.Exception.Message)" }
+                catch { $errors += Get-ToolText "Die Liste ließ sich nicht neu laden: $($_.Exception.Message)" "The list could not be reloaded: $($_.Exception.Message)" }
                 Show-ItemError -Verb $Verb -Total $ids.Count -Failed $errors -Kind 'message'
             }
             $confirmDelete = {
                 param([string]$Ndr)
                 $n = $msgGrid.SelectedItems.Count
                 if ($n -eq 0) { return $false }
-                return ([System.Windows.MessageBox]::Show("Delete $n message(s) $Ndr NDR?", "Delete Messages", 'YesNo', 'Warning') -eq 'Yes')
+                return ([System.Windows.MessageBox]::Show((Get-ToolText "$n Nachricht(en) $Ndr NDR löschen?" "Delete $n message(s) $Ndr NDR?"), (Get-ToolText "Nachrichten löschen" "Delete Messages"), 'YesNo', 'Warning') -eq 'Yes')
             }
-            $doSuspendMsg = { & $runOnMessages 'Suspend' { param($id) Suspend-Message -Identity $id -Confirm:$false -ErrorAction Stop } }
-            $doResumeMsg  = { & $runOnMessages 'Resume'  { param($id) Resume-Message -Identity $id -Confirm:$false -ErrorAction Stop } }
+            $doSuspendMsg = { & $runOnMessages (Get-ToolText 'Anhalten' 'Suspend') { param($id) Suspend-Message -Identity $id -Confirm:$false -ErrorAction Stop } }
+            $doResumeMsg  = { & $runOnMessages (Get-ToolText 'Fortsetzen' 'Resume')  { param($id) Resume-Message -Identity $id -Confirm:$false -ErrorAction Stop } }
             $doDeleteNdr  = {
-                if (& $confirmDelete 'with') { & $runOnMessages 'Delete' { param($id) Remove-Message -Identity $id -WithNDR $true -Confirm:$false -ErrorAction Stop } }
+                if (& $confirmDelete (Get-ToolText 'mit' 'with')) { & $runOnMessages (Get-ToolText 'Löschen' 'Delete') { param($id) Remove-Message -Identity $id -WithNDR $true -Confirm:$false -ErrorAction Stop } }
             }
             $doDeleteNoNdr = {
-                if (& $confirmDelete 'without') { & $runOnMessages 'Delete' { param($id) Remove-Message -Identity $id -WithNDR $false -Confirm:$false -ErrorAction Stop } }
+                if (& $confirmDelete (Get-ToolText 'ohne' 'without')) { & $runOnMessages (Get-ToolText 'Löschen' 'Delete') { param($id) Remove-Message -Identity $id -WithNDR $false -Confirm:$false -ErrorAction Stop } }
             }
             $btnSuspendMsg.Add_Click({ & $doSuspendMsg })
             $btnResumeMsg.Add_Click({ & $doResumeMsg })
@@ -1112,25 +1118,25 @@ function Open-QueueViewerDialog {
             $btnDeleteNoNdr.Add_Click({ & $doDeleteNoNdr })
             $btnExportCsv.Add_Click({
                 $dlg = New-Object Microsoft.Win32.SaveFileDialog
-                $dlg.Filter = "CSV Files|*.csv"
+                $dlg.Filter = Get-ToolText "CSV-Dateien|*.csv" "CSV Files|*.csv"
                 $dlg.FileName = "messages_$(Get-Date -Format 'yyyyMMdd_HHmmss').csv"
                 if ($dlg.ShowDialog() -eq $true) {
                     try {
                         $msgGrid.ItemsSource | Export-Csv -Path $dlg.FileName -NoTypeInformation -Encoding UTF8 -ErrorAction Stop
-                        [System.Windows.MessageBox]::Show("Exported to:`n$($dlg.FileName)", "Export Successful", 'OK', 'Information') | Out-Null
+                        [System.Windows.MessageBox]::Show((Get-ToolText "Exportiert nach:`n$($dlg.FileName)" "Exported to:`n$($dlg.FileName)"), (Get-ToolText "Export erfolgreich" "Export Successful"), 'OK', 'Information') | Out-Null
                     } catch {
-                        [System.Windows.MessageBox]::Show("Export failed:`n$($_.Exception.Message)", "Error", 'OK', 'Error') | Out-Null
+                        [System.Windows.MessageBox]::Show((Get-ToolText "Export gescheitert:`n$($_.Exception.Message)" "Export failed:`n$($_.Exception.Message)"), (Get-ToolText "Fehler" "Error"), 'OK', 'Error') | Out-Null
                     }
                 }
             })
 
             # Context menu mirrors toolbar buttons
             $msgCtx = New-Object System.Windows.Controls.ContextMenu
-            $miMsgViewDetails = New-Object System.Windows.Controls.MenuItem; $miMsgViewDetails.Header = "View Details..."; $miMsgViewDetails.IsEnabled = $false
-            $miMsgSuspend    = New-Object System.Windows.Controls.MenuItem; $miMsgSuspend.Header    = "Suspend";               $miMsgSuspend.IsEnabled    = $false
-            $miMsgResume     = New-Object System.Windows.Controls.MenuItem; $miMsgResume.Header     = "Resume";                $miMsgResume.IsEnabled     = $false
-            $miMsgDelNdr     = New-Object System.Windows.Controls.MenuItem; $miMsgDelNdr.Header     = "Delete with NDR...";    $miMsgDelNdr.IsEnabled     = $false
-            $miMsgDelNoNdr   = New-Object System.Windows.Controls.MenuItem; $miMsgDelNoNdr.Header   = "Delete without NDR..."; $miMsgDelNoNdr.IsEnabled   = $false
+            $miMsgViewDetails = New-Object System.Windows.Controls.MenuItem; $miMsgViewDetails.Header = (Get-ToolText "Details anzeigen..." "View Details..."); $miMsgViewDetails.IsEnabled = $false
+            $miMsgSuspend    = New-Object System.Windows.Controls.MenuItem; $miMsgSuspend.Header    = (Get-ToolText "Anhalten" "Suspend");               $miMsgSuspend.IsEnabled    = $false
+            $miMsgResume     = New-Object System.Windows.Controls.MenuItem; $miMsgResume.Header     = (Get-ToolText "Fortsetzen" "Resume");                $miMsgResume.IsEnabled     = $false
+            $miMsgDelNdr     = New-Object System.Windows.Controls.MenuItem; $miMsgDelNdr.Header     = (Get-ToolText "Mit NDR löschen..." "Delete with NDR...");    $miMsgDelNdr.IsEnabled     = $false
+            $miMsgDelNoNdr   = New-Object System.Windows.Controls.MenuItem; $miMsgDelNoNdr.Header   = (Get-ToolText "Ohne NDR löschen..." "Delete without NDR..."); $miMsgDelNoNdr.IsEnabled   = $false
             $msgCtx.Items.Add($miMsgViewDetails) | Out-Null
             $msgCtx.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
             $msgCtx.Items.Add($miMsgSuspend)     | Out-Null
@@ -1152,7 +1158,7 @@ function Open-QueueViewerDialog {
             $msgWin.ShowDialog() | Out-Null
         }
         catch {
-            [System.Windows.MessageBox]::Show("Message view error: $($_.Exception.Message)", "Error", 'OK', 'Error') | Out-Null
+            [System.Windows.MessageBox]::Show((Get-ToolText "Fehler bei der Nachrichtenansicht: $($_.Exception.Message)" "Message view error: $($_.Exception.Message)"), (Get-ToolText "Fehler" "Error"), 'OK', 'Error') | Out-Null
         }
     }
 
@@ -1167,14 +1173,14 @@ function Open-QueueViewerDialog {
         $sum = ($rows | Measure-Object -Property MessageCount -Sum).Sum
         $wahl = Show-DeleteAllDialog -Queue $names -Count $sum -Owner $window
         if (-not $wahl) { return }
-        & $runOnQueues 'Empty' 'Emptied' $names {
+        & $runOnQueues (Get-ToolText 'Leeren' 'Empty') (Get-ToolText 'Geleert' 'Emptied') $names {
             param($id)
             # Ohne -ResultSize liefert Get-Message höchstens 1000 Nachrichten. Scheitert eine, etwa weil
             # sie gerade zugestellt wurde, werden die übrigen trotzdem gelöscht.
             $offen = @(Get-Message -Queue $id -ResultSize Unlimited -ErrorAction Stop |
                 Remove-Message -WithNDR $wahl.WithNdr -Confirm:$false -ErrorAction Continue 2>&1 |
                 Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })
-            if ($offen.Count) { throw "$($offen.Count) message(s) not deleted, first error: $($offen[0].Exception.Message)" }
+            if ($offen.Count) { throw (Get-ToolText "$($offen.Count) Nachricht(en) nicht gelöscht, erster Fehler: $($offen[0].Exception.Message)" "$($offen.Count) message(s) not deleted, first error: $($offen[0].Exception.Message)") }
         }
     }
     $miDelete.Add_Click({ & $doDeleteAllMessages })
@@ -1230,7 +1236,7 @@ function Open-QueueViewerDialog {
         $initTimer.Add_Tick({
             $this.Stop()
 
-            $txtStatus.Text = "Querying Exchange servers..."
+            $txtStatus.Text = Get-ToolText "Exchange-Server werden abgefragt..." "Querying Exchange servers..."
             & $flushUI
             try {
                 $servers = @(Get-ExchangeServer -ErrorAction Stop |
@@ -1238,7 +1244,7 @@ function Open-QueueViewerDialog {
                     Sort-Object Name |
                     Select-Object -ExpandProperty Name)
 
-                $txtStatus.Text = "Found $($servers.Count) server(s), populating list..."
+                $txtStatus.Text = Get-ToolText "$($servers.Count) Server gefunden, Liste wird gefüllt..." "Found $($servers.Count) server(s), populating list..."
                 & $flushUI
                 $combo.Items.Clear()
                 foreach ($s in $servers) { [void]$combo.Items.Add($s) }
@@ -1247,11 +1253,11 @@ function Open-QueueViewerDialog {
                     $combo.SelectedIndex = Get-DefaultServerIndex -Names $servers
                     & $loadQueues ($combo.SelectedItem)
                 } else {
-                    $txtStatus.Text = "No Exchange servers found - enter server name manually"
+                    $txtStatus.Text = Get-ToolText "Keine Exchange-Server gefunden - Servernamen von Hand eingeben" "No Exchange servers found - enter server name manually"
                 }
             }
             catch {
-                $txtStatus.Text = "Get-ExchangeServer failed ($($_.Exception.Message)) - enter server name manually and click Connect"
+                $txtStatus.Text = Get-ToolText "Get-ExchangeServer gescheitert ($($_.Exception.Message)) - Servernamen von Hand eingeben und auf Verbinden klicken" "Get-ExchangeServer failed ($($_.Exception.Message)) - enter server name manually and click Connect"
             }
         })
         $initTimer.Start()

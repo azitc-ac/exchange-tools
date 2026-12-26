@@ -9,11 +9,12 @@
     Bundle       = $true
     Notes        = 'Gehört auf einen Exchange-Server: braucht die Exchange-Verwaltungsshell und erhöhte Rechte.'
     # Neu in dieser Version; erscheint in den Release-Notizen. Mit jeder Version neu schreiben.
-    ChangesVersion = '1.2.0'
+    ChangesVersion = '1.3.0'
     Changes      = @(
-        'Neu: Unter der Liste steht der vollständige letzte Fehler der gewählten Warteschlange, markierbar und kopierbar. In der Liste zeigt ihn ein Tooltip.'
-        'Neu: „Copy Last Error“ und „Copy Row“ im Kontextmenü der Warteschlangen und der Nachrichten.'
-        'In den Nachrichtendetails lässt sich jeder Text markieren und kopieren.'
-        'Ein Rechtsklick wählt die Zeile unter der Maus. Vorher galt das Kontextmenü für die zuvor markierte Zeile.'
+        'Die Oberfläche ist jetzt zweisprachig: Fenstertitel, Knöpfe, Kontextmenüs, Dialoge und Meldungen erscheinen auf Deutsch oder Englisch.'
+        'Die Sprache richtet sich nach der Windows-Anzeigesprache: deutsches Windows zeigt Deutsch, sonst Englisch.'
+        'Exchange-Begriffe und die Spaltenköpfe der Warteschlangen und Nachrichten bleiben englisch, damit sie zu Exchange und zum CSV-Export passen.'
+        'In der Titelzeile steht jetzt die Blog-Adresse blog.zarenko.net.'
+        'Es ist nichts zu tun; die Sprache wird beim Start automatisch gewählt.'
     )
 }
