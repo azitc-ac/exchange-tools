@@ -49,6 +49,17 @@ Write-Output "`n######## B. Jedes Werkzeug ist release-faehig ########"
 $werkzeuge = @(Get-ChildItem . -Directory |
                Where-Object { $_.Name -notmatch '^\.|^build$|^dist$' } |
                Sort-Object Name)
+
+# Bewusst ohne Release, mit Grund. Bekommt ein Werkzeug seine release.psd1 oder verschwindet
+# der Ordner, muss der Eintrag raus.
+$OhneRelease = @{
+    'ExtensionAttributeSync' = 'noch ungetestet gegen echtes AD und Exchange Online'
+}
+foreach ($n in $OhneRelease.Keys) {
+    if ((Test-Path $n) -and -not (Test-Path "$n/release.psd1")) { $pass++; Write-Output "  OK   $n bewusst ohne Release: $($OhneRelease[$n])" }
+    else { $fail++; Write-Output "  FEHL OhneRelease nennt '$n', der Eintrag ist erledigt - entfernen" }
+}
+$werkzeuge = @($werkzeuge | Where-Object { -not $OhneRelease.ContainsKey($_.Name) })
 $ohneMeta = @($werkzeuge | Where-Object { -not (Test-Path (Join-Path $_.Name 'release.psd1')) })
 if ($ohneMeta) {
     foreach ($o in $ohneMeta) { $fail++; Write-Output "  FEHL $($o.Name): keine release.psd1 - bekaeme nie ein Release" }
