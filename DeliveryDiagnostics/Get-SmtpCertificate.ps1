@@ -30,7 +30,8 @@ $ErrorActionPreference = 'Continue'
 # und wird von build/Sync-Prolog.ps1 gepflegt - nicht von Hand aendern.
 $script:RequiredCmdlets = @('Get-ExchangeCertificate', 'Get-ExchangeServer', 'Get-ReceiveConnector', 'Get-SendConnector')
 $script:ToolIsGui       = $false
-$script:ToolLanguage = 'de'
+# Sprache automatisch nach der Windows-Anzeigesprache (de sonst en)
+$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'de') { 'de' } else { 'en' })
 # <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
 #                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
 # Erwartet davor gesetzt:
@@ -234,6 +235,11 @@ function Initialize-OnPremPrerequisite {
 Initialize-OnPremPrerequisite
 # </prolog:onprem>
 }
+
+# Titelzeile der Konsole: Werkzeugname in der gewählten Sprache plus Blog-Adresse.
+$script:BlogUrl = 'https://blog.zarenko.net'
+try { $Host.UI.RawUI.WindowTitle = (Get-ToolText 'SMTP-Zertifikat' 'SMTP certificate') + "  -  $script:BlogUrl" } catch { }
+
 if (-not $Server) { $Server = @((Get-ExchangeServer | Where-Object { $_.ServerRole -match 'Mailbox' }).Name) }
 
 function Get-StartTlsCertificate {
@@ -241,7 +247,7 @@ function Get-StartTlsCertificate {
     param([string]$HostName, [int]$Port, [int]$TimeoutMs = 8000)
     $tcp = New-Object Net.Sockets.TcpClient
     try {
-        if (-not $tcp.ConnectAsync($HostName, $Port).Wait($TimeoutMs)) { return "Zeitüberschreitung: keine Verbindung nach $($TimeoutMs / 1000) s" }
+        if (-not $tcp.ConnectAsync($HostName, $Port).Wait($TimeoutMs)) { return (Get-ToolText "Zeitüberschreitung: keine Verbindung nach $($TimeoutMs / 1000) s" "Timeout: no connection after $($TimeoutMs / 1000) s") }
         # Ohne Zeitgrenze wartet ReadLine endlos auf ein Ziel, das annimmt und dann schweigt.
         $stream = $tcp.GetStream(); $stream.ReadTimeout = $TimeoutMs
         $reader = New-Object IO.StreamReader($stream)
@@ -256,15 +262,15 @@ function Get-StartTlsCertificate {
                 if ($line -match 'STARTTLS') { $sawStartTls = $true }
                 if ($line -match '^\d{3} ') { break }     # letzte Zeile der EHLO-Antwort
             }
-            if (-not $sawStartTls) { return 'STARTTLS wird nicht angeboten' }
+            if (-not $sawStartTls) { return (Get-ToolText 'STARTTLS wird nicht angeboten' 'STARTTLS is not offered') }
             $writer.WriteLine('STARTTLS')
             $resp = $reader.ReadLine()
-            if ($resp -notmatch '^220') { return "STARTTLS abgelehnt: $resp" }
+            if ($resp -notmatch '^220') { return (Get-ToolText "STARTTLS abgelehnt: $resp" "STARTTLS rejected: $resp") }
         }
         $ssl = New-Object Net.Security.SslStream($stream, $false, { $true })
         $ssl.AuthenticateAsClient($HostName)
         return (New-Object Security.Cryptography.X509Certificates.X509Certificate2($ssl.RemoteCertificate))
-    } catch { return "Fehler: $($_.Exception.GetBaseException().Message)" }
+    } catch { return (Get-ToolText "Fehler: $($_.Exception.GetBaseException().Message)" "Error: $($_.Exception.GetBaseException().Message)") }
     finally { $tcp.Close() }
 }
 
@@ -279,7 +285,7 @@ function Get-InternalTransportCertificate {
         $srv = Get-ExchangeServer $ServerName -ErrorAction Stop
         $de = New-Object DirectoryServices.DirectoryEntry("LDAP://$($srv.DistinguishedName)")
         $raw = $de.Properties['msExchServerInternalTLSCert'].Value
-        if (-not $raw) { return 'Attribut ist leer' }
+        if (-not $raw) { return (Get-ToolText 'Attribut ist leer' 'attribute is empty') }
         $bytes = [byte[]]$raw
         # Der Blob ist ein serialisierter Zertifikatsspeicher - den liest .NET direkt.
         try {
@@ -301,21 +307,21 @@ function Get-InternalTransportCertificate {
                 }
             }
         }
-        return "Attribut vorhanden ($($bytes.Length) Byte), aber kein Zertifikat erkannt"
-    } catch { return "Fehler: $($_.Exception.Message)" }
+        return (Get-ToolText "Attribut vorhanden ($($bytes.Length) Byte), aber kein Zertifikat erkannt" "attribute present ($($bytes.Length) bytes), but no certificate recognized")
+    } catch { return (Get-ToolText "Fehler: $($_.Exception.Message)" "Error: $($_.Exception.Message)") }
 }
 
 function Show-Cert {
     param($Cert, [string]$Prefix = '  ')
     if ($Cert -is [string] -or -not $Cert) { Write-Host "$Prefix$Cert" -ForegroundColor Yellow; return }
     Write-Host ("$Prefix{0}" -f $Cert.Thumbprint) -ForegroundColor Green
-    Write-Host ("$Prefix  Antragsteller : {0}" -f $Cert.Subject)
-    Write-Host ("$Prefix  Aussteller    : {0}" -f $Cert.Issuer)
-    Write-Host ("$Prefix  Gültig        : {0} bis {1}" -f $Cert.NotBefore.ToString('yyyy-MM-dd'), $Cert.NotAfter.ToString('yyyy-MM-dd'))
+    Write-Host ((Get-ToolText "$Prefix  Antragsteller : {0}" "$Prefix  Subject       : {0}") -f $Cert.Subject)
+    Write-Host ((Get-ToolText "$Prefix  Aussteller    : {0}" "$Prefix  Issuer        : {0}") -f $Cert.Issuer)
+    Write-Host ((Get-ToolText "$Prefix  Gültig        : {0} bis {1}" "$Prefix  Valid         : {0} to {1}") -f $Cert.NotBefore.ToString('yyyy-MM-dd'), $Cert.NotAfter.ToString('yyyy-MM-dd'))
 }
 
 Write-Host ''
-Write-Host '=== 1. GEMESSEN: Was beim STARTTLS wirklich vorgezeigt wird ===' -ForegroundColor Cyan
+Write-Host (Get-ToolText '=== 1. GEMESSEN: Was beim STARTTLS wirklich vorgezeigt wird ===' '=== 1. MEASURED: What is actually presented during STARTTLS ===') -ForegroundColor Cyan
 $targets = @()
 foreach ($s in $Server) { $targets += (Get-ExchangeServer $s).Fqdn }
 foreach ($h in $ExternalHost) { $targets += $h }
@@ -327,14 +333,14 @@ foreach ($t in ($targets | Select-Object -Unique)) {
 }
 
 Write-Host ''
-Write-Host '=== 2. AD: internes Transportzertifikat (Server-zu-Server-TLS) ===' -ForegroundColor Cyan
+Write-Host (Get-ToolText '=== 2. AD: internes Transportzertifikat (Server-zu-Server-TLS) ===' '=== 2. AD: internal transport certificate (server-to-server TLS) ===') -ForegroundColor Cyan
 foreach ($s in $Server) {
     Write-Host "$s"
     Show-Cert (Get-InternalTransportCertificate -ServerName $s)
 }
 
 Write-Host ''
-Write-Host '=== 3. CONFIG: Zertifikate mit SMTP-Dienst ===' -ForegroundColor Cyan
+Write-Host (Get-ToolText '=== 3. CONFIG: Zertifikate mit SMTP-Dienst ===' '=== 3. CONFIG: certificates with the SMTP service ===') -ForegroundColor Cyan
 foreach ($s in $Server) {
     Write-Host "$s"
     Get-ExchangeCertificate -Server $s | Where-Object { $_.Services -match 'SMTP' } |
@@ -346,22 +352,22 @@ foreach ($s in $Server) {
                      @{n='SelfSigned';e={$_.IsSelfSigned}} -AutoSize | Out-String | Write-Host
 }
 
-Write-Host '=== 4. CONFIG: Connectoren, die ein Zertifikat erzwingen ===' -ForegroundColor Cyan
-Write-Host 'Send-Connectoren:'
+Write-Host (Get-ToolText '=== 4. CONFIG: Connectoren, die ein Zertifikat erzwingen ===' '=== 4. CONFIG: connectors that enforce a certificate ===') -ForegroundColor Cyan
+Write-Host (Get-ToolText 'Send-Connectoren:' 'Send connectors:')
 Get-SendConnector | Select-Object Name, @{n='TlsCertificateName';e={$_.TlsCertificateName}} |
     Format-Table -AutoSize -Wrap | Out-String | Write-Host
-Write-Host 'Receive-Connectoren (nur solche mit gesetztem TlsCertificateName):'
+Write-Host (Get-ToolText 'Receive-Connectoren (nur solche mit gesetztem TlsCertificateName):' 'Receive connectors (only those with TlsCertificateName set):')
 foreach ($s in $Server) {
     Get-ReceiveConnector -Server $s | Where-Object { $_.TlsCertificateName } |
         Select-Object Identity, @{n='TlsCertificateName';e={$_.TlsCertificateName}}, @{n='Bindings';e={$_.Bindings -join ', '}} |
         Format-Table -AutoSize -Wrap | Out-String | Write-Host
 }
 
-Write-Host '=== So liest man das Ergebnis ===' -ForegroundColor Cyan
-Write-Host '  Abschnitt 1 ist die Wahrheit: was der Server im Handshake liefert.'
-Write-Host '  Setzt ein Connector TlsCertificateName (Abschnitt 4), gilt genau dieses Zertifikat'
-Write-Host '    - die Angabe ist "<I>Aussteller<S>Antragsteller", NICHT der Fingerabdruck.'
-Write-Host '  Ohne TlsCertificateName wählt Exchange selbst - normalerweise das Zertifikat mit'
-Write-Host '    SMTP-Dienst, dessen Name zum FQDN des Connectors passt.'
-Write-Host '  Abschnitt 2 gilt nur für Server-zu-Server-TLS innerhalb der Organisation.'
+Write-Host (Get-ToolText '=== So liest man das Ergebnis ===' '=== How to read the result ===') -ForegroundColor Cyan
+Write-Host (Get-ToolText '  Abschnitt 1 ist die Wahrheit: was der Server im Handshake liefert.' '  Section 1 is the truth: what the server delivers in the handshake.')
+Write-Host (Get-ToolText '  Setzt ein Connector TlsCertificateName (Abschnitt 4), gilt genau dieses Zertifikat' '  If a connector sets TlsCertificateName (section 4), exactly that certificate applies')
+Write-Host (Get-ToolText '    - die Angabe ist "<I>Aussteller<S>Antragsteller", NICHT der Fingerabdruck.' '    - the value is "<I>Issuer<S>Subject", NOT the thumbprint.')
+Write-Host (Get-ToolText '  Ohne TlsCertificateName wählt Exchange selbst - normalerweise das Zertifikat mit' '  Without TlsCertificateName Exchange chooses itself - usually the certificate with')
+Write-Host (Get-ToolText '    SMTP-Dienst, dessen Name zum FQDN des Connectors passt.' '    the SMTP service whose name matches the connector''s FQDN.')
+Write-Host (Get-ToolText '  Abschnitt 2 gilt nur für Server-zu-Server-TLS innerhalb der Organisation.' '  Section 2 applies only to server-to-server TLS within the organization.')
 Wait-ToolWindow

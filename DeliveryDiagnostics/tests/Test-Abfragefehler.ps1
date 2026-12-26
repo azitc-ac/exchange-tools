@@ -20,6 +20,9 @@ $script:pass = 0; $script:fail = 0
 function Check([string]$Name, $Ok) {
     if ($Ok) { $script:pass++; Write-Output "  OK   $Name" } else { $script:fail++; Write-Output "  FEHL $Name" }
 }
+# Das Werkzeug ist jetzt zweisprachig: Attrappe und feste Sprache, damit die deutschen Erwartungen tragen.
+$script:ToolLanguage = 'de'
+function Get-ToolText([string]$De, [string]$En) { if ($script:ToolLanguage -eq 'en') { $En } else { $De } }
 
 function Hole-Baum([string]$Name) { [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $Quelle $Name), [ref]$null, [ref]$null) }
 $baum = Hole-Baum 'Test-MailboxDelivery.ps1'

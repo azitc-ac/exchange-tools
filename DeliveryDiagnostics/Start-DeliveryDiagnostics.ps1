@@ -12,7 +12,8 @@
 param()
 
 # Rückfragen und Fenster offen halten: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
-$script:ToolLanguage = 'de'
+# Sprache automatisch nach der Windows-Anzeigesprache (de sonst en)
+$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'de') { 'de' } else { 'en' })
 $script:ToolIsGui    = $false
 # <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
 #                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
@@ -148,17 +149,22 @@ function Wait-ToolWindow {
 }
 # </prolog:start>
 
+# Titelzeile der Konsole: Werkzeugname in der gewählten Sprache plus Blog-Adresse.
+$script:BlogUrl = 'https://blog.zarenko.net'
+try { $Host.UI.RawUI.WindowTitle = (Get-ToolText 'Zustellungs-Diagnose' 'Delivery diagnostics') + "  -  $script:BlogUrl" } catch { }
+
 $ordner = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path $MyInvocation.MyCommand.Path -Parent }
 $auswahl = @(
-    @{ Text = 'Die Störung besteht gerade: Zustand sichern, bevor jemand neu startet'; Skript = 'Save-DeliveryEvidence.ps1' }
-    @{ Text = 'Mails für Datenbanken auf einem bestimmten Server bleiben hängen: Server prüfen und vergleichen'; Skript = 'Test-MailboxDelivery.ps1' }
-    @{ Text = 'Welches Zertifikat zeigen meine Exchange-Server bei SMTP vor?'; Skript = 'Get-SmtpCertificate.ps1' }
-    @{ Text = 'Das Zertifikat eines einzelnen SMTP-Servers prüfen, auch eines fremden'; Skript = 'Get-SmtpTlsCertificate.ps1' }
+    @{ Text = Get-ToolText 'Die Störung besteht gerade: Zustand sichern, bevor jemand neu startet' 'The problem is happening right now: capture the state before anyone restarts'; Skript = 'Save-DeliveryEvidence.ps1' }
+    @{ Text = Get-ToolText 'Mails für Datenbanken auf einem bestimmten Server bleiben hängen: Server prüfen und vergleichen' 'Mail for databases on one server is stuck: check and compare servers'; Skript = 'Test-MailboxDelivery.ps1' }
+    @{ Text = Get-ToolText 'Welches Zertifikat zeigen meine Exchange-Server bei SMTP vor?' 'Which certificate do my Exchange servers present for SMTP?'; Skript = 'Get-SmtpCertificate.ps1' }
+    @{ Text = Get-ToolText 'Das Zertifikat eines einzelnen SMTP-Servers prüfen, auch eines fremden' 'Check the certificate of a single SMTP server, including a foreign one'; Skript = 'Get-SmtpTlsCertificate.ps1' }
 )
 if (-not (Test-ToolInteractive)) {
-    throw "Dieses Menü braucht eine Eingabe. Ohne Bediener das passende Skript direkt aufrufen: $(($auswahl | ForEach-Object { $_.Skript }) -join ', ')."
+    throw (Get-ToolText "Dieses Menü braucht eine Eingabe. Ohne Bediener das passende Skript direkt aufrufen: $(($auswahl | ForEach-Object { $_.Skript }) -join ', ')." `
+                        "This menu needs input. Without an operator, call the appropriate script directly: $(($auswahl | ForEach-Object { $_.Skript }) -join ', ').")
 }
-$wahl = Read-ToolChoice -Prompt 'Worum geht es?' -Options (@($auswahl | ForEach-Object { $_.Text }) + 'Beenden')
+$wahl = Read-ToolChoice -Prompt (Get-ToolText 'Worum geht es?' 'What is this about?') -Options (@($auswahl | ForEach-Object { $_.Text }) + (Get-ToolText 'Beenden' 'Exit'))
 if ($wahl -lt $auswahl.Count) {
     $skript = Join-Path $ordner $auswahl[$wahl].Skript
     if (Test-Path -LiteralPath $skript) {
@@ -166,7 +172,7 @@ if ($wahl -lt $auswahl.Count) {
         # Das aufgerufene Skript hält das Fenster am Ende selbst offen.
         & $skript
     } else {
-        Write-Host "$skript fehlt. Bitte das ZIP vollständig entpacken." -ForegroundColor Red
+        Write-Host (Get-ToolText "$skript fehlt. Bitte das ZIP vollständig entpacken." "$skript is missing. Please extract the ZIP completely.") -ForegroundColor Red
         Wait-ToolWindow
         exit 1
     }

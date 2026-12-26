@@ -6,13 +6,12 @@
     Bundle       = $true
     Notes        = 'Mehrere Skripte zur Zustelldiagnose. Auf einem Exchange-Server in der Verwaltungsshell ausführen.'
     # Neu in dieser Version; erscheint in den Release-Notizen. Mit jeder Version neu schreiben.
-    ChangesVersion = '1.1.0'
+    ChangesVersion = '1.2.0'
     Changes      = @(
-        'Neu: Start-DeliveryDiagnostics.ps1 führt über ein Menü nach Anliegen zum passenden Skript.'
-        'Neu: Test-MailboxDelivery schreibt das Ergebnis zusätzlich in eine Textdatei (-OutFolder).'
-        'Behoben: Get-SmtpTlsCertificate zeigt das Zertifikat der Gegenstelle wieder an.'
-        'Behoben: Laufende Dienste und fehlende Back-Pressure-Ereignisse auf entfernten Servern gelten nicht mehr als Störung, Routinemeldungen der Exchange-Überwachung auch nicht.'
-        'Gescheiterte Abfragen stehen mit Grund als „nicht prüfbar“ in der Ausgabe statt als OK.'
-        'Ohne Parameter fragen die Skripte die nötigen Angaben ab.'
+        'Alle Skripte der Zustelldiagnose geben jetzt wahlweise Deutsch oder Englisch aus (Menü, Prüfungen, Berichte, Rückfragen).'
+        'Die Sprache richtet sich automatisch nach der Windows-Anzeigesprache: Deutsch auf deutschem Windows, sonst Englisch.'
+        'Exchange-Fachbegriffe und Cmdlets bleiben englisch; Status- und Ergebnis-Codes sowie die erzeugten Dateinamen und -felder sind unverändert.'
+        'Die Titelzeile des Fensters zeigt den Werkzeugnamen und die Blog-Adresse blog.zarenko.net.'
+        'Es ist nichts zu tun; die Sprache wird beim Start automatisch gewählt.'
     )
 }

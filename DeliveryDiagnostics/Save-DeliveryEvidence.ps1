@@ -42,7 +42,8 @@ $ErrorActionPreference = 'Continue'
 # und wird von build/Sync-Prolog.ps1 gepflegt - nicht von Hand aendern.
 $script:RequiredCmdlets = @('Get-Queue', 'Get-TransportService', 'Get-MailboxTransportService')
 $script:ToolIsGui       = $false
-$script:ToolLanguage = 'de'
+# Sprache automatisch nach der Windows-Anzeigesprache (de sonst en)
+$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'de') { 'de' } else { 'en' })
 # <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
 #                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
 # Erwartet davor gesetzt:
@@ -247,6 +248,10 @@ Initialize-OnPremPrerequisite
 # </prolog:onprem>
 } catch { $script:ExchangeFehlt = $_.Exception.Message }
 
+# Titelzeile der Konsole: Werkzeugname in der gewählten Sprache plus Blog-Adresse.
+$script:BlogUrl = 'https://blog.zarenko.net'
+try { $Host.UI.RawUI.WindowTitle = (Get-ToolText 'Zustellungsnachweis sichern' 'Save delivery evidence') + "  -  $script:BlogUrl" } catch { }
+
 if (-not (Test-Path $OutFolder)) { New-Item -ItemType Directory -Path $OutFolder -Force | Out-Null }
 $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
 $outFile = Join-Path $OutFolder ("DeliveryEvidence_{0}_{1}.txt" -f $Server, $stamp)
@@ -260,12 +265,12 @@ function Out-Both {
 function Save-Buffer { [IO.File]::WriteAllText($outFile, $script:Buffer.ToString(), (New-Object Text.UTF8Encoding $true)) }
 function Section([string]$T) {
     # Vor jedem neuen Abschnitt den bisherigen Stand sichern.
-    try { Save-Buffer } catch { Write-Host "Zwischenstand nicht gespeichert: $($_.Exception.Message)" -ForegroundColor Yellow }
+    try { Save-Buffer } catch { Write-Host (Get-ToolText "Zwischenstand nicht gespeichert: $($_.Exception.Message)" "Interim state not saved: $($_.Exception.Message)") -ForegroundColor Yellow }
     Out-Both ''; Out-Both ("=== $T ===") 'Cyan'
 }
 function Test-ExchangeCmdlet([string]$Name) {
     if (Get-Command $Name -ErrorAction SilentlyContinue) { return $true }
-    Out-Both "  nicht gesichert: $Name steht nicht zur Verfügung" 'Yellow'
+    Out-Both (Get-ToolText "  nicht gesichert: $Name steht nicht zur Verfügung" "  not captured: $Name is not available") 'Yellow'
     return $false
 }
 function Get-NewestLog {
@@ -278,7 +283,7 @@ function Get-NewestLog {
         LastWriteTime | Select-Object -Last $Count
 }
 function Dump($Object) {
-    if ($null -eq $Object) { Out-Both '  (nichts)'; return }
+    if ($null -eq $Object) { Out-Both (Get-ToolText '  (nichts)' '  (nothing)'); return }
     $text = ($Object | Format-Table -AutoSize -Wrap | Out-String).TrimEnd()
     if (-not $text) { $text = ($Object | Out-String).TrimEnd() }
     foreach ($l in ($text -split "`r?`n")) { Out-Both "  $l" }
@@ -289,26 +294,26 @@ function Remote([scriptblock]$Script, [object[]]$ArgumentList = @()) {
     # ArgumentList statt Closure: bei Invoke-Command kaemen lokale Variablen sonst nicht mit.
     if ($local) { return (& $Script @ArgumentList) }
     try { return (Invoke-Command -ComputerName $Server -ScriptBlock $Script -ArgumentList $ArgumentList -ErrorAction Stop) }
-    catch { return "nicht abfragbar: $($_.Exception.Message)" }
+    catch { return (Get-ToolText "nicht abfragbar: $($_.Exception.Message)" "not queryable: $($_.Exception.Message)") }
 }
 
-Out-Both ("Beweissicherung Zustellung - {0} - {1}" -f $Server, (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')) 'White'
-Out-Both ("Erhoben von {0} auf {1}" -f $env:USERNAME, $env:COMPUTERNAME)
-if ($script:ExchangeFehlt) { Out-Both "UNVOLLSTÄNDIG, Exchange-Abfragen fehlen: $script:ExchangeFehlt" 'Yellow' }
+Out-Both ((Get-ToolText "Beweissicherung Zustellung - {0} - {1}" "Delivery evidence - {0} - {1}") -f $Server, (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')) 'White'
+Out-Both ((Get-ToolText "Erhoben von {0} auf {1}" "Collected by {0} on {1}") -f $env:USERNAME, $env:COMPUTERNAME)
+if ($script:ExchangeFehlt) { Out-Both (Get-ToolText "UNVOLLSTÄNDIG, Exchange-Abfragen fehlen: $script:ExchangeFehlt" "INCOMPLETE, Exchange queries missing: $script:ExchangeFehlt") 'Yellow' }
 
 #--------------------------------------------------------------- 1. Warteschlangen
-Section '1. Warteschlangen'
+Section (Get-ToolText '1. Warteschlangen' '1. Queues')
 if (Test-ExchangeCmdlet 'Get-Queue') { try {
     $q = @(Get-Queue -Server $Server -ErrorAction Stop)
     Dump ($q | Select-Object Identity, Status, MessageCount, NextHopDomain, DeliveryType, LastRetryTime)
     foreach ($item in ($q | Where-Object { $_.LastError })) {
-        Out-Both ("  LETZTER FEHLER [{0}]: {1}" -f $item.Identity, $item.LastError) 'Red'
+        Out-Both ((Get-ToolText "  LETZTER FEHLER [{0}]: {1}" "  LAST ERROR [{0}]: {1}") -f $item.Identity, $item.LastError) 'Red'
     }
-    Out-Both ("  Nachrichten gesamt in Warteschlangen: {0}" -f (($q | Measure-Object MessageCount -Sum).Sum))
-} catch { Out-Both "  Get-Queue fehlgeschlagen: $($_.Exception.Message)" 'Yellow' } }
+    Out-Both ((Get-ToolText "  Nachrichten gesamt in Warteschlangen: {0}" "  Total messages in queues: {0}") -f (($q | Measure-Object MessageCount -Sum).Sum))
+} catch { Out-Both (Get-ToolText "  Get-Queue fehlgeschlagen: $($_.Exception.Message)" "  Get-Queue failed: $($_.Exception.Message)") 'Yellow' } }
 
 #--------------------------------------------------------------- 2. Prozesse
-Section '2. Transportprozesse (Lecks und Laufzeit)'
+Section (Get-ToolText '2. Transportprozesse (Lecks und Laufzeit)' '2. Transport processes (leaks and uptime)')
 $proc = Remote {
     Get-Process MSExchangeTransport, MSExchangeDelivery, MSExchangeSubmission, MSExchangeFrontendTransport, EdgeTransport -ErrorAction SilentlyContinue |
         Select-Object Name, Id, Handles,
@@ -320,11 +325,11 @@ $proc = Remote {
             @{n='LäuftSeitStd';e={[math]::Round(((Get-Date) - $_.StartTime).TotalHours,1)}}
 }
 Dump $proc
-Out-Both '  Richtwerte: Handles pro Prozess dauerhaft > 20000 oder PrivateMB > 4000 sind verdächtig;'
-Out-Both '  eine sehr kurze Laufzeit verrät einen unbemerkten Dienstneustart (Absturz).'
+Out-Both (Get-ToolText '  Richtwerte: Handles pro Prozess dauerhaft > 20000 oder PrivateMB > 4000 sind verdächtig;' '  Guideline: handles per process persistently > 20000 or PrivateMB > 4000 are suspicious;')
+Out-Both (Get-ToolText '  eine sehr kurze Laufzeit verrät einen unbemerkten Dienstneustart (Absturz).' '  a very short uptime reveals an unnoticed service restart (crash).')
 
 #--------------------------------------------------------------- 3. TCP-Zustand
-Section '3. TCP-Zustand und Portbereiche'
+Section (Get-ToolText '3. TCP-Zustand und Portbereiche' '3. TCP state and port ranges')
 $tcp = Remote {
     try { $all = @(Get-NetTCPConnection -ErrorAction Stop) } catch { return "Verbindungen nicht prüfbar: $($_.Exception.Message)" }
     [pscustomobject]@{
@@ -335,7 +340,7 @@ $tcp = Remote {
 }
 if ($tcp -is [string]) { Out-Both "  $tcp" 'Yellow' }
 else {
-    Out-Both ("  Verbindungen gesamt: {0}, davon TimeWait: {1}" -f $tcp.Total, $tcp.TimeWait) `
+    Out-Both ((Get-ToolText "  Verbindungen gesamt: {0}, davon TimeWait: {1}" "  Total connections: {0}, of which TimeWait: {1}") -f $tcp.Total, $tcp.TimeWait) `
              $(if ($tcp.TimeWait -gt 10000) { 'Red' } elseif ($tcp.TimeWait -gt 4000) { 'Yellow' } else { 'Gray' })
     Dump $tcp.ByState
 }
@@ -350,20 +355,20 @@ $ports = Remote {
 }
 if ($ports -is [string]) { Out-Both "  $ports" 'Yellow' }
 else {
-    Out-Both '  --- dynamischer Portbereich (IPv4) ---'
+    Out-Both (Get-ToolText '  --- dynamischer Portbereich (IPv4) ---' '  --- dynamic port range (IPv4) ---')
     foreach ($l in ($ports.Dynamic -split "`r?`n")) { Out-Both "  $l" }
-    Out-Both '  --- AUSGESCHLOSSENE Portbereiche (IPv4) ---'
+    Out-Both (Get-ToolText '  --- AUSGESCHLOSSENE Portbereiche (IPv4) ---' '  --- EXCLUDED port ranges (IPv4) ---')
     foreach ($l in ($ports.Excluded -split "`r?`n")) { Out-Both "  $l" }
-    Out-Both '  --- dynamischer Portbereich (IPv6) ---'
+    Out-Both (Get-ToolText '  --- dynamischer Portbereich (IPv6) ---' '  --- dynamic port range (IPv6) ---')
     foreach ($l in ($ports.Dynamic6 -split "`r?`n")) { Out-Both "  $l" }
-    Out-Both '  --- AUSGESCHLOSSENE Portbereiche (IPv6) ---'
+    Out-Both (Get-ToolText '  --- AUSGESCHLOSSENE Portbereiche (IPv6) ---' '  --- EXCLUDED port ranges (IPv6) ---')
     foreach ($l in ($ports.Excluded6 -split "`r?`n")) { Out-Both "  $l" }
-    Out-Both '  Hinweis: Überschneiden sich ausgeschlossene Bereiche mit dem dynamischen Bereich,'
-    Out-Both '  fehlen dem Transportdienst Quellports - typischerweise nach einem Hyper-V/WinNAT-Start.'
+    Out-Both (Get-ToolText '  Hinweis: Überschneiden sich ausgeschlossene Bereiche mit dem dynamischen Bereich,' '  Note: if excluded ranges overlap the dynamic range,')
+    Out-Both (Get-ToolText '  fehlen dem Transportdienst Quellports - typischerweise nach einem Hyper-V/WinNAT-Start.' '  the transport service runs out of source ports - typically after a Hyper-V/WinNAT start.')
 }
 
 #--------------------------------------------------------------- 4. Port 475
-Section '4. Verbindungen der Zustellung (Port 475)'
+Section (Get-ToolText '4. Verbindungen der Zustellung (Port 475)' '4. Delivery connections (port 475)')
 $conn = Remote {
     try { $all = @(Get-NetTCPConnection -ErrorAction Stop) } catch { return "Verbindungen nicht prüfbar: $($_.Exception.Message)" }
     $l = @($all | Where-Object LocalPort -eq 475 |
@@ -376,14 +381,14 @@ $conn = Remote {
 }
 if ($conn -is [string]) { Out-Both "  $conn" 'Yellow' }
 else {
-    Out-Both '  Verbindungen auf Port 475 nach Status:'
+    Out-Both (Get-ToolText '  Verbindungen auf Port 475 nach Status:' '  Connections on port 475 by state:')
     Dump $conn.Port475
-    Out-Both ("  Verbindungen der Transportprozesse (PID {0}) nach Status:" -f $conn.TransportPids)
+    Out-Both ((Get-ToolText "  Verbindungen der Transportprozesse (PID {0}) nach Status:" "  Connections of the transport processes (PID {0}) by state:") -f $conn.TransportPids)
     Dump $conn.ByTransport
 }
 
 #--------------------------------------------------------------- 5. Protokolle
-Section '5. Protokolle der Zustellung (die eigentliche Fehlerquelle)'
+Section (Get-ToolText '5. Protokolle der Zustellung (die eigentliche Fehlerquelle)' '5. Delivery logs (the actual source of the error)')
 if (Test-ExchangeCmdlet 'Get-MailboxTransportService') { try {
     $mts = Get-MailboxTransportService $Server -ErrorAction Stop
     $ts  = Get-TransportService $Server -ErrorAction SilentlyContinue
@@ -399,16 +404,16 @@ if (Test-ExchangeCmdlet 'Get-MailboxTransportService') { try {
         Out-Both ("  --- {0}: {1}" -f $p.Name, $p.Path)
         try {
             $newest = Get-NewestLog @(Get-ChildItem $unc -Filter *.log -ErrorAction Stop)
-            if (-not $newest) { Out-Both '      (keine Protokolldatei)'; continue }
-            Out-Both ("      neueste Datei: {0} ({1:yyyy-MM-dd HH:mm})" -f $newest.Name, $newest.LastWriteTime)
+            if (-not $newest) { Out-Both (Get-ToolText '      (keine Protokolldatei)' '      (no log file)'); continue }
+            Out-Both ((Get-ToolText "      neueste Datei: {0} ({1:yyyy-MM-dd HH:mm})" "      newest file: {0} ({1:yyyy-MM-dd HH:mm})") -f $newest.Name, $newest.LastWriteTime)
             $tail = Get-Content $newest.FullName -Tail $LogTailLines -ErrorAction Stop
             foreach ($l in $tail) { Out-Both "      $l" }
-        } catch { Out-Both "      nicht lesbar: $($_.Exception.Message)" 'Yellow' }
+        } catch { Out-Both (Get-ToolText "      nicht lesbar: $($_.Exception.Message)" "      not readable: $($_.Exception.Message)") 'Yellow' }
     }
-} catch { Out-Both "  Protokollpfade nicht ermittelbar: $($_.Exception.Message)" 'Yellow' } }
+} catch { Out-Both (Get-ToolText "  Protokollpfade nicht ermittelbar: $($_.Exception.Message)" "  Log paths could not be determined: $($_.Exception.Message)") 'Yellow' } }
 
 #--------------------------------------------------------------- 6. Ereignisse
-Section "6. Ereignisse der letzten $EventHours Stunden"
+Section (Get-ToolText "6. Ereignisse der letzten $EventHours Stunden" "6. Events of the last $EventHours hours")
 $ev = Remote {
     param($h)
     # "Keine Treffer" meldet Get-WinEvent auch als Fehler (ObjectNotFound). Jeder andere Fehler
@@ -426,7 +431,7 @@ $hinweis = @($ev | Where-Object { $_ -is [string] })
 $ev = @($ev | Where-Object { $_ -and $_ -isnot [string] })
 foreach ($t in $hinweis) { Out-Both "  $t" 'Yellow' }
 if (-not $ev -and $hinweis) { }
-elseif (-not $ev) { Out-Both '  keine passenden Ereignisse' }
+elseif (-not $ev) { Out-Both (Get-ToolText '  keine passenden Ereignisse' '  no matching events') }
 else {
     $seen = @{}
     foreach ($e in $ev) {
@@ -437,12 +442,12 @@ else {
                  $(if ($e.LevelDisplayName -match 'Fehler|Error') { 'Red' } else { 'Gray' })
     }
     foreach ($k in ($seen.Keys | Where-Object { $seen[$_] -gt 1 } | Sort-Object)) {
-        Out-Both ("     ({0} weitere von {1})" -f ($seen[$k] - 1), $k)
+        Out-Both ((Get-ToolText "     ({0} weitere von {1})" "     ({0} more from {1})") -f ($seen[$k] - 1), $k)
     }
 }
 
 #--------------------------------------------------------------- 7. Dienste
-Section '7. Dienste'
+Section (Get-ToolText '7. Dienste' '7. Services')
 Dump (Remote {
     Get-CimInstance Win32_Service -Filter "Name LIKE 'MSExchange%'" |
         Where-Object { $_.Name -match 'Transport|Delivery|Submission|IS$' } |
@@ -450,23 +455,23 @@ Dump (Remote {
 })
 
 #--------------------------------------------------------------- Ende
-Section 'Nächste Schritte'
-Out-Both '  1. NICHT sofort neu starten - erst diese Datei sichern.'
-Out-Both '  2. Dann NUR die Dienste neu starten:'
+Section (Get-ToolText 'Nächste Schritte' 'Next steps')
+Out-Both (Get-ToolText '  1. NICHT sofort neu starten - erst diese Datei sichern.' '  1. Do NOT restart immediately - save this file first.')
+Out-Both (Get-ToolText '  2. Dann NUR die Dienste neu starten:' '  2. Then restart ONLY the services:')
 Out-Both '       Restart-Service MSExchangeTransport, MSExchangeDelivery'
-Out-Both '     Hilft das -> Ursache im Dienst (Leck, hängende Worker).'
-Out-Both '     Hilft nur ein Reboot -> Ursache im Netzwerkstack/Systemzustand (Portbereiche, Treiber).'
-Out-Both '  3. Diese Datei mit der Aufnahme eines fehlerfreien Zeitpunkts vergleichen -'
-Out-Both '     die Differenz zeigt, was sich aufgebaut hat.'
+Out-Both (Get-ToolText '     Hilft das -> Ursache im Dienst (Leck, hängende Worker).' '     If that helps -> cause is in the service (leak, stuck workers).')
+Out-Both (Get-ToolText '     Hilft nur ein Reboot -> Ursache im Netzwerkstack/Systemzustand (Portbereiche, Treiber).' '     If only a reboot helps -> cause is in the network stack/system state (port ranges, drivers).')
+Out-Both (Get-ToolText '  3. Diese Datei mit der Aufnahme eines fehlerfreien Zeitpunkts vergleichen -' '  3. Compare this file with a capture taken at a healthy time -')
+Out-Both (Get-ToolText '     die Differenz zeigt, was sich aufgebaut hat.' '     the difference shows what has built up.')
 
 Write-Host ''
 try { Save-Buffer }
 catch {
-    Write-Host "Die Datei ließ sich nicht schreiben: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host (Get-ToolText "Die Datei ließ sich nicht schreiben: $($_.Exception.Message)" "The file could not be written: $($_.Exception.Message)") -ForegroundColor Red
     Wait-ToolWindow
     exit 1
 }
-if ($script:ExchangeFehlt) { Write-Host 'Unvollständig: Die Exchange-Abfragen fehlen, der Grund steht oben in der Datei.' -ForegroundColor Yellow }
-Write-Host "Gesichert in: $outFile" -ForegroundColor Green
+if ($script:ExchangeFehlt) { Write-Host (Get-ToolText 'Unvollständig: Die Exchange-Abfragen fehlen, der Grund steht oben in der Datei.' 'Incomplete: the Exchange queries are missing, the reason is at the top of the file.') -ForegroundColor Yellow }
+Write-Host (Get-ToolText "Gesichert in: $outFile" "Saved to: $outFile") -ForegroundColor Green
 if (-not $PSBoundParameters.Count) { Open-ToolResult $outFile }
 Wait-ToolWindow

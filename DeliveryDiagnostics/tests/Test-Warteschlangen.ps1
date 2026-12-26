@@ -19,6 +19,9 @@ $script:pass = 0; $script:fail = 0
 function Check([string]$Name, $Ok) {
     if ($Ok) { $script:pass++; Write-Output "  OK   $Name" } else { $script:fail++; Write-Output "  FEHL $Name" }
 }
+# Das Werkzeug ist jetzt zweisprachig: Attrappe und feste Sprache, damit die deutschen Erwartungen tragen.
+$script:ToolLanguage = 'de'
+function Get-ToolText([string]$De, [string]$En) { if ($script:ToolLanguage -eq 'en') { $En } else { $De } }
 $baum = [System.Management.Automation.Language.Parser]::ParseFile($Skript, [ref]$null, [ref]$null)
 $line = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq 'Line' }, $true)
 $teil = $baum.Find({ param($a) $a -is [System.Management.Automation.Language.ForEachStatementAst] -and $a.Condition.Extent.Text -eq '$servers' -and $a.Extent.Text -match 'Get-Queue' }, $true)
@@ -50,6 +53,12 @@ $aus = Lauf 'KAPUTT', 'STAU'
 Check 'der nächste Server wird trotzdem geprüft' ($aus -match 'STAU\\7' -and $aus -match '451 4\.4\.0')
 $aus = Lauf 'LEER'
 Check 'leere Warteschlange: OK, keine Auffälligkeit' ($aus -match 'keine auffälligen Warteschlangen' -and @($script:Findings).Count -eq 0)
+
+# Sprachwechsel: auf Englisch erscheint der englische Text, der deutsche nicht mehr.
+$script:ToolLanguage = 'en'
+$ausEn = Lauf 'LEER'
+Check 'Sprachwechsel auf Englisch: no notable queues' ($ausEn -match 'no notable queues' -and $ausEn -notmatch 'keine auffälligen')
+$script:ToolLanguage = 'de'
 
 Write-Output ("  {0} bestanden, {1} fehlgeschlagen" -f $script:pass, $script:fail)
 if ($script:fail) { exit 1 }

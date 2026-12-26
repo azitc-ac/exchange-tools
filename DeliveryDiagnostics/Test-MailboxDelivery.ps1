@@ -49,7 +49,7 @@ param(
 )
 
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.1.0'
+$script:Version = '1.2.0'
 
 $ErrorActionPreference = 'Continue'
 $script:Findings = New-Object Collections.ArrayList
@@ -85,7 +85,8 @@ function Line([string]$T, [string]$Level = 'INFO') {
 # und wird von build/Sync-Prolog.ps1 gepflegt - nicht von Hand aendern.
 $script:RequiredCmdlets = @('Get-ExchangeServer', 'Get-ExchangeCertificate', 'Get-Queue')
 $script:ToolIsGui       = $false
-$script:ToolLanguage = 'de'
+# Sprache automatisch nach der Windows-Anzeigesprache (de sonst en)
+$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'de') { 'de' } else { 'en' })
 # <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
 #                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
 # Erwartet davor gesetzt:
@@ -297,7 +298,7 @@ function Get-SuspectServer {
         try {
             Get-Queue -Server $n -ResultSize Unlimited -ErrorAction Stop |
                 Where-Object { "$($_.DeliveryType)" -eq 'SmtpDeliveryToMailbox' -and $_.MessageCount -gt 0 }
-        } catch { Write-Host "  Warteschlangen auf $n nicht abfragbar: $($_.Exception.Message)" -ForegroundColor Yellow }
+        } catch { Write-Host (Get-ToolText "  Warteschlangen auf $n nicht abfragbar: $($_.Exception.Message)" "  Queues on $n could not be queried: $($_.Exception.Message)") -ForegroundColor Yellow }
     })
     $db = $stau | Group-Object { "$($_.NextHopDomain)" } |
           Sort-Object { ($_.Group | Measure-Object MessageCount -Sum).Sum } -Descending | Select-Object -First 1
@@ -310,38 +311,42 @@ function Read-DeliveryServer {
     # Fragt nach dem betroffenen und dem Vergleichsserver. Rückgabe: @{ Bad = Name; Good = Name oder '' }
     $namen = @(Get-ExchangeServer -ErrorAction Stop | Where-Object { "$($_.ServerRole)" -match 'Mailbox' } |
                Sort-Object Name | ForEach-Object { "$($_.Name)" })
-    if (-not $namen.Count) { throw 'Exchange nennt keinen Mailbox-Server. Bitte den Server mit -BadServer angeben.' }
-    Write-Host 'Warteschlangen werden gelesen, um den betroffenen Server vorzuschlagen ...' -ForegroundColor Gray
+    if (-not $namen.Count) { throw (Get-ToolText 'Exchange nennt keinen Mailbox-Server. Bitte den Server mit -BadServer angeben.' 'Exchange reports no Mailbox server. Please specify the server with -BadServer.') }
+    Write-Host (Get-ToolText 'Warteschlangen werden gelesen, um den betroffenen Server vorzuschlagen ...' 'Reading queues to suggest the affected server ...') -ForegroundColor Gray
     $verdacht = Get-SuspectServer $namen
     $vorgabe = 0; $grund = ''
     for ($i = 0; $i -lt $namen.Count; $i++) { if ($namen[$i] -eq $env:COMPUTERNAME) { $vorgabe = $i } }
     for ($i = 0; $i -lt $namen.Count; $i++) {
-        if ($verdacht -and $namen[$i] -eq $verdacht) { $vorgabe = $i; $grund = '   <- hier ist die Datenbank mit den meisten wartenden Nachrichten aktiv' }
+        if ($verdacht -and $namen[$i] -eq $verdacht) { $vorgabe = $i; $grund = Get-ToolText '   <- hier ist die Datenbank mit den meisten wartenden Nachrichten aktiv' '   <- here the database with the most waiting messages is active' }
     }
     $zeilen = @($namen); $zeilen[$vorgabe] += $grund
-    $schlecht = $namen[(Read-ToolChoice -Prompt 'Auf welchem Server scheitert die Zustellung ins Postfach?' -Options $zeilen -Default $vorgabe -ParameterName '-BadServer')]
+    $schlecht = $namen[(Read-ToolChoice -Prompt (Get-ToolText 'Auf welchem Server scheitert die Zustellung ins Postfach?' 'On which server does delivery to the mailbox fail?') -Options $zeilen -Default $vorgabe -ParameterName '-BadServer')]
     $andere = @($namen | Where-Object { $_ -ne $schlecht })
     $gut = ''
     if ($andere.Count) {
-        $wahl = Read-ToolChoice -Prompt 'Mit welchem funktionierenden Server vergleichen?' -Options (@($andere) + 'mit keinem') -ParameterName '-GoodServer'
+        $wahl = Read-ToolChoice -Prompt (Get-ToolText 'Mit welchem funktionierenden Server vergleichen?' 'Which working server to compare with?') -Options (@($andere) + (Get-ToolText 'mit keinem' 'with none')) -ParameterName '-GoodServer'
         if ($wahl -lt $andere.Count) { $gut = $andere[$wahl] }
     }
     return @{ Bad = $schlecht; Good = $gut }
 }
 
 if (-not $BadServer) {
-    if (-not (Test-ToolInteractive)) { throw 'Es fehlt eine Angabe: der Server, auf dem die Zustellung scheitert. Bitte als Parameter -BadServer übergeben.' }
+    if (-not (Test-ToolInteractive)) { throw (Get-ToolText 'Es fehlt eine Angabe: der Server, auf dem die Zustellung scheitert. Bitte als Parameter -BadServer übergeben.' 'A value is missing: the server on which delivery fails. Please pass it as parameter -BadServer.') }
     $gewaehlt = Read-DeliveryServer
     $BadServer = $gewaehlt.Bad
     if (-not $GoodServer) { $GoodServer = $gewaehlt.Good }
-    Write-Host ("`nBeim nächsten Mal direkt: .\Test-MailboxDelivery.ps1 -BadServer {0}{1}" -f $BadServer, $(if ($GoodServer) { " -GoodServer $GoodServer" })) -ForegroundColor Cyan
+    Write-Host ((Get-ToolText "`nBeim nächsten Mal direkt: .\Test-MailboxDelivery.ps1 -BadServer {0}{1}" "`nNext time directly: .\Test-MailboxDelivery.ps1 -BadServer {0}{1}") -f $BadServer, $(if ($GoodServer) { " -GoodServer $GoodServer" })) -ForegroundColor Cyan
 }
 }
 $servers = @($BadServer) + @($GoodServer | Where-Object { $_ })
 
+# Titelzeile der Konsole: Werkzeugname in der gewählten Sprache plus Blog-Adresse.
+$script:BlogUrl = 'https://blog.zarenko.net'
+try { $Host.UI.RawUI.WindowTitle = (Get-ToolText 'Zustellungs-Diagnose' 'Delivery diagnostics') + "  -  $script:BlogUrl" } catch { }
+
 $outFile = Join-Path $OutFolder ("MailboxDelivery_{0}_{1}.txt" -f ($BadServer -replace '[\\/:*?"<>|]', '_'), (Get-Date -Format 'yyyyMMdd_HHmmss'))
-Out-Both ("Zustelldiagnose - {0} - {1}" -f ($servers -join ' im Vergleich mit '), (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')) 'White'
-Out-Both ("Erhoben von {0} auf {1}" -f $env:USERNAME, $env:COMPUTERNAME)
+Out-Both ((Get-ToolText "Zustelldiagnose - {0} - {1}" "Delivery diagnostics - {0} - {1}") -f ($servers -join (Get-ToolText ' im Vergleich mit ' ' compared with ')), (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')) 'White'
+Out-Both ((Get-ToolText "Erhoben von {0} auf {1}" "Collected by {0} on {1}") -f $env:USERNAME, $env:COMPUTERNAME)
 
 #--------------------------------------------------------------------- Hilfsfunktionen
 function Invoke-OnServer {
@@ -370,7 +375,7 @@ function Test-DeliveryPort {
     $res = [ordered]@{ Reachable = $false; Banner = ''; AnonymousTls = $false; TlsHandshake = ''; Error = '' }
     $tcp = New-Object Net.Sockets.TcpClient
     try {
-        if (-not $tcp.ConnectAsync($Fqdn, $Port).Wait($TimeoutMs)) { $res.Error = 'Zeitüberschreitung beim Verbinden'; return [pscustomobject]$res }
+        if (-not $tcp.ConnectAsync($Fqdn, $Port).Wait($TimeoutMs)) { $res.Error = Get-ToolText 'Zeitüberschreitung beim Verbinden' 'Timed out while connecting'; return [pscustomobject]$res }
         $res.Reachable = $true
         $stream = $tcp.GetStream(); $stream.ReadTimeout = $TimeoutMs
         $reader = New-Object IO.StreamReader($stream)
@@ -391,9 +396,9 @@ function Test-DeliveryPort {
                     $ssl = New-Object Net.Security.SslStream($stream, $false, { $true })
                     $ssl.AuthenticateAsClient($Fqdn)
                     $cert = New-Object Security.Cryptography.X509Certificates.X509Certificate2($ssl.RemoteCertificate)
-                    $res.TlsHandshake = "OK - Zertifikat $($cert.Thumbprint) ($($cert.Subject)), gültig bis $($cert.NotAfter.ToString('yyyy-MM-dd'))"
-                } catch { $res.TlsHandshake = "FEHLGESCHLAGEN: $($_.Exception.GetBaseException().Message)" }
-            } else { $res.TlsHandshake = "X-ANONYMOUSTLS abgelehnt: $r" }
+                    $res.TlsHandshake = "OK - " + (Get-ToolText "Zertifikat $($cert.Thumbprint) ($($cert.Subject)), gültig bis $($cert.NotAfter.ToString('yyyy-MM-dd'))" "certificate $($cert.Thumbprint) ($($cert.Subject)), valid until $($cert.NotAfter.ToString('yyyy-MM-dd'))")
+                } catch { $res.TlsHandshake = (Get-ToolText "FEHLGESCHLAGEN: $($_.Exception.GetBaseException().Message)" "FAILED: $($_.Exception.GetBaseException().Message)") }
+            } else { $res.TlsHandshake = (Get-ToolText "X-ANONYMOUSTLS abgelehnt: $r" "X-ANONYMOUSTLS rejected: $r") }
         }
     } catch { $res.Error = $_.Exception.GetBaseException().Message }
     finally { $tcp.Close() }
@@ -401,22 +406,22 @@ function Test-DeliveryPort {
 }
 
 #--------------------------------------------------------------------- 1. Queues
-Section '1. Warteschlangen und letzter Fehler'
+Section (Get-ToolText '1. Warteschlangen und letzter Fehler' '1. Queues and last error')
 foreach ($s in $servers) {
     Out-Both "$s" 'White'
     # Eine gescheiterte Abfrage ist kein "keine auffälligen Warteschlangen".
     try { $q = @(Get-Queue -Server $s -ErrorAction Stop | Where-Object { $_.MessageCount -gt 0 -or $_.Status -ne 'Ready' }) }
-    catch { Line "Warteschlangen nicht prüfbar: $($_.Exception.Message)" 'WARN'; continue }
-    if (-not $q.Count) { Line 'keine auffälligen Warteschlangen' 'OK' }
+    catch { Line (Get-ToolText "Warteschlangen nicht prüfbar: $($_.Exception.Message)" "Queues not checkable: $($_.Exception.Message)") 'WARN'; continue }
+    if (-not $q.Count) { Line (Get-ToolText 'keine auffälligen Warteschlangen' 'no notable queues') 'OK' }
     foreach ($item in $q) {
         $lvl = if ($item.LastError) { 'BAD' } else { 'INFO' }
-        Line ("{0} | Status={1} | Nachrichten={2} | NextHop={3}" -f $item.Identity, $item.Status, $item.MessageCount, $item.NextHopDomain) $lvl
-        if ($item.LastError) { Line ("   letzter Fehler: {0}" -f $item.LastError) 'BAD' }
+        Line ((Get-ToolText "{0} | Status={1} | Nachrichten={2} | NextHop={3}" "{0} | Status={1} | Messages={2} | NextHop={3}") -f $item.Identity, $item.Status, $item.MessageCount, $item.NextHopDomain) $lvl
+        if ($item.LastError) { Line ((Get-ToolText "   letzter Fehler: {0}" "   last error: {0}") -f $item.LastError) 'BAD' }
     }
 }
 
 #--------------------------------------------------------------------- 2. Dienste
-Section '2. Transportdienste'
+Section (Get-ToolText '2. Transportdienste' '2. Transport services')
 foreach ($s in $servers) {
     Out-Both "$s" 'White'
     $svc = Invoke-OnServer $s { Get-Service MSExchangeTransport, MSExchangeDelivery, MSExchangeSubmission, MSExchangeIS -ErrorAction SilentlyContinue |
@@ -427,7 +432,7 @@ foreach ($s in $servers) {
 }
 
 #--------------------------------------------------------------------- 3. Port 475
-Section '3. Zustellport 475 (Mailbox Transport Delivery)'
+Section (Get-ToolText '3. Zustellport 475 (Mailbox Transport Delivery)' '3. Delivery port 475 (Mailbox Transport Delivery)')
 foreach ($s in $servers) {
     $fqdn = (Get-ExchangeServer $s).Fqdn
     Out-Both "$s ($fqdn)" 'White'
@@ -440,23 +445,23 @@ foreach ($s in $servers) {
         @($tcp | Select-Object LocalAddress, @{n='Process';e={(Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).Name}})
     }
     if ($listen -is [string]) { Line $listen (Get-TextLevel $listen) }
-    elseif (-not $listen) { Line 'NIEMAND lauscht auf Port 475 - MSExchangeDelivery läuft nicht oder ist blockiert' 'BAD' }
-    else { foreach ($x in $listen) { Line ("lauscht auf {0} (Prozess {1})" -f $x.LocalAddress, $x.Process) 'OK' } }
+    elseif (-not $listen) { Line (Get-ToolText 'NIEMAND lauscht auf Port 475 - MSExchangeDelivery läuft nicht oder ist blockiert' 'NOBODY is listening on port 475 - MSExchangeDelivery is not running or is blocked') 'BAD' }
+    else { foreach ($x in $listen) { Line ((Get-ToolText "lauscht auf {0} (Prozess {1})" "listening on {0} (process {1})") -f $x.LocalAddress, $x.Process) 'OK' } }
 
     $probe = Test-DeliveryPort -Fqdn $fqdn
-    if (-not $probe.Reachable) { $script:NichtErreichbar += $s; Line ("Port 475 von hier NICHT erreichbar: {0}" -f $probe.Error) 'BAD' }
+    if (-not $probe.Reachable) { $script:NichtErreichbar += $s; Line ((Get-ToolText "Port 475 von hier NICHT erreichbar: {0}" "Port 475 NOT reachable from here: {0}") -f $probe.Error) 'BAD' }
     else {
-        Line ("Verbindung steht, Begrüßung: {0}" -f $probe.Banner) 'OK'
-        if (-not $probe.AnonymousTls) { Line 'X-ANONYMOUSTLS wird NICHT angeboten - genau das braucht die interne Zustellung' 'BAD' }
+        Line ((Get-ToolText "Verbindung steht, Begrüßung: {0}" "Connection established, banner: {0}") -f $probe.Banner) 'OK'
+        if (-not $probe.AnonymousTls) { Line (Get-ToolText 'X-ANONYMOUSTLS wird NICHT angeboten - genau das braucht die interne Zustellung' 'X-ANONYMOUSTLS is NOT offered - that is exactly what internal delivery needs') 'BAD' }
         else {
             if ($probe.TlsHandshake -notlike 'OK*') { $script:TlsGescheitert += $s }
-            Line ("TLS-Handshake: {0}" -f $probe.TlsHandshake) $(if ($probe.TlsHandshake -like 'OK*') { 'OK' } else { 'BAD' })
+            Line (("TLS-Handshake: {0}") -f $probe.TlsHandshake) $(if ($probe.TlsHandshake -like 'OK*') { 'OK' } else { 'BAD' })
         }
     }
 }
 
 #--------------------------------------------------------------------- 4. Internes Transportzertifikat
-Section '4. Internes Transportzertifikat (wird für X-ANONYMOUSTLS benutzt)'
+Section (Get-ToolText '4. Internes Transportzertifikat (wird für X-ANONYMOUSTLS benutzt)' '4. Internal transport certificate (used for X-ANONYMOUSTLS)')
 foreach ($s in $servers) {
     Out-Both "$s" 'White'
     $srv = Get-ExchangeServer $s
@@ -471,20 +476,20 @@ foreach ($s in $servers) {
                 $c = @($coll)[0]; $thumb = $c.Thumbprint
                 $days = [math]::Floor(($c.NotAfter - (Get-Date)).TotalDays)
                 $lvl = if ($days -lt 0) { 'BAD' } elseif ($days -lt 30) { 'WARN' } else { 'OK' }
-                Line ("laut AD: {0} | {1} | gültig bis {2} ({3} Tage)" -f $c.Thumbprint, $c.Subject, $c.NotAfter.ToString('yyyy-MM-dd'), $days) $lvl
+                Line ((Get-ToolText "laut AD: {0} | {1} | gültig bis {2} ({3} Tage)" "per AD: {0} | {1} | valid until {2} ({3} days)") -f $c.Thumbprint, $c.Subject, $c.NotAfter.ToString('yyyy-MM-dd'), $days) $lvl
             }
-        } else { Line 'AD-Attribut msExchServerInternalTLSCert ist leer' 'BAD' }
-    } catch { Line "AD-Abfrage fehlgeschlagen: $($_.Exception.Message)" 'WARN' }
+        } else { Line (Get-ToolText 'AD-Attribut msExchServerInternalTLSCert ist leer' 'AD attribute msExchServerInternalTLSCert is empty') 'BAD' }
+    } catch { Line (Get-ToolText "AD-Abfrage fehlgeschlagen: $($_.Exception.Message)" "AD query failed: $($_.Exception.Message)") 'WARN' }
 
     if ($thumb) {
         # Ganze Liste statt -Thumbprint: Exchange meldet dort auch ein unbekanntes Zertifikat als Fehler.
         try { $store = Get-ExchangeCertificate -Server $s -ErrorAction Stop | Where-Object { $_.Thumbprint -eq $thumb } | Select-Object -First 1 }
-        catch { Line "Zertifikatspeicher nicht prüfbar: $($_.Exception.Message)" 'WARN'; continue }
-        if (-not $store) { Line 'Dieses Zertifikat liegt NICHT im Speicher des Servers - die interne TLS-Aushandlung kann so nicht gelingen' 'BAD' }
+        catch { Line (Get-ToolText "Zertifikatspeicher nicht prüfbar: $($_.Exception.Message)" "Certificate store not checkable: $($_.Exception.Message)") 'WARN'; continue }
+        if (-not $store) { Line (Get-ToolText 'Dieses Zertifikat liegt NICHT im Speicher des Servers - die interne TLS-Aushandlung kann so nicht gelingen' 'This certificate is NOT in the server''s store - the internal TLS negotiation cannot succeed this way') 'BAD' }
         else {
-            Line ("im Speicher: Status={0} | Dienste={1} | PrivateKey={2}" -f $store.Status, $store.Services, $store.HasPrivateKey) `
+            Line ((Get-ToolText "im Speicher: Status={0} | Dienste={1} | PrivateKey={2}" "in store: Status={0} | Services={1} | PrivateKey={2}") -f $store.Status, $store.Services, $store.HasPrivateKey) `
                  $(if ($store.Status -ne 'Valid' -or -not $store.HasPrivateKey) { 'BAD' } else { 'OK' })
-            if ($store.Services -notmatch 'SMTP') { Line 'Der SMTP-Dienst ist für dieses Zertifikat NICHT aktiviert' 'BAD' }
+            if ($store.Services -notmatch 'SMTP') { Line (Get-ToolText 'Der SMTP-Dienst ist für dieses Zertifikat NICHT aktiviert' 'The SMTP service is NOT enabled for this certificate') 'BAD' }
             # Zugriff auf den privaten Schlüssel (ACL) prüfen - reiner Lesetest
             $keyCheck = Invoke-OnServer $s {
                 param($tp)
@@ -501,7 +506,7 @@ foreach ($s in $servers) {
 }
 
 #--------------------------------------------------------------------- 5. Ressourcendruck
-Section '5. Ressourcendruck (Back Pressure) und Plattenplatz'
+Section (Get-ToolText '5. Ressourcendruck (Back Pressure) und Plattenplatz' '5. Resource pressure (back pressure) and disk space')
 foreach ($s in $servers) {
     Out-Both "$s" 'White'
     $bp = Invoke-OnServer $s {
@@ -517,15 +522,15 @@ foreach ($s in $servers) {
     if ($bp -is [string]) { Line $bp (Get-TextLevel $bp); continue }
     foreach ($d in $bp.Disks) {
         $lvl = if ($d.PctFree -lt 10) { 'BAD' } elseif ($d.PctFree -lt 20) { 'WARN' } else { 'OK' }
-        Line ("{0} frei: {1} GB ({2} %)" -f $d.DeviceID, $d.FreeGB, $d.PctFree) $lvl
+        Line ((Get-ToolText "{0} frei: {1} GB ({2} %)" "{0} free: {1} GB ({2} %)") -f $d.DeviceID, $d.FreeGB, $d.PctFree) $lvl
     }
-    if ($bp.EventError) { Line "Back-Pressure-Ereignisse nicht prüfbar: $($bp.EventError)" 'WARN' }
-    elseif (@($bp.Events | Where-Object EventID).Count) { foreach ($e in @($bp.Events | Where-Object EventID)) { Line ("Back-Pressure-Ereignis {0}: {1}" -f $e.EventID, ($e.Message -split "`n")[0]) 'BAD' } }
-    else { Line 'keine Back-Pressure-Ereignisse' 'OK' }
+    if ($bp.EventError) { Line (Get-ToolText "Back-Pressure-Ereignisse nicht prüfbar: $($bp.EventError)" "Back pressure events not checkable: $($bp.EventError)") 'WARN' }
+    elseif (@($bp.Events | Where-Object EventID).Count) { foreach ($e in @($bp.Events | Where-Object EventID)) { Line ((Get-ToolText "Back-Pressure-Ereignis {0}: {1}" "Back pressure event {0}: {1}") -f $e.EventID, ($e.Message -split "`n")[0]) 'BAD' } }
+    else { Line (Get-ToolText 'keine Back-Pressure-Ereignisse' 'no back pressure events') 'OK' }
 }
 
 #--------------------------------------------------------------------- 6. TLS-Einstellungen
-Section '6. Schannel/TLS und .NET-Strong-Crypto (Unterschiede sind hier besonders verdächtig)'
+Section (Get-ToolText '6. Schannel/TLS und .NET-Strong-Crypto (Unterschiede sind hier besonders verdächtig)' '6. Schannel/TLS and .NET strong crypto (differences are especially suspicious here)')
 $tlsData = @{}
 foreach ($s in $servers) {
     Out-Both "$s" 'White'
@@ -553,7 +558,7 @@ foreach ($s in $servers) {
 }
 
 #--------------------------------------------------------------------- 7. Netzwerkkarte
-Section '7. Netzwerkkarten-Offload (häufige Ursache abbrechender Verbindungen)'
+Section (Get-ToolText '7. Netzwerkkarten-Offload (häufige Ursache abbrechender Verbindungen)' '7. Network adapter offload (common cause of dropping connections)')
 foreach ($s in $servers) {
     Out-Both "$s" 'White'
     $nic = Invoke-OnServer $s {
@@ -575,7 +580,7 @@ foreach ($s in $servers) {
 }
 
 #--------------------------------------------------------------------- 8. Ereignisse
-Section "8. Ereignisprotokoll der letzten $EventHours Stunden (Transport/Delivery/Schannel)"
+Section (Get-ToolText "8. Ereignisprotokoll der letzten $EventHours Stunden (Transport/Delivery/Schannel)" "8. Event log of the last $EventHours hours (Transport/Delivery/Schannel)")
 foreach ($s in $servers) {
     Out-Both "$s" 'White'
     $ev = Invoke-OnServer $s {
@@ -597,7 +602,7 @@ foreach ($s in $servers) {
     $ev = @($ev | Where-Object { $_ -and $_ -isnot [string] })
     foreach ($t in $hinweis) { Line $t 'WARN' }
     if (-not $ev -and $hinweis) { continue }
-    if (-not $ev) { Line 'keine passenden Ereignisse' 'OK'; continue }
+    if (-not $ev) { Line (Get-ToolText 'keine passenden Ereignisse' 'no matching events') 'OK'; continue }
     # Gleiche Ereignis-ID nur einmal melden, sonst erschlaegt Routine-Rauschen die echten Funde.
     $seen = @{}
     foreach ($e in $ev) {
@@ -611,12 +616,12 @@ foreach ($s in $servers) {
         if ($e.Id -eq 12017) { $lvl = 'INFO' }
         Line ("{0:HH:mm} {1} ({2}): {3}" -f $e.TimeCreated, $e.ProviderName, $e.Id, $e.Msg) $lvl
     }
-    foreach ($k in ($seen.Keys | Where-Object { $seen[$_] -gt 1 })) { Line ("   ({0} weitere Ereignisse von {1})" -f ($seen[$k] - 1), $k) }
+    foreach ($k in ($seen.Keys | Where-Object { $seen[$_] -gt 1 })) { Line ((Get-ToolText "   ({0} weitere Ereignisse von {1})" "   ({0} more events from {1})") -f ($seen[$k] - 1), $k) }
 }
 
 #--------------------------------------------------------------------- Unterschiede
 if ($GoodServer -and $tlsData.Count -eq 2) {
-    Section 'Unterschiede der TLS-Einstellungen zwischen beiden Servern'
+    Section (Get-ToolText 'Unterschiede der TLS-Einstellungen zwischen beiden Servern' 'Differences in the TLS settings between the two servers')
     $a = $tlsData[$BadServer]; $b = $tlsData[$GoodServer]
     $diff = $false
     foreach ($k in $a.Keys) {
@@ -625,32 +630,32 @@ if ($GoodServer -and $tlsData.Count -eq 2) {
             $diff = $true
         }
     }
-    if (-not $diff) { Line 'keine Unterschiede in den TLS-Einstellungen' 'OK' }
+    if (-not $diff) { Line (Get-ToolText 'keine Unterschiede in den TLS-Einstellungen' 'no differences in the TLS settings') 'OK' }
 }
 
-Section 'Zusammenfassung der Auffälligkeiten'
-if (-not $script:Findings.Count) { Out-Both '  nichts Auffälliges gefunden' 'Green' }
+Section (Get-ToolText 'Zusammenfassung der Auffälligkeiten' 'Summary of findings')
+if (-not $script:Findings.Count) { Out-Both (Get-ToolText '  nichts Auffälliges gefunden' '  nothing notable found') 'Green' }
 else { foreach ($f in $script:Findings) { Out-Both "  $f" $(if ($f -like '`[BAD`]*') { 'Red' } else { 'Yellow' }) } }
 if ($script:Uebersprungen) {
-    Out-Both "  $($script:Uebersprungen) Prüfungen auf entfernten Servern übersprungen (-SkipRemote), das Ergebnis ist unvollständig." 'Yellow'
+    Out-Both (Get-ToolText "  $($script:Uebersprungen) Prüfungen auf entfernten Servern übersprungen (-SkipRemote), das Ergebnis ist unvollständig." "  $($script:Uebersprungen) checks on remote servers skipped (-SkipRemote), the result is incomplete.") 'Yellow'
 }
 if ($script:TlsGescheitert) {
     Out-Both ''
-    Out-Both "Nächster Schritt für $($script:TlsGescheitert -join ', '): Port 475 antwortet, aber der TLS-Handshake scheitert." 'Cyan'
-    Out-Both '  Abschnitt 4 zeigt, ob das interne Transportzertifikat fehlt, abgelaufen ist oder der private Schlüssel klemmt.'
-    Out-Both '  Prüfen und beheben: Repair-ExchangeSmtpCertificate.ps1 aus ExchangeCertFix, mit -DiagnoseOnly ohne Änderung.'
+    Out-Both (Get-ToolText "Nächster Schritt für $($script:TlsGescheitert -join ', '): Port 475 antwortet, aber der TLS-Handshake scheitert." "Next step for $($script:TlsGescheitert -join ', '): port 475 answers, but the TLS handshake fails.") 'Cyan'
+    Out-Both (Get-ToolText '  Abschnitt 4 zeigt, ob das interne Transportzertifikat fehlt, abgelaufen ist oder der private Schlüssel klemmt.' '  Section 4 shows whether the internal transport certificate is missing, expired or its private key is stuck.')
+    Out-Both (Get-ToolText '  Prüfen und beheben: Repair-ExchangeSmtpCertificate.ps1 aus ExchangeCertFix, mit -DiagnoseOnly ohne Änderung.' '  Check and fix: Repair-ExchangeSmtpCertificate.ps1 from ExchangeCertFix, with -DiagnoseOnly for no change.')
 }
 if ($script:NichtErreichbar) {
     Out-Both ''
-    Out-Both "Nächster Schritt für $($script:NichtErreichbar -join ', '): Port 475 ist nicht erreichbar." 'Cyan'
-    Out-Both '  Läuft MSExchangeDelivery (Abschnitt 2), dann Virenschutz/EDR und die lokale Firewall auf dem Server prüfen -'
-    Out-Both '  Port 475 wird gern von Mail-Scannern abgefangen.'
+    Out-Both (Get-ToolText "Nächster Schritt für $($script:NichtErreichbar -join ', '): Port 475 ist nicht erreichbar." "Next step for $($script:NichtErreichbar -join ', '): port 475 is not reachable.") 'Cyan'
+    Out-Both (Get-ToolText '  Läuft MSExchangeDelivery (Abschnitt 2), dann Virenschutz/EDR und die lokale Firewall auf dem Server prüfen -' '  If MSExchangeDelivery is running (section 2), then check antivirus/EDR and the local firewall on the server -')
+    Out-Both (Get-ToolText '  Port 475 wird gern von Mail-Scannern abgefangen.' '  port 475 is often intercepted by mail scanners.')
 }
 Save-Report
 Write-Host ''
-if ($script:BerichtFehler) { Write-Host "Der Bericht ließ sich nicht schreiben: $($script:BerichtFehler)" -ForegroundColor Yellow }
+if ($script:BerichtFehler) { Write-Host (Get-ToolText "Der Bericht ließ sich nicht schreiben: $($script:BerichtFehler)" "The report could not be written: $($script:BerichtFehler)") -ForegroundColor Yellow }
 else {
-    Write-Host "Bericht: $outFile" -ForegroundColor Green
+    Write-Host (Get-ToolText "Bericht: $outFile" "Report: $outFile") -ForegroundColor Green
     if (-not $PSBoundParameters.Count) { Open-ToolResult $outFile }
 }
 Wait-ToolWindow

@@ -117,7 +117,8 @@ try {
     . ([scriptblock]::Create($gsc))
     Check 'STARTTLS abgewiesen: Grund statt Sammelmeldung' ((Get-StartTlsCertificate -HostName '127.0.0.1' -Port $zu -TimeoutMs 3000) -match '127\.0\.0\.1')
     # Im eigenen Runspace mit Frist, damit ein endloses Warten den Test nicht anhält.
-    $ps = [PowerShell]::Create(); [void]$ps.AddScript($gsc + "`nGet-StartTlsCertificate -HostName 127.0.0.1 -Port $port -TimeoutMs 700")
+    # Get-ToolText-Attrappe mit, weil der eigene Runspace den Start-Prolog nicht geladen hat.
+    $ps = [PowerShell]::Create(); [void]$ps.AddScript('function Get-ToolText([string]$De,[string]$En){ $De }' + "`n" + $gsc + "`nGet-StartTlsCertificate -HostName 127.0.0.1 -Port $port -TimeoutMs 700")
     $lauf = $ps.BeginInvoke(); $fertig = $lauf.AsyncWaitHandle.WaitOne(8000)
     $antwort = if ($fertig) { "$($ps.EndInvoke($lauf))" } else { '' }
     Check 'schweigendes Ziel: Ende nach der Zeitgrenze, mit Meldung' ($fertig -and $antwort -match '^Fehler: ')
@@ -149,7 +150,7 @@ try {
     function Get-WinEvent { [CmdletBinding()] param($FilterHashtable) }
     function Get-CimInstance { [CmdletBinding()] param($ClassName, $Filter) }
     function netsh { 'Portbereich' }
-    $attrappe = 'function Test-ToolInteractive { $false }; function Wait-ToolWindow { }' + "`n"
+    $attrappe = 'function Test-ToolInteractive { $false }; function Wait-ToolWindow { }; $script:ToolLanguage = ''de''' + "`n"
     $sde = [IO.File]::ReadAllText((Join-Path $Quelle 'Save-DeliveryEvidence.ps1')).Replace("`r`n", "`n").
         Replace("`nInitialize-OnPremPrerequisite`n", "`nthrow 'Snap-in fehlt'`n").Replace('# </prolog:start>', $attrappe + '# </prolog:start>')
     [IO.File]::WriteAllText("$temp\sde.ps1", $sde, (New-Object Text.UTF8Encoding $true))
@@ -161,7 +162,7 @@ try {
     Check 'die übrigen Abschnitte sind gesichert' ($inhalt -match 'davon TimeWait: 1' -and $inhalt -match '7\. Dienste')
     # Abbruch mitten im Lauf
     Remove-Item "$temp\aus" -Recurse -Force -ErrorAction SilentlyContinue
-    $abbruch = $sde.Replace("Section '6. Ereignisse", "throw 'Strg+C'`nSection '6. Ereignisse").Replace('Section "6. Ereignisse', "throw 'Strg+C'`nSection `"6. Ereignisse")
+    $abbruch = $sde.Replace('Section (Get-ToolText "6. Ereignisse', "throw 'Strg+C'`nSection (Get-ToolText `"6. Ereignisse")
     [IO.File]::WriteAllText("$temp\sde.ps1", $abbruch, (New-Object Text.UTF8Encoding $true))
     $grund = Get-Fehler { & "$temp\sde.ps1" -OutFolder "$temp\aus" 6>$null }
     $datei = Get-ChildItem "$temp\aus" -Filter '*.txt' -ErrorAction SilentlyContinue | Select-Object -First 1

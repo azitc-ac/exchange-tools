@@ -33,6 +33,7 @@ function Invoke-Command { [CmdletBinding()] param($ComputerName, $ScriptBlock, $
 $attrappen = @'
 function Test-ToolInteractive { $false }
 function Wait-ToolWindow { }
+$script:ToolLanguage = 'de'
 '@
 $text = [IO.File]::ReadAllText($Skript).Replace("`r`n", "`n").Replace("`nInitialize-OnPremPrerequisite`n", "`n").
     Replace('# </prolog:start>', "$attrappen`n# </prolog:start>").
@@ -62,7 +63,7 @@ try {
     Check 'Schreibfehler: alle Abschnitte laufen, die Meldung nennt den Grund' (-not $script:abbruch -and $aus -match '=== 8\.' -and $aus -match '=== Zusammenfassung' -and $aus -match 'Bericht ließ sich nicht schreiben: \S' -and $aus -notmatch '(?m)^Bericht: ')
     Check 'Schreibfehler zählt nicht als Befund' ($aus -notmatch '\[(WARN|BAD)\].*(schreiben|belegt)')
 
-    $null = Lauf ($text.Replace("Section '5. Ressourcendruck", "throw 'Abbruch'`nSection '5. Ressourcendruck")) "$temp\halb"
+    $null = Lauf ($text.Replace("Section (Get-ToolText '5. Ressourcendruck", "throw 'Abbruch'`nSection (Get-ToolText '5. Ressourcendruck")) "$temp\halb"
     $datei = Datei "$temp\halb"
     Check 'nach einem Abbruch bleibt das bis dahin Geprüfte' ($script:abbruch -eq 'Abbruch' -and $datei -and [IO.File]::ReadAllText($datei.FullName) -match '451 4\.4\.0')
 } finally { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }

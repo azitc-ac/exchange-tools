@@ -60,7 +60,8 @@ param(
 )
 
 # Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
-$script:ToolLanguage = 'de'
+# Sprache automatisch nach der Windows-Anzeigesprache (de sonst en)
+$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'de') { 'de' } else { 'en' })
 $script:ToolIsGui    = $false
 # <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
 #                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
@@ -200,23 +201,27 @@ $ErrorActionPreference = 'Stop'
 # Scheitert die Prüfung, bleibt der Grund lesbar stehen, auch nach "Mit PowerShell ausführen".
 trap { Write-Host "$($_.Exception.GetBaseException().Message)" -ForegroundColor Red; Wait-ToolWindow; break }
 
+# Titelzeile der Konsole: Werkzeugname in der gewählten Sprache plus Blog-Adresse.
+$script:BlogUrl = 'https://blog.zarenko.net'
+try { $Host.UI.RawUI.WindowTitle = (Get-ToolText 'SMTP-TLS-Zertifikat' 'SMTP TLS certificate') + "  -  $script:BlogUrl" } catch { }
+
 # --- Fehlende Angaben erfragen ---------------------------------------------
 if (-not $Server) {
-    $Server = Read-ToolValue -Prompt 'SMTP-Server, Name oder IP (z. B. mail.contoso.com)' -ParameterName 'Server' -Check {
+    $Server = Read-ToolValue -Prompt (Get-ToolText 'SMTP-Server, Name oder IP (z. B. mail.contoso.com)' 'SMTP server, name or IP (e.g. mail.contoso.com)') -ParameterName 'Server' -Check {
         param($v)
-        try { $null = [Net.Dns]::GetHostAddresses($v) } catch { "'$v' lässt sich nicht auflösen. Bitte die Schreibweise prüfen." }
+        try { $null = [Net.Dns]::GetHostAddresses($v) } catch { Get-ToolText "'$v' lässt sich nicht auflösen. Bitte die Schreibweise prüfen." "'$v' cannot be resolved. Please check the spelling." }
     }
     if (-not $PSBoundParameters.ContainsKey('Port')) {
         $ports = 25, 587, 465
-        $Port = $ports[(Read-ToolChoice -Prompt 'Welcher Port?' -ParameterName '-Port' -Options @(
-            '25   Empfang von anderen Mailservern (STARTTLS)'
-            '587  Versand durch Programme und Clients (STARTTLS)'
-            '465  Versand mit TLS von Anfang an'))]
+        $Port = $ports[(Read-ToolChoice -Prompt (Get-ToolText 'Welcher Port?' 'Which port?') -ParameterName '-Port' -Options @(
+            (Get-ToolText '25   Empfang von anderen Mailservern (STARTTLS)' '25   Receiving from other mail servers (STARTTLS)')
+            (Get-ToolText '587  Versand durch Programme und Clients (STARTTLS)' '587  Sending by programs and clients (STARTTLS)')
+            (Get-ToolText '465  Versand mit TLS von Anfang an' '465  Sending with TLS from the start')))]
     }
-    Write-Host "`nBeim nächsten Mal direkt: .\Get-SmtpTlsCertificate.ps1 -Server $Server -Port $Port" -ForegroundColor Cyan
+    Write-Host (Get-ToolText "`nBeim nächsten Mal direkt: .\Get-SmtpTlsCertificate.ps1 -Server $Server -Port $Port" "`nNext time directly: .\Get-SmtpTlsCertificate.ps1 -Server $Server -Port $Port") -ForegroundColor Cyan
 }
 if ($ExportChain -and -not $ExportPath) {
-    Write-Warning '-ExportChain wirkt nur zusammen mit -ExportPath. Es wird nichts gespeichert.'
+    Write-Warning (Get-ToolText '-ExportChain wirkt nur zusammen mit -ExportPath. Es wird nichts gespeichert.' '-ExportChain only works together with -ExportPath. Nothing will be saved.')
 }
 
 # --- Modus bestimmen -------------------------------------------------------
@@ -224,7 +229,7 @@ if ($Mode -eq 'Auto') {
     $Mode = if ($Port -eq 465) { 'ImplicitTls' } else { 'StartTls' }
 }
 
-Write-Host "Verbinde zu $Server`:$Port  (Modus: $Mode)" -ForegroundColor Cyan
+Write-Host (Get-ToolText "Verbinde zu $Server`:$Port  (Modus: $Mode)" "Connecting to $Server`:$Port  (mode: $Mode)") -ForegroundColor Cyan
 
 # --- Hilfsfunktion: eine SMTP-Antwortzeile lesen ---------------------------
 function Read-SmtpLine {
@@ -247,7 +252,7 @@ try {
     $tcp = New-Object System.Net.Sockets.TcpClient
     $iar = $tcp.BeginConnect($Server, $Port, $null, $null)
     if (-not $iar.AsyncWaitHandle.WaitOne([TimeSpan]::FromSeconds($TimeoutSeconds))) {
-        throw "Timeout beim Verbinden zu $Server`:$Port nach $TimeoutSeconds s."
+        throw (Get-ToolText "Timeout beim Verbinden zu $Server`:$Port nach $TimeoutSeconds s." "Timeout connecting to $Server`:$Port after $TimeoutSeconds s.")
     }
     $tcp.EndConnect($iar)
     $tcp.ReceiveTimeout = $TimeoutSeconds * 1000
@@ -263,17 +268,17 @@ try {
 
         # Server-Begruessung (220 ...)
         $banner = Read-SmtpLine $reader
-        if ($banner -notmatch '^220') { throw "Unerwartete Begrüßung: $banner" }
+        if ($banner -notmatch '^220') { throw (Get-ToolText "Unerwartete Begrüßung: $banner" "Unexpected banner: $banner") }
 
         # EHLO
         $writer.WriteLine("EHLO $([System.Net.Dns]::GetHostName())")
         do { $line = Read-SmtpLine $reader } while ($line -match '^250-')
-        if ($line -notmatch '^250') { throw "EHLO fehlgeschlagen: $line" }
+        if ($line -notmatch '^250') { throw (Get-ToolText "EHLO fehlgeschlagen: $line" "EHLO failed: $line") }
 
         # STARTTLS
         $writer.WriteLine("STARTTLS")
         $line = Read-SmtpLine $reader
-        if ($line -notmatch '^220') { throw "STARTTLS abgelehnt: $line" }
+        if ($line -notmatch '^220') { throw (Get-ToolText "STARTTLS abgelehnt: $line" "STARTTLS rejected: $line") }
         # ab hier wird der Stream auf TLS hochgestuft
     }
 
@@ -303,45 +308,45 @@ try {
     $ssl.AuthenticateAsClient($Server)
 
     if (-not $script:capturedCert) {
-        throw "Kein Zertifikat empfangen (TLS-Handshake ohne Server-Zertifikat?)."
+        throw (Get-ToolText "Kein Zertifikat empfangen (TLS-Handshake ohne Server-Zertifikat?)." "No certificate received (TLS handshake without a server certificate?).")
     }
 
     $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($script:capturedCert)
 
     # --- Ausgabe: Verbindung ----------------------------------------------
     Write-Host ""
-    Write-Host "=== TLS-Verbindung ===" -ForegroundColor Green
-    [PSCustomObject]@{
-        'TLS-Protokoll'   = $ssl.SslProtocol
-        'Cipher'          = $ssl.CipherAlgorithm
-        'Cipher-Stärke'   = "$($ssl.CipherStrength) bit"
-        'Hash'            = $ssl.HashAlgorithm
-        'Key-Exchange'    = $ssl.KeyExchangeAlgorithm
-        'Policy-Fehler'   = $script:capturedErrors
-    } | Format-List
+    Write-Host (Get-ToolText "=== TLS-Verbindung ===" "=== TLS connection ===") -ForegroundColor Green
+    [PSCustomObject]([ordered]@{
+        (Get-ToolText 'TLS-Protokoll' 'TLS protocol')      = $ssl.SslProtocol
+        'Cipher'                                           = $ssl.CipherAlgorithm
+        (Get-ToolText 'Cipher-Stärke' 'Cipher strength')   = "$($ssl.CipherStrength) bit"
+        'Hash'                                             = $ssl.HashAlgorithm
+        'Key-Exchange'                                     = $ssl.KeyExchangeAlgorithm
+        (Get-ToolText 'Policy-Fehler' 'Policy errors')     = $script:capturedErrors
+    }) | Format-List
 
     # --- Ausgabe: Zertifikat ----------------------------------------------
     $sanExt = $cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' }
-    $san = if ($sanExt) { $sanExt.Format($false) } else { '(keine)' }
+    $san = if ($sanExt) { $sanExt.Format($false) } else { Get-ToolText '(keine)' '(none)' }
 
     $daysLeft = [math]::Round(($cert.NotAfter - (Get-Date)).TotalDays, 1)
 
-    Write-Host "=== Server-Zertifikat ===" -ForegroundColor Green
-    [PSCustomObject]@{
-        'Antragsteller (Subject)' = $cert.Subject
-        'Aussteller (Issuer)'     = $cert.Issuer
-        'Seriennummer'            = $cert.SerialNumber
-        'Thumbprint (SHA1)'       = $cert.Thumbprint
-        'Gültig ab'               = $cert.NotBefore
-        'Gültig bis'              = $cert.NotAfter
-        'Verbleibende Tage'       = $daysLeft
-        'Aktuell gültig'          = ($cert.NotBefore -le (Get-Date)) -and ($cert.NotAfter -ge (Get-Date))
-        'Signatur-Algorithmus'    = $cert.SignatureAlgorithm.FriendlyName
-        'Public-Key-Algorithmus'  = $cert.PublicKey.Oid.FriendlyName
-        'Schlüssellänge'          = "$($cert.PublicKey.Key.KeySize) bit"
-        'Subject Alt. Names'      = $san
-        'Version'                 = "v$($cert.Version)"
-    } | Format-List
+    Write-Host (Get-ToolText "=== Server-Zertifikat ===" "=== Server certificate ===") -ForegroundColor Green
+    [PSCustomObject]([ordered]@{
+        (Get-ToolText 'Antragsteller (Subject)' 'Subject')        = $cert.Subject
+        (Get-ToolText 'Aussteller (Issuer)' 'Issuer')             = $cert.Issuer
+        (Get-ToolText 'Seriennummer' 'Serial number')             = $cert.SerialNumber
+        'Thumbprint (SHA1)'                                       = $cert.Thumbprint
+        (Get-ToolText 'Gültig ab' 'Valid from')                   = $cert.NotBefore
+        (Get-ToolText 'Gültig bis' 'Valid until')                 = $cert.NotAfter
+        (Get-ToolText 'Verbleibende Tage' 'Days remaining')       = $daysLeft
+        (Get-ToolText 'Aktuell gültig' 'Currently valid')         = ($cert.NotBefore -le (Get-Date)) -and ($cert.NotAfter -ge (Get-Date))
+        (Get-ToolText 'Signatur-Algorithmus' 'Signature algorithm')   = $cert.SignatureAlgorithm.FriendlyName
+        (Get-ToolText 'Public-Key-Algorithmus' 'Public key algorithm') = $cert.PublicKey.Oid.FriendlyName
+        (Get-ToolText 'Schlüssellänge' 'Key length')              = "$($cert.PublicKey.Key.KeySize) bit"
+        'Subject Alt. Names'                                      = $san
+        'Version'                                                 = "v$($cert.Version)"
+    }) | Format-List
 
     # SHA-256 Thumbprint (nicht direkt als Property vorhanden)
     $sha256 = [System.Security.Cryptography.SHA256]::Create()
@@ -351,16 +356,16 @@ try {
     # --- Kette ausgeben ----------------------------------------------------
     if ($script:capturedChainCerts.Count -gt 0) {
         Write-Host ""
-        Write-Host "=== Zertifikatskette (auf diesem Rechner gebildet) ===" -ForegroundColor Green
+        Write-Host (Get-ToolText "=== Zertifikatskette (auf diesem Rechner gebildet) ===" "=== Certificate chain (built on this computer) ===") -ForegroundColor Green
         $i = 0
         foreach ($c in $script:capturedChainCerts) {
             Write-Host ("[{0}] {1}" -f $i, $c.Subject)
-            Write-Host ("     Aussteller: {0}" -f $c.Issuer)
-            Write-Host ("     Gültig bis: {0}  Thumbprint: {1}" -f $c.NotAfter, $c.Thumbprint)
+            Write-Host ((Get-ToolText "     Aussteller: {0}" "     Issuer: {0}") -f $c.Issuer)
+            Write-Host ((Get-ToolText "     Gültig bis: {0}  Thumbprint: {1}" "     Valid until: {0}  Thumbprint: {1}") -f $c.NotAfter, $c.Thumbprint)
             $i++
         }
         if ($script:capturedChainStatus.Count -gt 0) {
-            Write-Host "Ketten-Status:" -ForegroundColor Yellow
+            Write-Host (Get-ToolText "Ketten-Status:" "Chain status:") -ForegroundColor Yellow
             $script:capturedChainStatus | ForEach-Object {
                 Write-Host ("     {0}: {1}" -f $_.Status, $_.StatusInformation.Trim()) -ForegroundColor Yellow
             }
@@ -386,14 +391,14 @@ try {
         [System.IO.File]::WriteAllBytes($cerPath, $cert.Export(
             [System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
         Write-Host ""
-        Write-Host "Exportiert (DER):  $cerPath" -ForegroundColor Cyan
+        Write-Host (Get-ToolText "Exportiert (DER):  $cerPath" "Exported (DER):  $cerPath") -ForegroundColor Cyan
 
         # PEM (.pem) zusaetzlich
         $pemPath = [System.IO.Path]::ChangeExtension($cerPath, '.pem')
         $b64 = [Convert]::ToBase64String($cert.RawData, 'InsertLineBreaks')
         $pem = "-----BEGIN CERTIFICATE-----`r`n$b64`r`n-----END CERTIFICATE-----`r`n"
         [System.IO.File]::WriteAllText($pemPath, $pem)
-        Write-Host "Exportiert (PEM):  $pemPath" -ForegroundColor Cyan
+        Write-Host (Get-ToolText "Exportiert (PEM):  $pemPath" "Exported (PEM):  $pemPath") -ForegroundColor Cyan
 
         # Kette als PKCS#7 (.p7b)
         if ($ExportChain -and $script:capturedChainCerts.Count -gt 0) {
@@ -402,7 +407,7 @@ try {
             foreach ($c in $script:capturedChainCerts) { $col.Add($c) | Out-Null }
             [System.IO.File]::WriteAllBytes($p7bPath, $col.Export(
                 [System.Security.Cryptography.X509Certificates.X509ContentType]::Pkcs7))
-            Write-Host "Exportiert (Kette, PKCS#7): $p7bPath" -ForegroundColor Cyan
+            Write-Host (Get-ToolText "Exportiert (Kette, PKCS#7): $p7bPath" "Exported (chain, PKCS#7): $p7bPath") -ForegroundColor Cyan
         }
     }
 }
