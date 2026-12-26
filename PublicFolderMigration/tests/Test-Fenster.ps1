@@ -39,8 +39,13 @@ $utf8 = New-Object Text.UTF8Encoding $true
 
 # Fensterskript: Prüfung der Exchange-Shell entfällt, der Test übernimmt statt ShowDialog
 $text = [IO.File]::ReadAllText((Join-Path $Quelle 'Start-PublicFolderMigration.ps1'))
-$kopie = ($text -replace '(?m)^Initialize-OnPremPrerequisite(?=\r?$)', '').Replace('[void]$form.ShowDialog()', '. $global:PgTreiber')
+# Die Sprache sonst automatisch nach der Windows-Anzeigesprache; für den Test fest aus
+# PFMIG_TESTLANG (Vorgabe en), damit die englischen Erwartungen unabhängig vom Rechner gelten.
+$autoSprache = '$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq ''de'') { ''de'' } else { ''en'' })'
+$testSprache = '$script:ToolLanguage = $(if ($env:PFMIG_TESTLANG) { $env:PFMIG_TESTLANG } else { ''en'' })'
+$kopie = ($text -replace '(?m)^Initialize-OnPremPrerequisite(?=\r?$)', '').Replace('[void]$form.ShowDialog()', '. $global:PgTreiber').Replace($autoSprache, $testSprache)
 if ($kopie -eq $text) { throw 'Fensterskript hat nicht den erwarteten Aufbau.' }
+$global:PgLangErsetzt = $kopie.Contains($testSprache)
 [IO.File]::WriteAllText((Join-Path $ziel 'Start-PublicFolderMigration.ps1'), $kopie, $utf8)
 
 # Funktionen echt, dahinter Attrappen für alles, was Exchange oder EWS braucht. Sie laufen in der
@@ -117,6 +122,7 @@ $global:PgTreiber = {
     $null = Warte { $tree.Nodes.Count -and -not $script:work }
     Check "Ordnerbaum und OUs geladen ($($statusLabel.Text))" ($tree.GetNodeCount($true) -eq 7 -and $ouBox.Items.Count -eq 2)
     Check 'Vorgabe ist die Vorschau' ((Get-Task) -eq 'Preview' -and $startButton.Text -eq 'Run preview')
+    Check 'Sprachzeile des Fensters auf eine feste Vorgabe umgestellt' $global:PgLangErsetzt
 
     # Auswahl
     Klick; Check 'ohne Ordner: Hinweis, kein Lauf' ($global:PgMeldungen -match 'at least one' -and -not (Aufrufe))

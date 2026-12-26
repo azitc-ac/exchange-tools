@@ -43,7 +43,9 @@ $quelltext = foreach ($n in 'Test-StopRequest', 'Move-MailFolderAddress', 'Resto
 }
 
 # Nachgebautes Exchange: $global:Welt.Postfach und $global:Welt.Ordner[Pfad] (fehlt = nicht mailaktiviert).
+# Die Funktionen sind jetzt zweisprachig; hier fest auf Englisch, damit die geprüften Texte stimmen.
 $attrappen = @'
+function Get-ToolText([string]$De, [string]$En) { $En }
 function Start-Sleep { param($Seconds) $global:Welt.Pausen++; if ($global:Welt.Haengt) { $global:Welt.Wartet = $true; [Threading.Thread]::Sleep(100) } }
 function Test-Vergeben($Adressen, $Eigene) {
     $andere = @($global:Welt.Postfach) + @($global:Welt.Ordner.Values | ForEach-Object { $_ })

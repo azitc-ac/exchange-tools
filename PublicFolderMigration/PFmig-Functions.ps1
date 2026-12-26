@@ -102,10 +102,15 @@ function Load-EWSManagedAPI {
         Add-Type -Path $dll -ErrorAction Stop
         return
     }
-    throw ("EWS Managed API (Microsoft.Exchange.WebServices.dll) not found. " +
+    throw (Get-ToolText `
+        ("EWS Managed API (Microsoft.Exchange.WebServices.dll) nicht gefunden. " +
+        "Sie liegt im Bin-Ordner jedes Exchange-Servers. Von dort oder aus dem NuGet-Paket " +
+        "Microsoft.Exchange.WebServices in einen 'lib'-Ordner neben den Skripten kopieren, oder `$env:EWS_MANAGED_API_DLL auf den vollständigen Pfad setzen. " +
+        "Siehe README für Details.") `
+        ("EWS Managed API (Microsoft.Exchange.WebServices.dll) not found. " +
         "It is in the Bin folder of every Exchange server. Copy it from there or from the NuGet package " +
         "Microsoft.Exchange.WebServices to a 'lib' folder next to the scripts, or set `$env:EWS_MANAGED_API_DLL to its full path. " +
-        "See README for details.")
+        "See README for details."))
 }
 
 function Enable-HostCertificateBypass {
@@ -189,7 +194,7 @@ function Connect-Exchange {
             #    Autodiscover often fails (no SCP, loopback, no DNS record).
             #    Use local EWS endpoint directly. Try localhost first
             #    because it avoids Kerberos loopback 401.
-            Write-Warning ("Autodiscover failed ({0}). Trying local EWS endpoints." -f $_.Exception.Message)
+            Write-Warning ((Get-ToolText "Autodiscover gescheitert ({0}). Versuche lokale EWS-Endpunkte." "Autodiscover failed ({0}). Trying local EWS endpoints.") -f $_.Exception.Message)
 
             $fqdn = $null
             try { $fqdn = [System.Net.Dns]::GetHostEntry($env:COMPUTERNAME).HostName } catch {}
@@ -207,7 +212,7 @@ function Connect-Exchange {
                         [Microsoft.Exchange.WebServices.Data.WellKnownFolderName]::MsgFolderRoot, $MailboxName
                     )
                     [void][Microsoft.Exchange.WebServices.Data.Folder]::Bind($service, $testId)
-                    Write-Host ("Connected to EWS via fallback URL [{0}]" -f $candidate) -ForegroundColor DarkGray
+                    Write-Host ((Get-ToolText "Mit EWS über Ausweich-URL [{0}] verbunden" "Connected to EWS via fallback URL [{0}]") -f $candidate) -ForegroundColor DarkGray
                     $connected = $true
                     break
                 } catch {
@@ -216,12 +221,12 @@ function Connect-Exchange {
                 }
             }
             if (-not $connected) {
-                throw ("Connection to EWS failed. Please specify -Url explicitly (e.g., https://localhost/EWS/Exchange.asmx). Mailbox: '{0}'" -f $MailboxName)
+                throw ((Get-ToolText "Verbindung zu EWS gescheitert. Bitte -Url ausdrücklich angeben (z.B. https://localhost/EWS/Exchange.asmx). Postfach: '{0}'" "Connection to EWS failed. Please specify -Url explicitly (e.g., https://localhost/EWS/Exchange.asmx). Mailbox: '{0}'") -f $MailboxName)
             }
         }
     }
 
-    if (-not $service.Url) { throw ("Error connecting to EWS (Mailbox '{0}')." -f $MailboxName) }
+    if (-not $service.Url) { throw ((Get-ToolText "Fehler beim Verbinden mit EWS (Postfach '{0}')." "Error connecting to EWS (Mailbox '{0}').") -f $MailboxName) }
     # Autodiscover may have returned a host that was not known beforehand.
     if ($SkipCertificateCheck) { Enable-HostCertificateBypass -HostName $service.Url.Host }
     return $service
@@ -240,9 +245,9 @@ function Get-AdminMailboxSmtp {
     # Address of the mailbox of the running account; EWS needs one.
     param([Parameter(Mandatory)][string]$Identity)
     $mailbox = Get-Mailbox -Identity $Identity -ErrorAction SilentlyContinue
-    if (-not $mailbox) { throw ("Admin mailbox '{0}' not found (EWS connection requires a mailbox)." -f $Identity) }
+    if (-not $mailbox) { throw ((Get-ToolText "Admin-Postfach '{0}' nicht gefunden (die EWS-Verbindung braucht ein Postfach)." "Admin mailbox '{0}' not found (EWS connection requires a mailbox).") -f $Identity) }
     $smtp = Resolve-MailboxSmtp -Mailbox $mailbox
-    if ([string]::IsNullOrWhiteSpace($smtp)) { throw ("Could not determine SMTP address for admin mailbox '{0}'." -f $Identity) }
+    if ([string]::IsNullOrWhiteSpace($smtp)) { throw ((Get-ToolText "Die SMTP-Adresse des Admin-Postfachs '{0}' ließ sich nicht ermitteln." "Could not determine SMTP address for admin mailbox '{0}'.") -f $Identity) }
     return $smtp
 }
 
@@ -287,7 +292,7 @@ function Find-EwsUrl {
         $last = "{0}: {1}" -f $candidate, $problem.Exception.Message
     }
     if ($certificate) { throw $certificate }
-    throw ("No EWS address answers. Pass the right one with -Url, e.g. https://ex01.contoso.com/EWS/Exchange.asmx. Last attempt: {0}" -f $last)
+    throw ((Get-ToolText "Keine EWS-Adresse antwortet. Die richtige mit -Url angeben, z.B. https://ex01.contoso.com/EWS/Exchange.asmx. Letzter Versuch: {0}" "No EWS address answers. Pass the right one with -Url, e.g. https://ex01.contoso.com/EWS/Exchange.asmx. Last attempt: {0}") -f $last)
 }
 
 function Get-TargetMailboxName {
@@ -346,7 +351,7 @@ function Get-FolderItemSummary {
     foreach ($hdr in 'X-AnchorMailbox', 'X-PublicFolderMailbox') { if ($Service.HttpHeaders.ContainsKey($hdr)) { [void]$Service.HttpHeaders.Remove($hdr) } }
     Get-PublicFolderRoutingHeader -Service $Service -MailboxName $AdminMailboxSmtp -Header 'X-AnchorMailbox' -AutodiscoverUrl $AutodiscoverUrl
     $id = PublicFolderIdFromPath -Service $Service -FolderPath $FolderPath -SmtpAddress $AdminMailboxSmtp -AutodiscoverUrl $AutodiscoverUrl
-    if (-not $id) { throw 'The folder was not found over EWS.' }
+    if (-not $id) { throw (Get-ToolText 'Der Ordner wurde über EWS nicht gefunden.' 'The folder was not found over EWS.') }
     $folderId = New-Object Microsoft.Exchange.WebServices.Data.FolderId($id)
     $view = New-Object Microsoft.Exchange.WebServices.Data.ItemView(1000)
     $view.PropertySet = New-Object Microsoft.Exchange.WebServices.Data.PropertySet([Microsoft.Exchange.WebServices.Data.BasePropertySet]::IdOnly)
@@ -361,7 +366,7 @@ function Get-FolderItemSummary {
             if ($size -gt $MaxItemSize) { $sum.Over++ }
             if ($MailboxLimit -and $size -gt $MailboxLimit) { $sum.OverMailbox++ }
         }
-        if ($page.MoreAvailable -and -not $page.Items.Count) { throw 'The server announced more items but returned none.' }
+        if ($page.MoreAvailable -and -not $page.Items.Count) { throw (Get-ToolText 'Der Server kündigte weitere Elemente an, lieferte aber keine.' 'The server announced more items but returned none.') }
         $view.Offset += $page.Items.Count
     } while ($page.MoreAvailable)
     return $sum
@@ -402,16 +407,16 @@ function Format-MigrationSize {
     param([Parameter(Mandatory)]$Size)
     $limit = Format-ByteSize $Size.MaxItemSize
     if ($Size.NotRead.Count -ge $Size.Folders) {
-        "Items        : could not be determined ($($Size.NotRead[0]))"
-        "Over limit   : not known; items over $limit are skipped and listed (-MaxItemSize)"
+        Get-ToolText "Elemente     : konnte nicht ermittelt werden ($($Size.NotRead[0]))" "Items        : could not be determined ($($Size.NotRead[0]))"
+        Get-ToolText "Über Grenze  : unbekannt; Elemente über $limit werden übersprungen und gelistet (-MaxItemSize)" "Over limit   : not known; items over $limit are skipped and listed (-MaxItemSize)"
     } else {
-        "Items        : {0}, {1}" -f $Size.Items, (Format-ByteSize $Size.Bytes)
-        "Largest item : {0}" -f $(if ($Size.Items) { Format-ByteSize $Size.Largest } else { 'no items' })
-        "Over limit   : {0} item(s) over {1} are skipped and listed (-MaxItemSize)" -f $Size.Over, $limit
-        if ($Size.NotRead.Count) { "INCOMPLETE   : {0} of {1} folders could not be read, there may be more and larger items. {2}" -f $Size.NotRead.Count, $Size.Folders, $Size.NotRead[0] }
+        (Get-ToolText "Elemente     : {0}, {1}" "Items        : {0}, {1}") -f $Size.Items, (Format-ByteSize $Size.Bytes)
+        (Get-ToolText "Größtes Elem.: {0}" "Largest item : {0}") -f $(if ($Size.Items) { Format-ByteSize $Size.Largest } else { Get-ToolText 'keine Elemente' 'no items' })
+        (Get-ToolText "Über Grenze  : {0} Element(e) über {1} werden übersprungen und gelistet (-MaxItemSize)" "Over limit   : {0} item(s) over {1} are skipped and listed (-MaxItemSize)") -f $Size.Over, $limit
+        if ($Size.NotRead.Count) { (Get-ToolText "UNVOLLSTÄNDIG: {0} von {1} Ordnern nicht lesbar, es könnte mehr und größere Elemente geben. {2}" "INCOMPLETE   : {0} of {1} folders could not be read, there may be more and larger items. {2}") -f $Size.NotRead.Count, $Size.Folders, $Size.NotRead[0] }
     }
     if ($Size.MailboxLimit) {
-        "Mailbox limit: {0} (MaxSendSize/MaxReceiveSize), {1} item(s) are larger. Exchange may refuse them, then they are listed as failed." -f (Format-ByteSize $Size.MailboxLimit), $Size.OverMailbox
+        (Get-ToolText "Postfachgrenze: {0} (MaxSendSize/MaxReceiveSize), {1} Element(e) sind größer. Exchange kann sie ablehnen, dann werden sie als fehlgeschlagen gelistet." "Mailbox limit: {0} (MaxSendSize/MaxReceiveSize), {1} item(s) are larger. Exchange may refuse them, then they are listed as failed.") -f (Format-ByteSize $Size.MailboxLimit), $Size.OverMailbox
     }
 }
 
@@ -425,12 +430,12 @@ function Read-EwsUrl {
         catch {
             Write-Host ("  {0}" -f $_.Exception.Message) -ForegroundColor Yellow
             if (-not $skip -and (Test-CertificateFailure $_)) {
-                if (-not (Read-ToolYesNo -Prompt 'The certificate of the Exchange server is not trusted or has another name. Accept it for this server in this run?')) { return }
+                if (-not (Read-ToolYesNo -Prompt (Get-ToolText 'Dem Zertifikat des Exchange-Servers wird nicht vertraut oder es hat einen anderen Namen. Für diesen Server in diesem Lauf annehmen?' 'The certificate of the Exchange server is not trusted or has another name. Accept it for this server in this run?'))) { return }
                 $skip = $true
                 continue
             }
-            $Url = Read-ToolValue -Prompt 'EWS address, e.g. https://ex01.contoso.com/EWS/Exchange.asmx (Ctrl+C = cancel)' `
-                -Check { param($v) if ($v -notmatch '^https://[^/]+/') { 'The address starts with https:// and contains the server name.' } }
+            $Url = Read-ToolValue -Prompt (Get-ToolText 'EWS-Adresse, z.B. https://ex01.contoso.com/EWS/Exchange.asmx (Strg+C = abbrechen)' 'EWS address, e.g. https://ex01.contoso.com/EWS/Exchange.asmx (Ctrl+C = cancel)') `
+                -Check { param($v) if ($v -notmatch '^https://[^/]+/') { Get-ToolText 'Die Adresse beginnt mit https:// und enthält den Servernamen.' 'The address starts with https:// and contains the server name.' } }
         }
     }
 }
@@ -471,7 +476,7 @@ function Move-MailFolderAddress {
     # As text including the type (SMTP:, smtp:, X500:). The AddressString property lacks the
     # type - an X500 address would no longer be one, and replies to old mails would bounce.
     $addresses = @($MailFolder.EmailAddresses | ForEach-Object { "$_" } | Where-Object { $_ })
-    if (-not $addresses.Count) { throw "No mail addresses readable for '$FolderPath' - folder left unchanged." }
+    if (-not $addresses.Count) { throw (Get-ToolText "Keine Mailadressen für '$FolderPath' lesbar - der Ordner bleibt unverändert." "No mail addresses readable for '$FolderPath' - folder left unchanged.") }
     # Outlook addresses replies to internal mails by LegacyExchangeDN. It disappears with the mail
     # object; as an X500 address on the mailbox it keeps those replies deliverable.
     $legacy = "$($MailFolder.LegacyExchangeDN)"
@@ -511,15 +516,15 @@ function Move-MailFolderAddress {
     } finally {
         # Also reached on Ctrl+C, where nothing after the loop runs any more.
         if (-not $done) {
-            Write-Warning "Moving the addresses of '$FolderPath' did not finish. Giving them back to the folder ..."
+            Write-Warning (Get-ToolText "Das Verschieben der Adressen von '$FolderPath' wurde nicht abgeschlossen. Gebe sie dem Ordner zurück ..." "Moving the addresses of '$FolderPath' did not finish. Giving them back to the folder ...")
             try { Restore-MailFolderAddress -Rows $rows -MailboxName $MailboxName -Attempts $Attempts -WaitSeconds $WaitSeconds }
             catch { $restoreError = $_.Exception.Message; Write-Warning $restoreError }
         }
     }
     $state = if ($restoreError) {
-        "The folder could NOT be restored ({0}). Run again with -RollbackCutover '{1}'." -f $restoreError, $BackupPath
-    } else { 'The folder has its addresses back.' }
-    throw ("The addresses of folder '{0}' were not moved to mailbox '{1}': {2}. {3} {4} All addresses of the folder: {5}" -f `
+        (Get-ToolText "Der Ordner konnte NICHT wiederhergestellt werden ({0}). Erneut mit -RollbackCutover '{1}' ausführen." "The folder could NOT be restored ({0}). Run again with -RollbackCutover '{1}'.") -f $restoreError, $BackupPath
+    } else { Get-ToolText 'Der Ordner hat seine Adressen zurück.' 'The folder has its addresses back.' }
+    throw ((Get-ToolText "Die Adressen des Ordners '{0}' wurden nicht in das Postfach '{1}' verschoben: {2}. {3} {4} Alle Adressen des Ordners: {5}" "The addresses of folder '{0}' were not moved to mailbox '{1}': {2}. {3} {4} All addresses of the folder: {5}") -f `
            $FolderPath, $MailboxName, ($missing -join '; '), $lastError, $state, $BackupPath)
 }
 
@@ -565,7 +570,7 @@ function Restore-MailFolderAddress {
                     # The primary address cannot be removed: the previous one becomes primary again.
                     $rest = @($present | Where-Object { $_ -like 'smtp:*' -and $own -notcontains $_ })
                     $new = @(@($rest | Where-Object { $_ -eq "$($Rows[0].MailboxPrimary)" }) + $rest)[0]
-                    if (-not $new) { throw "Mailbox '$MailboxName' has no other SMTP address that could become primary." }
+                    if (-not $new) { throw (Get-ToolText "Postfach '$MailboxName' hat keine andere SMTP-Adresse, die primär werden könnte." "Mailbox '$MailboxName' has no other SMTP address that could become primary.") }
                     Set-Mailbox -Identity $MailboxName -WindowsEmailAddress $new.Substring(5) -EmailAddressPolicyEnabled:$false -ErrorAction Stop
                 }
                 $lower = [string[]]@($remove | ForEach-Object { $_ -replace '^smtp:', 'smtp:' })
@@ -583,7 +588,7 @@ function Restore-MailFolderAddress {
         try { Set-Mailbox -Identity $MailboxName -EmailAddresses @{ Add = [string[]]$taken } -ErrorAction Stop }
         catch { $lastError += " The mailbox did not take them back either: $($_.Exception.Message)" }
     }
-    throw "Addresses of folder '$path' not restored: $lastError"
+    throw (Get-ToolText "Adressen des Ordners '$path' nicht wiederhergestellt: $lastError" "Addresses of folder '$path' not restored: $lastError")
 }
 
 function Undo-MailflowCutover {
@@ -599,19 +604,19 @@ function Undo-MailflowCutover {
         [int]$WaitSeconds = 3
     )
     $rows = @(Import-Csv -LiteralPath $BackupPath -ErrorAction Stop | Where-Object { $_.FolderPath -and $_.Address })
-    if (-not $rows.Count) { throw "No addresses in '$BackupPath'." }
+    if (-not $rows.Count) { throw (Get-ToolText "Keine Adressen in '$BackupPath'." "No addresses in '$BackupPath'.") }
     $failed = @()
     foreach ($group in ($rows | Group-Object FolderPath)) {
         $target = if ($group.Group[0].Mailbox) { $group.Group[0].Mailbox } else { $MailboxName }
-        if (-not $target) { throw "'$BackupPath' does not name the mailbox (written by version 1.1.0). Add -TargetMailboxName." }
+        if (-not $target) { throw (Get-ToolText "'$BackupPath' nennt das Postfach nicht (von Version 1.1.0 geschrieben). -TargetMailboxName ergänzen." "'$BackupPath' does not name the mailbox (written by version 1.1.0). Add -TargetMailboxName.") }
         if (Test-StopRequest) { $failed += "$($group.Name) and the following (stopped)"; break }
         if (-not $PSCmdlet.ShouldProcess("Public folder '$($group.Name)'", "Restore $($group.Count) mail address(es) from mailbox '$target'")) { continue }
         try {
             Restore-MailFolderAddress -Rows $group.Group -MailboxName $target -Attempts $Attempts -WaitSeconds $WaitSeconds
-            Write-Host ("  {0}: addresses restored" -f $group.Name) -ForegroundColor Green
+            Write-Host ((Get-ToolText "  {0}: Adressen wiederhergestellt" "  {0}: addresses restored") -f $group.Name) -ForegroundColor Green
         } catch { $failed += $group.Name; Write-Warning $_.Exception.Message }
     }
-    if ($failed.Count) { throw ("Not restored: {0}. Correct the cause and run the rollback again." -f ($failed -join ', ')) }
+    if ($failed.Count) { throw ((Get-ToolText "Nicht wiederhergestellt: {0}. Die Ursache beheben und den Rückweg erneut ausführen." "Not restored: {0}. Correct the cause and run the rollback again.") -f ($failed -join ', ')) }
 }
 
 function Get-TargetOU {
@@ -627,10 +632,10 @@ function Get-TargetOU {
     [CmdletBinding()]
     param(
         [Parameter()][string]$ConfigPath,
-        [Parameter()][string]$Title = "Mailbox creation: Select OU for disabled user account"
+        [Parameter()][string]$Title = (Get-ToolText "Postfach anlegen: OU für das deaktivierte Benutzerkonto wählen" "Mailbox creation: Select OU for disabled user account")
     )
 
-    if (-not (Test-ToolInteractive)) { throw 'A value is missing: OU for the new mailbox. Without a prompt, pass it as parameter -OUforMBX.' }
+    if (-not (Test-ToolInteractive)) { throw (Get-ToolText 'Es fehlt eine Angabe: OU für das neue Postfach. Ohne Rückfrage als Parameter -OUforMBX übergeben.' 'A value is missing: OU for the new mailbox. Without a prompt, pass it as parameter -OUforMBX.') }
 
     # 1) Read saved DN (if config exists)
     $savedDn = $null
@@ -639,14 +644,14 @@ function Get-TargetOU {
             $raw = (Get-Content -Path $ConfigPath -Raw -ErrorAction Stop).Trim()
             if (-not [string]::IsNullOrWhiteSpace($raw)) { $savedDn = $raw }
         } catch {
-            Write-Warning ("Could not read OU config '{0}': {1}" -f $ConfigPath, $_.Exception.Message)
+            Write-Warning ((Get-ToolText "OU-Konfiguration '{0}' konnte nicht gelesen werden: {1}" "Could not read OU config '{0}': {1}") -f $ConfigPath, $_.Exception.Message)
         }
     }
 
     # 2) Offer saved DN
     if ($savedDn) {
-        Write-Host ("Saved target OU found:`n    {0}" -f $savedDn) -ForegroundColor Cyan
-        if (Read-ToolYesNo -Prompt 'Use this OU for the new mailbox?' -DefaultYes) { return $savedDn }
+        Write-Host ((Get-ToolText "Gespeicherte Ziel-OU gefunden:`n    {0}" "Saved target OU found:`n    {0}") -f $savedDn) -ForegroundColor Cyan
+        if (Read-ToolYesNo -Prompt (Get-ToolText 'Diese OU für das neue Postfach verwenden?' 'Use this OU for the new mailbox?') -DefaultYes) { return $savedDn }
     }
 
     # 3) OGV-Auswahl
@@ -660,9 +665,9 @@ function Get-TargetOU {
     if ($ConfigPath) {
         try {
             Set-Content -Path $ConfigPath -Value $ouDn -Encoding UTF8 -ErrorAction Stop
-            Write-Host ("Target OU saved in [{0}]" -f $ConfigPath) -ForegroundColor DarkGray
+            Write-Host ((Get-ToolText "Ziel-OU gespeichert in [{0}]" "Target OU saved in [{0}]") -f $ConfigPath) -ForegroundColor DarkGray
         } catch {
-            Write-Warning ("Could not save OU to config '{0}': {1}" -f $ConfigPath, $_.Exception.Message)
+            Write-Warning ((Get-ToolText "OU konnte nicht in die Konfiguration '{0}' gespeichert werden: {1}" "Could not save OU to config '{0}': {1}") -f $ConfigPath, $_.Exception.Message)
         }
     }
     return $ouDn
@@ -692,7 +697,7 @@ function Test-EwsMailboxAccess {
 
     $lastMsg = $null
     for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
-        if (Test-StopRequest) { throw 'Stopped by the user.' }
+        if (Test-StopRequest) { throw (Get-ToolText 'Vom Benutzer gestoppt.' 'Stopped by the user.') }
         try {
             [void][Microsoft.Exchange.WebServices.Data.Folder]::Bind($Service, $rootId)
             Write-Verbose ("EWS access to {0} [{1}] confirmed (attempt {2})." -f $Context, $MailboxSmtp, $attempt)
@@ -705,15 +710,20 @@ function Test-EwsMailboxAccess {
             # Detect permanent auth/impersonation errors -> don't retry indefinitely
             $isAuth = $msg -match '(?i)401|Unauthorized|nicht autorisiert|ImpersonateUserDenied|ImpersonationFailed|ImpersonateUser|AccessDenied|Zugriff verweigert'
             if ($isAuth) {
-                throw ("EWS access to {0} [{1}] denied (authentication/impersonation). " -f $Context, $MailboxSmtp) +
+                throw (Get-ToolText `
+                      ("EWS-Zugriff auf {0} [{1}] verweigert (Authentifizierung/Impersonation). " +
+                      "Bitte prüfen: Ist dem laufenden Konto die Rolle ApplicationImpersonation zugewiesen? " +
+                      "(New-ManagementRoleAssignment -Name 'PFMig-Impersonation' -Role ApplicationImpersonation -User <admin>) " +
+                      "Der RBAC-Cache kann ~15 Minuten zum Verteilen brauchen. Ursprünglicher Fehler: {2}") `
+                      ("EWS access to {0} [{1}] denied (authentication/impersonation). " +
                       "Please verify: Is ApplicationImpersonation role assigned to the running account? " +
                       "(New-ManagementRoleAssignment -Name 'PFMig-Impersonation' -Role ApplicationImpersonation -User <admin>) " +
-                      "RBAC cache may take ~15 minutes to propagate. Original error: $msg"
+                      "RBAC cache may take ~15 minutes to propagate. Original error: {2}")) -f $Context, $MailboxSmtp, $msg
             }
             # Transient (mailbox not yet provisioned / store temporarily unavailable).
             # Discreet wait message on first attempt, details only with -Verbose.
             if ($attempt -eq 1) {
-                Write-Host ("  Waiting for {0} [{1}] provisioning (up to {2}s)..." -f $Context, $MailboxSmtp, ($MaxAttempts * $DelaySeconds)) -ForegroundColor DarkGray
+                Write-Host ((Get-ToolText "  Warte auf die Bereitstellung von {0} [{1}] (bis zu {2}s)..." "  Waiting for {0} [{1}] provisioning (up to {2}s)...") -f $Context, $MailboxSmtp, ($MaxAttempts * $DelaySeconds)) -ForegroundColor DarkGray
             }
             Write-Verbose ("EWS access not yet available (attempt {0}/{1}): {2}" -f $attempt, $MaxAttempts, $msg)
             Start-Sleep -Seconds $DelaySeconds
@@ -723,17 +733,27 @@ function Test-EwsMailboxAccess {
     $secs = $MaxAttempts * $DelaySeconds
     if ($lastMsg -match '(?i)temporarily unavailable|MailboxStoreUnavailable|failed to get the correct properties|vor(ü|ue)bergehend nicht verf(ü|ue)gbar') {
         # Store/database reports unavailability -> not a permission/impersonation problem.
-        throw ("EWS access to {0} [{1}] failed after {2}s: mailbox store/database is 'temporarily unavailable'. " -f $Context, $MailboxSmtp, $secs) +
+        throw (Get-ToolText `
+              ("EWS-Zugriff auf {0} [{1}] nach {2}s gescheitert: Der Postfach-Store/die Datenbank ist 'vorübergehend nicht verfügbar'. " +
+              "Das ist KEIN Rechte-/Impersonation-Problem. Bitte prüfen: " +
+              "Datenbank eingebunden? (Get-MailboxDatabase -Status | ft Name,Mounted)  " +
+              "Dienst 'Microsoft Exchange Information Store' läuft? (Get-Service MSExchangeIS)  " +
+              "Postfach im Store sichtbar? (Get-MailboxStatistics -Identity '{1}')  " +
+              "Das Postfach existiert jetzt — ein erneuter Lauf überspringt das Anlegen und versucht den Zugriff direkt. " +
+              "Hinweis: Läuft Exchange auf einem Domänencontroller, sind Store-Zeitüberschreitungen häufig (nicht unterstützte Einrichtung). " +
+              "Letzter Fehler: {3}") `
+              ("EWS access to {0} [{1}] failed after {2}s: mailbox store/database is 'temporarily unavailable'. " +
               "This is NOT a permission/impersonation problem. Please verify: " +
               "Database mounted? (Get-MailboxDatabase -Status | ft Name,Mounted)  " +
               "Service 'Microsoft Exchange Information Store' running? (Get-Service MSExchangeIS)  " +
-              "Mailbox visible in store? (Get-MailboxStatistics -Identity '$MailboxSmtp')  " +
+              "Mailbox visible in store? (Get-MailboxStatistics -Identity '{1}')  " +
               "The mailbox now exists — re-running skips creation and tries access directly. " +
               "Note: If Exchange runs on a Domain Controller, store timeouts are common (unsupported setup). " +
-              "Last error: $lastMsg"
+              "Last error: {3}")) -f $Context, $MailboxSmtp, $secs, $lastMsg
     }
-    throw ("EWS access to {0} [{1}] failed after {2}s. " -f $Context, $MailboxSmtp, $secs) +
-          "Mailbox may not be fully provisioned yet, or permission/impersonation is missing. Last error: $lastMsg"
+    throw (Get-ToolText `
+          ("EWS-Zugriff auf {0} [{1}] nach {2}s gescheitert. Das Postfach ist vielleicht noch nicht vollständig bereitgestellt, oder Rechte/Impersonation fehlen. Letzter Fehler: {3}") `
+          ("EWS access to {0} [{1}] failed after {2}s. Mailbox may not be fully provisioned yet, or permission/impersonation is missing. Last error: {3}")) -f $Context, $MailboxSmtp, $secs, $lastMsg
 }
 
 function Resolve-AutodiscoverUrl {
@@ -812,9 +832,13 @@ function Get-PublicFolderRoutingHeader {
     if ($pfi) {
         if (-not $Service.HttpHeaders.$Header) { $Service.HttpHeaders.Add($Header, $pfi) }
     } else {
-        throw ("Could not determine PublicFolderInformation (X-AnchorMailbox) via Autodiscover. " +
+        throw (Get-ToolText `
+               ("PublicFolderInformation (X-AnchorMailbox) ließ sich nicht über Autodiscover ermitteln. " +
+               "Bitte -AutodiscoverUrl ausdrücklich angeben (z.B. https://ex01.example.com/autodiscover/autodiscover.svc). " +
+               "Letzter Fehler: $lastErr") `
+               ("Could not determine PublicFolderInformation (X-AnchorMailbox) via Autodiscover. " +
                "Please specify -AutodiscoverUrl explicitly (e.g., https://ex01.example.com/autodiscover/autodiscover.svc). " +
-               "Last error: $lastErr")
+               "Last error: $lastErr"))
     }
 }
 
@@ -855,7 +879,7 @@ function Get-PublicFolderContentRoutingHeader {
         }
 
         if (-not $ads.Url) {
-            throw "Autodiscover URL could not be determined. Provide -AutodiscoverUrl (e.g., https://ex01.example.com/autodiscover/autodiscover.svc)."
+            throw (Get-ToolText "Die Autodiscover-URL ließ sich nicht ermitteln. -AutodiscoverUrl angeben (z.B. https://ex01.example.com/autodiscover/autodiscover.svc)." "Autodiscover URL could not be determined. Provide -AutodiscoverUrl (e.g., https://ex01.example.com/autodiscover/autodiscover.svc).")
         }
 
         $xml = '<Autodiscover xmlns="http://schemas.microsoft.com/exchange/autodiscover/outlook/requestschema/2006"><Request>' +
@@ -934,13 +958,13 @@ function Get-FolderFromPath {
         if ($res.TotalCount -gt 0) {
             foreach ($f in $res.Folders) { $tf = $f }
         } else {
-            Write-Warning ("Get-FolderFromPath: Segment '{0}' in path '{1}' not found." -f $seg, $FolderPath)
+            Write-Warning ((Get-ToolText "Get-FolderFromPath: Segment '{0}' im Pfad '{1}' nicht gefunden." "Get-FolderFromPath: Segment '{0}' in path '{1}' not found.") -f $seg, $FolderPath)
             return $null
         }
     }
 
     if ($tf -ne $null) { return [Microsoft.Exchange.WebServices.Data.Folder]$tf }
-    throw "Folder Not found"
+    throw (Get-ToolText "Ordner nicht gefunden" "Folder Not found")
 }
 
 function PublicFolderIdFromPath {
@@ -1055,12 +1079,12 @@ function Wait-TargetMailbox {
     # Waits until a newly created mailbox can be read; throws instead of waiting forever.
     param([Parameter(Mandatory)][string]$Name, [int]$Attempts = 30, [int]$DelaySeconds = 10)
     for ($i = 1; $i -le $Attempts; $i++) {
-        Write-Host ("Mailbox creation started, checking progress in {0} seconds ({1}/{2})..." -f $DelaySeconds, $i, $Attempts)
+        Write-Host ((Get-ToolText "Postfach-Erstellung gestartet, prüfe den Fortschritt in {0} Sekunden ({1}/{2})..." "Mailbox creation started, checking progress in {0} seconds ({1}/{2})...") -f $DelaySeconds, $i, $Attempts)
         Start-Sleep -Seconds $DelaySeconds
         $mbx = Get-Mailbox -Identity $Name -ErrorAction SilentlyContinue
         if ($mbx) { return $mbx }
     }
-    throw ("Mailbox '{0}' is still not available after {1} seconds. Check it with Get-Mailbox and run again." -f $Name, ($Attempts * $DelaySeconds))
+    throw ((Get-ToolText "Postfach '{0}' ist nach {1} Sekunden immer noch nicht verfügbar. Mit Get-Mailbox prüfen und erneut starten." "Mailbox '{0}' is still not available after {1} seconds. Check it with Get-Mailbox and run again.") -f $Name, ($Attempts * $DelaySeconds))
 }
 
 function Test-FullRight {
@@ -1103,7 +1127,7 @@ function Grant-FolderRight {
     catch {
         $first = $_.Exception.Message
         try { $null = Set-MailboxFolderPermission -Identity $Identity -User $User -AccessRights $AccessRights -ErrorAction Stop -WarningAction SilentlyContinue }
-        catch { Write-Warning ("Permission for '{0}' on '{1}' not set: {2}" -f $User, $Identity, $first) }
+        catch { Write-Warning ((Get-ToolText "Recht für '{0}' auf '{1}' nicht gesetzt: {2}" "Permission for '{0}' on '{1}' not set: {2}") -f $User, $Identity, $first) }
     }
 }
 
@@ -1121,7 +1145,7 @@ function Enable-FolderTraversal {
         if ($now | Where-Object { $_ -in $visible }) { return }
         $new = @($now | Where-Object { $_ -notin 'None', 'AvailabilityOnly', 'LimitedDetails' }) + 'FolderVisible'
         $null = Set-MailboxFolderPermission -Identity $Identity -User Default -AccessRights $new -ErrorAction Stop -WarningAction SilentlyContinue
-    } catch { Write-Warning ("Folder '{0}' could not be made visible: {1}" -f $Identity, $_.Exception.Message) }
+    } catch { Write-Warning ((Get-ToolText "Ordner '{0}' konnte nicht sichtbar gemacht werden: {1}" "Folder '{0}' could not be made visible: {1}") -f $Identity, $_.Exception.Message) }
 }
 
 function Import-CopyLog {
@@ -1165,7 +1189,7 @@ function Create-Folder {
     } else {
         # Resolve parent path cleanly
         $EWSParentFolder = Get-FolderFromPath -MailboxName $MailboxName -Service $Service -FolderPath $ParentFolder
-        if (-not $EWSParentFolder) { throw "Parent folder '$ParentFolder' not found in target mailbox '$MailboxName'." }
+        if (-not $EWSParentFolder) { throw (Get-ToolText "Übergeordneter Ordner '$ParentFolder' im Zielpostfach '$MailboxName' nicht gefunden." "Parent folder '$ParentFolder' not found in target mailbox '$MailboxName'.") }
     }
 
     # Check existence
@@ -1254,7 +1278,7 @@ function Get-PublicFolderItems {
     try {
         Get-PublicFolderRoutingHeader -Service $Service -MailboxName $AdminMailboxSmtp -Header "X-AnchorMailbox" -AutodiscoverUrl $AutodiscoverUrl
         $fldId = PublicFolderIdFromPath -Service $Service -FolderPath $PublicFolderPath -SmtpAddress $AdminMailboxSmtp -AutodiscoverUrl $AutodiscoverUrl
-        if (-not $fldId) { throw "PublicFolderIdFromPath returned no ID." }
+        if (-not $fldId) { throw (Get-ToolText "PublicFolderIdFromPath lieferte keine ID." "PublicFolderIdFromPath returned no ID.") }
         $subFolderId = New-Object Microsoft.Exchange.WebServices.Data.FolderId($fldId)
     } catch {
         $m = $_.Exception.Message
@@ -1411,7 +1435,7 @@ function Get-PublicFolderItems {
                     } catch {
                         $result.ItemsFailed++
                         $errorMsg = $_.Exception.Message
-                        Write-Warning ("Item '{0}' (UID {1}) could not be copied: {2}" -f $subject, $uid, $errorMsg)
+                        Write-Warning ((Get-ToolText "Element '{0}' (UID {1}) konnte nicht kopiert werden: {2}" "Item '{0}' (UID {1}) could not be copied: {2}") -f $subject, $uid, $errorMsg)
 
                         # Track failed items for audit report
                         $sizeStr = if ($itemSize) { "{0:N0} bytes ({1:F2} MB)" -f $itemSize, ($itemSize / 1MB) } else { "Unknown" }
@@ -1428,7 +1452,7 @@ function Get-PublicFolderItems {
                             [pscustomobject]@{ UniqueId = $uid; Status = 'Copied' } |
                                 Export-Csv -LiteralPath $CopyLogPath -NoTypeInformation -Encoding UTF8 -Append -ErrorAction Stop
                         } catch {
-                            throw ("Item '{0}' was copied to '{1}', but the copy log '{2}' cannot be written: {3} Delete this item in the target before the next run, otherwise it is copied twice." -f `
+                            throw ((Get-ToolText "Element '{0}' wurde nach '{1}' kopiert, aber die Kopierliste '{2}' kann nicht geschrieben werden: {3} Dieses Element vor dem nächsten Lauf im Ziel löschen, sonst wird es doppelt kopiert." "Item '{0}' was copied to '{1}', but the copy log '{2}' cannot be written: {3} Delete this item in the target before the next run, otherwise it is copied twice.") -f `
                                    $subject, $targetFolderPath, $CopyLogPath, $_.Exception.Message)
                         }
                     }

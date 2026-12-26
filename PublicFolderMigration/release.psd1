@@ -6,13 +6,11 @@
     Bundle       = $true
     Notes        = 'Migration öffentlicher Ordner per EWS. Alle Skripte des Ordners werden gebraucht; Start-PublicFolderMigration.ps1 öffnet das Fenster. Verhaltensänderung ab 1.1.0: Das Serverzertifikat wird geprüft; selbstsignierte Exchange-Zertifikate brauchen jetzt -SkipCertificateCheck (gilt nur für den Exchange-Host).'
     # Neu in dieser Version; erscheint in den Release-Notizen. Mit jeder Version neu schreiben.
-    ChangesVersion = '1.3.0'
+    ChangesVersion = '1.4.0'
     Changes      = @(
-        'Fehlerbehebung: Werden mehrere Ordner in dieselbe Mailbox migriert, wird die Adresse des obersten Ordners zur primären (bisher die des zuletzt verarbeiteten).'
-        'Schutz: Das Umschalten des Mailflusses für einen Unterordner-Pfad ohne ausdrückliches -TargetMailboxName bricht ab, statt in eine nicht vorhandene Mailbox zu schalten.'
-        'Der Batch-Hinweis nennt je mailaktiviertem Ordner den vollständigen Cutover-Befehl samt -TargetMailboxName der Level-1-Mailbox.'
-        'Temporärer Admin-Vollzugriff auf ein neu erstelltes Zielpostfach wird am Ende wieder entfernt.'
-        'Das Batch-Skript reicht -CopyOnly, -PermissionMode und -AdditionalAdminSam an das Einzelskript durch.'
-        'Zu tun: Bei früheren Migrationen prüfen, ob die primäre Adresse zum obersten Ordner gehört und ob auf einem neu erstellten Zielpostfach noch ein Admin-Vollzugriff offen steht; beides bei Bedarf von Hand korrigieren.'
+        'Ausgabe, Oberfläche und Rückfragen aller Skripte sind jetzt zweisprachig (Deutsch und Englisch).'
+        'Das Fenster und die Stapel- und Einzelskripte tragen die Blog-Adresse blog.zarenko.net in der Titelzeile.'
+        'Exchange-Fachbegriffe, Cmdlets, Statuscodes, Feldnamen der Berichte und erzeugte Postfach-/Batchnamen bleiben unverändert englisch.'
+        'Es ist nichts zu tun; die Sprache wird beim Start automatisch gewählt.'
     )
 }

@@ -68,10 +68,17 @@ class EwsExchangeService {
 }
 $ziel = Join-Path ([IO.Path]::GetTempPath()) ("pfmig-lauf-{0}" -f [guid]::NewGuid())
 $null = New-Item -ItemType Directory $ziel
+# Die Sprache sonst automatisch nach der Windows-Anzeigesprache; für den Lauf fest aus
+# PFMIG_TESTLANG (Vorgabe en), damit die Erwartungen unabhängig vom Rechner gelten.
+$autoSprache = '$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq ''de'') { ''de'' } else { ''en'' })'
+$testSprache = '$script:ToolLanguage = $(if ($env:PFMIG_TESTLANG) { $env:PFMIG_TESTLANG } else { ''en'' })'
+$script:langErsetzt = 0
 foreach ($n in 'Migrate-PublicFolders.ps1', 'Migrate-PublicFolders-BatchLevel1.ps1', 'PFmig-Functions.ps1') {
     $text = [IO.File]::ReadAllText((Join-Path $Quelle $n)).Replace('Microsoft.Exchange.WebServices.Data.', 'Ews')
     # Ob ein Bediener da ist, bestimmt der Test
     $text = $text.Replace('function Test-ToolInteractive {', 'function Test-ToolInteractive { return [bool]$global:PfBediener')
+    $vorher = $text; $text = $text.Replace($autoSprache, $testSprache)
+    if ($text -ne $vorher) { $script:langErsetzt++ }
     [IO.File]::WriteAllText((Join-Path $ziel $n), $text, (New-Object Text.UTF8Encoding $true))
 }
 # Nach den echten Funktionen geladen: ersetzt nur, was EWS oder das Netz braucht.
@@ -208,6 +215,12 @@ try {
     $satz = @{ PublicFolderPath = '\V'; TargetMailboxName = 'PF_V'; OUforMBX = 'OU=x' }
     Reset-Welt; $aus = Ausgabe $satz
     Check 'ohne mailaktivierten Ordner kein Hinweis' ($aus -match 'Done\.' -and $aus -notmatch 'still mail-enabled')
+
+    # Zweisprachig: die Sprachzeile ist in beiden startbaren Skripten ersetzt; mit PFMIG_TESTLANG=de
+    # kommt dieselbe Ausgabe auf Deutsch (die englische Vorgabe trägt den Rest des Tests).
+    Check 'Sprachzeile in beiden startbaren Skripten ersetzt' ($script:langErsetzt -eq 2)
+    Reset-Welt; $env:PFMIG_TESTLANG = 'de'; $aus = Ausgabe $satz; $env:PFMIG_TESTLANG = $null
+    Check "Deutsch: Lauf endet mit 'Fertig.' ($script:fehler)" ($aus -match 'Fertig\.' -and $aus -notmatch 'Done\.')
     function global:Get-MailPublicFolder { param($Identity) if ($Identity -eq '\V') { [pscustomobject]@{ EmailAddresses = @([pscustomobject]@{ AddressString = 'v@example.test' }) } } else { throw 'nicht mailaktiviert' } }
     Reset-Welt; $aus = Ausgabe $satz
     Check "nach dem Kopieren: Hinweis auf 1 Ordner und Befehl zum Umschalten ($script:fehler)" ($aus -match '1 folder\(s\) are still mail-enabled' -and $aus -match "-PublicFolderPath '\\V' -TargetMailboxName 'PF_V' -CutoverMailflow")

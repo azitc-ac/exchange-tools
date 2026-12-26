@@ -22,7 +22,8 @@
 param()
 
 # Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
-$script:ToolLanguage = 'en'
+# Sprache automatisch nach der Windows-Anzeigesprache (de sonst en)
+$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'de') { 'de' } else { 'en' })
 $script:ToolIsGui    = $true
 # <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
 #                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
@@ -162,7 +163,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 $script:RequiredCmdlets = @('Get-PublicFolder', 'Get-Mailbox', 'Get-OrganizationalUnit', 'Set-ADServerSettings')
-Write-Host 'Loading the Exchange Management Shell ...'
+Write-Host (Get-ToolText 'Lade die Exchange-Verwaltungsshell ...' 'Loading the Exchange Management Shell ...')
 # <prolog:onprem v2 - Quelle: build/Prolog.OnPrem.ps1, eingefügt von build/Sync-Prolog.ps1.
 #                     NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
 # Erwartet davor gesetzt:
@@ -235,14 +236,17 @@ $script:migrationScript = Join-Path $script:root 'Migrate-PublicFolders.ps1'
 $functionFile = Join-Path $script:root 'PFmig-Functions.ps1'
 foreach ($file in $script:migrationScript, $functionFile) {
     if (-not (Test-Path -LiteralPath $file)) {
-        $text = "$file is missing. Extract the ZIP file completely."
-        [void][System.Windows.Forms.MessageBox]::Show($text, 'Public Folder Migration', 'OK', 'Error')
+        $text = Get-ToolText "$file fehlt. Die ZIP-Datei vollständig entpacken." "$file is missing. Extract the ZIP file completely."
+        [void][System.Windows.Forms.MessageBox]::Show($text, (Get-ToolText 'Öffentliche Ordner migrieren' 'Public Folder Migration'), 'OK', 'Error')
         throw $text
     }
 }
 . $functionFile
 
-$script:title     = 'Public Folder Migration'
+$script:title     = Get-ToolText 'Öffentliche Ordner migrieren' 'Public Folder Migration'
+# Blog-Adresse für die Titelzeile des Fensters und der Konsole.
+$script:BlogUrl   = 'https://blog.zarenko.net'
+try { $Host.UI.RawUI.WindowTitle = "$script:title  -  $script:BlogUrl" } catch { }
 $script:defaultMB = 48          # default of -MaxItemSize
 $script:folders   = @{}         # path -> folder object
 $script:foundUrl  = ''          # EWS address that answered, for the settings in foundFor
@@ -262,15 +266,15 @@ function Show-Question([string]$Text) {
 function New-PlanDialog {
     # Returns the dialog. DialogResult: Yes = start, Retry = preview, Cancel = nothing.
     param([string]$Text, [string]$StartText, [string]$TypeName)
-    $dialog = New-Object System.Windows.Forms.Form -Property @{ Text = 'Plan'; ClientSize = '760,440'; StartPosition = 'CenterParent'; MinimizeBox = $false; MaximizeBox = $false; ShowInTaskbar = $false; MinimumSize = '560,320'; Font = $form.Font }
+    $dialog = New-Object System.Windows.Forms.Form -Property @{ Text = (Get-ToolText 'Plan' 'Plan'); ClientSize = '760,440'; StartPosition = 'CenterParent'; MinimizeBox = $false; MaximizeBox = $false; ShowInTaskbar = $false; MinimumSize = '560,320'; Font = $form.Font }
     $box = New-Object System.Windows.Forms.TextBox -Property @{ Name = 'plan'; Multiline = $true; ReadOnly = $true; ScrollBars = 'Vertical'; WordWrap = $true; Font = $fixedFont; Location = '12,12'; Size = '736,330'; Anchor = 'Top,Bottom,Left,Right'; BackColor = 'Window'; TabStop = $false }
     $box.Text = $Text -replace '\r?\n', "`r`n"
     $start = New-Object System.Windows.Forms.Button -Property @{ Name = 'start'; Text = $StartText; Size = '170,30'; Location = '308,398'; Anchor = 'Bottom,Right'; DialogResult = 'Yes' }
-    $preview = New-Object System.Windows.Forms.Button -Property @{ Name = 'preview'; Text = 'Preview only'; Size = '120,30'; Location = '486,398'; Anchor = 'Bottom,Right'; DialogResult = 'Retry' }
-    $cancel = New-Object System.Windows.Forms.Button -Property @{ Name = 'cancel'; Text = 'Cancel'; Size = '134,30'; Location = '614,398'; Anchor = 'Bottom,Right'; DialogResult = 'Cancel' }
+    $preview = New-Object System.Windows.Forms.Button -Property @{ Name = 'preview'; Text = (Get-ToolText 'Nur Vorschau' 'Preview only'); Size = '120,30'; Location = '486,398'; Anchor = 'Bottom,Right'; DialogResult = 'Retry' }
+    $cancel = New-Object System.Windows.Forms.Button -Property @{ Name = 'cancel'; Text = (Get-ToolText 'Abbrechen' 'Cancel'); Size = '134,30'; Location = '614,398'; Anchor = 'Bottom,Right'; DialogResult = 'Cancel' }
     $dialog.Controls.AddRange(@($box, $start, $preview, $cancel))
     if ($TypeName) {
-        $label = New-Object System.Windows.Forms.Label -Property @{ Text = "To confirm, type the name of the mailbox: $TypeName"; AutoSize = $true; UseMnemonic = $false; Location = '12,358'; Anchor = 'Bottom,Left' }
+        $label = New-Object System.Windows.Forms.Label -Property @{ Text = (Get-ToolText "Zum Bestätigen den Namen des Postfachs eingeben: $TypeName" "To confirm, type the name of the mailbox: $TypeName"); AutoSize = $true; UseMnemonic = $false; Location = '12,358'; Anchor = 'Bottom,Left' }
         $typed = New-Object System.Windows.Forms.TextBox -Property @{ Name = 'typed'; Size = '330,23'; Location = '418,355'; Anchor = 'Bottom,Right' }
         $start.Enabled = $false
         $dialog.Tag = $TypeName
@@ -299,21 +303,21 @@ function Start-Work {
     $shell = [powershell]::Create()
     $shell.Runspace = $script:runspace
     [void]$shell.AddScript(@'
-param($file, $body, $data)
+param($file, $body, $data, $lang)
 $ErrorActionPreference = 'Stop'
 try {
     if (-not (Get-Command Get-MigrationSize -ErrorAction SilentlyContinue)) {
         function Test-ToolInteractive { $false }   # questions are asked by the window
-        function Get-ToolText($De, $En) { $En }
+        function Get-ToolText($De, $En) { if ($lang -eq 'en') { $En } else { $De } }
         . $file
         if (-not (Get-Command Get-PublicFolder -ErrorAction SilentlyContinue)) { Add-PSSnapin Microsoft.Exchange.Management.PowerShell.SnapIn }
         Set-ADServerSettings -ViewEntireForest $true
     }
     @{ Value = (& ([scriptblock]::Create($body)) $data); Error = '' }
 } catch {
-    @{ Error = $_.Exception.Message; Certificate = [bool](Test-CertificateFailure $_); DllMissing = $_.Exception.Message -match '^EWS Managed API .* not found' }
+    @{ Error = $_.Exception.Message; Certificate = [bool](Test-CertificateFailure $_); DllMissing = $_.Exception.Message -match 'EWS Managed API .*(not found|nicht gefunden)' }
 } finally { Restore-CertificateValidation }
-'@).AddArgument($functionFile).AddArgument("$Body").AddArgument($Data)
+'@).AddArgument($functionFile).AddArgument("$Body").AddArgument($Data).AddArgument($script:ToolLanguage)
     $script:work = @{ Shell = $shell; Async = $shell.BeginInvoke(); Done = $Done; Failed = $Failed; Cancelled = $false }
     Set-Status $Status
     Update-Window
@@ -326,25 +330,25 @@ function Complete-Work {
     catch { $answer = @{ Error = $_.Exception.Message } }
     finally { $w.Shell.Dispose() }
     Update-Window
-    if ($w.Cancelled) { Set-Status 'Cancelled, nothing was changed.'; return }
-    if (-not $answer) { $answer = @{ Error = 'The query returned no answer.' } }
+    if ($w.Cancelled) { Set-Status (Get-ToolText 'Abgebrochen, es wurde nichts geändert.' 'Cancelled, nothing was changed.'); return }
+    if (-not $answer) { $answer = @{ Error = (Get-ToolText 'Die Abfrage lieferte keine Antwort.' 'The query returned no answer.') } }
     if (-not $answer.Error) { & $w.Done $answer.Value; return }
-    Set-Status 'Query failed.' 'Error'
+    Set-Status (Get-ToolText 'Abfrage gescheitert.' 'Query failed.') 'Error'
     if ($answer.DllMissing) {
-        if (Show-Question "The EWS Managed API (Microsoft.Exchange.WebServices.dll) is missing.`n`nDownload the official package from nuget.org to '$(Join-Path $script:root 'lib')' now? The file is only used if it has a valid Microsoft signature.") {
-            Start-Work -Status 'Downloading the EWS Managed API ...' -Data @{ Folder = (Join-Path $script:root 'lib') } -Body {
+        if (Show-Question (Get-ToolText "Die EWS Managed API (Microsoft.Exchange.WebServices.dll) fehlt.`n`nDas offizielle Paket jetzt von nuget.org nach '$(Join-Path $script:root 'lib')' laden? Die Datei wird nur verwendet, wenn sie eine gültige Signatur von Microsoft trägt." "The EWS Managed API (Microsoft.Exchange.WebServices.dll) is missing.`n`nDownload the official package from nuget.org to '$(Join-Path $script:root 'lib')' now? The file is only used if it has a valid Microsoft signature.")) {
+            Start-Work -Status (Get-ToolText 'Lade die EWS Managed API ...' 'Downloading the EWS Managed API ...') -Data @{ Folder = (Join-Path $script:root 'lib') } -Body {
                 param($d)
                 function Test-ToolInteractive { $true }
                 function Read-ToolYesNo { $true }   # confirmed in the window
                 Install-EwsManagedApi -Folder $d.Folder
-            } -Done { Set-Status 'The EWS Managed API is ready. Please repeat the last step.' 'Good' }
+            } -Done { Set-Status (Get-ToolText 'Die EWS Managed API ist bereit. Bitte den letzten Schritt wiederholen.' 'The EWS Managed API is ready. Please repeat the last step.') 'Good' }
         }
         return
     }
     if ($answer.Certificate -and -not $skipCheck.Checked) {
-        if (Show-Question "The certificate of the Exchange server is not trusted or has another name:`n`n$($answer.Error)`n`nAccept it for this server?") {
+        if (Show-Question (Get-ToolText "Dem Zertifikat des Exchange-Servers wird nicht vertraut oder es hat einen anderen Namen:`n`n$($answer.Error)`n`nFür diesen Server annehmen?" "The certificate of the Exchange server is not trusted or has another name:`n`n$($answer.Error)`n`nAccept it for this server?")) {
             $skipCheck.Checked = $true
-            Set-Status 'The certificate is accepted for the Exchange server. Please repeat the last step.' 'Good'
+            Set-Status (Get-ToolText 'Das Zertifikat wird für den Exchange-Server angenommen. Bitte den letzten Schritt wiederholen.' 'The certificate is accepted for the Exchange server. Please repeat the last step.') 'Good'
         }
         return
     }
@@ -392,21 +396,21 @@ function Get-InputProblem {
     # What is missing before a run can start, nothing if all is there.
     $task = Get-Task
     if ($task -eq 'Undo') {
-        if (-not $undoFile.Text.Trim() -or -not (Test-Path -LiteralPath $undoFile.Text.Trim() -PathType Leaf)) { return 'Select the address file that was written when the mail flow was switched (PFMig_<date>_addresses.csv).' }
+        if (-not $undoFile.Text.Trim() -or -not (Test-Path -LiteralPath $undoFile.Text.Trim() -PathType Leaf)) { return (Get-ToolText 'Die Adressdatei wählen, die beim Umschalten des Mailflusses geschrieben wurde (PFMig_<Datum>_addresses.csv).' 'Select the address file that was written when the mail flow was switched (PFMig_<date>_addresses.csv).') }
         $rows = @(Import-Csv -LiteralPath $undoFile.Text.Trim())
-        if (-not @($rows | Where-Object { $_.FolderPath -and $_.Address }).Count) { return 'This file contains no mail addresses of public folders.' }
-        if (@($rows | Where-Object { -not $_.Mailbox }).Count -and -not $undoMailbox.Text.Trim()) { return 'The file does not name the mailbox. Enter the mailbox that has the addresses now.' }
+        if (-not @($rows | Where-Object { $_.FolderPath -and $_.Address }).Count) { return (Get-ToolText 'Diese Datei enthält keine Mailadressen öffentlicher Ordner.' 'This file contains no mail addresses of public folders.') }
+        if (@($rows | Where-Object { -not $_.Mailbox }).Count -and -not $undoMailbox.Text.Trim()) { return (Get-ToolText 'Die Datei nennt das Postfach nicht. Das Postfach eingeben, das die Adressen jetzt hat.' 'The file does not name the mailbox. Enter the mailbox that has the addresses now.') }
         return
     }
-    if (-not $grid.Rows.Count) { return 'Check at least one source folder on the left.' }
-    if ($task -eq 'Switch' -and $grid.Rows.Count -gt 1) { return 'Check only one source folder. The mail flow is switched for one folder and its subfolders at a time.' }
+    if (-not $grid.Rows.Count) { return (Get-ToolText 'Links mindestens einen Quellordner anhaken.' 'Check at least one source folder on the left.') }
+    if ($task -eq 'Switch' -and $grid.Rows.Count -gt 1) { return (Get-ToolText 'Nur einen Quellordner anhaken. Der Mailfluss wird für einen Ordner und seine Unterordner auf einmal umgeschaltet.' 'Check only one source folder. The mail flow is switched for one folder and its subfolders at a time.') }
     foreach ($row in $grid.Rows) {
         $name = "$($row.Cells['mailbox'].Value)".Trim()
-        if (-not $name) { return "Enter the target mailbox for $($row.Cells['source'].Value)." }
-        if ($name.Length -gt 64) { return "The mailbox name for $($row.Cells['source'].Value) is longer than 64 characters." }
+        if (-not $name) { return (Get-ToolText "Das Zielpostfach für $($row.Cells['source'].Value) eingeben." "Enter the target mailbox for $($row.Cells['source'].Value).") }
+        if ($name.Length -gt 64) { return (Get-ToolText "Der Postfachname für $($row.Cells['source'].Value) ist länger als 64 Zeichen." "The mailbox name for $($row.Cells['source'].Value) is longer than 64 characters.") }
     }
     $url = $urlBox.Text.Trim()
-    if ($url -and $url -notmatch '^https://[^/\s]+/\S+$') { return 'The EWS address starts with https:// and contains the server name, e.g. https://ex01.contoso.com/EWS/Exchange.asmx. Leave it empty to find it automatically.' }
+    if ($url -and $url -notmatch '^https://[^/\s]+/\S+$') { return (Get-ToolText 'Die EWS-Adresse beginnt mit https:// und enthält den Servernamen, z.B. https://ex01.contoso.com/EWS/Exchange.asmx. Leer lassen, um sie automatisch zu finden.' 'The EWS address starts with https:// and contains the server name, e.g. https://ex01.contoso.com/EWS/Exchange.asmx. Leave it empty to find it automatically.') }
 }
 
 function Set-Status([string]$Text, [string]$Kind = '') {
@@ -425,9 +429,9 @@ function Update-Window {
     $split.Enabled = -not $busy; $undoPanel.Enabled = -not $busy
     $ouBox.Enabled = $task -ne 'Switch'
     $startButton.Enabled = -not $busy
-    $startButton.Text = switch ($task) { 'Preview' { 'Run preview' } 'Copy' { 'Copy ...' } 'Switch' { 'Switch mail flow ...' } 'Undo' { 'Undo the switch ...' } }
+    $startButton.Text = switch ($task) { 'Preview' { Get-ToolText 'Vorschau starten' 'Run preview' } 'Copy' { Get-ToolText 'Kopieren ...' 'Copy ...' } 'Switch' { Get-ToolText 'Mailfluss umschalten ...' 'Switch mail flow ...' } 'Undo' { Get-ToolText 'Umschalten rückgängig ...' 'Undo the switch ...' } }
     $stopButton.Enabled = $busy -and -not ($script:run -and $script:run.Stopping)
-    $stopButton.Text = if ($script:run) { 'Stop run' } else { 'Cancel' }
+    $stopButton.Text = if ($script:run) { Get-ToolText 'Lauf stoppen' 'Stop run' } else { Get-ToolText 'Abbrechen' 'Cancel' }
     $progress.Visible = $busy
     $commandBox.Text = (@(Get-MigrationCall) | ForEach-Object { Format-MigrationCall $_ }) -join "`r`n"
     $copyButton.Enabled = [bool]$commandBox.Text
@@ -460,7 +464,7 @@ function Set-FolderTree([object[]]$List) {
     foreach ($f in ($List | Sort-Object { $_.Path.Split('\').Count }, Path)) {
         $script:folders[$f.Path] = $f
         $parent = if ($nodes.ContainsKey($f.ParentPath)) { $nodes[$f.ParentPath] } else { $tree }
-        $node = $parent.Nodes.Add($f.Path, $f.Name + $(if ($f.MailEnabled) { '  (mail-enabled)' }))
+        $node = $parent.Nodes.Add($f.Path, $f.Name + $(if ($f.MailEnabled) { Get-ToolText '  (mailaktiv)' '  (mail-enabled)' }))
         $nodes[$f.Path] = $node
     }
     $tree.EndUpdate()
@@ -468,7 +472,7 @@ function Set-FolderTree([object[]]$List) {
 }
 
 function Import-Folder {
-    Start-Work -Status 'Reading public folders and OUs ...' -Body {
+    Start-Work -Status (Get-ToolText 'Lese öffentliche Ordner und OUs ...' 'Reading public folders and OUs ...') -Body {
         $list = @(Get-PublicFolder -Recurse -ResultSize Unlimited -ErrorAction Stop | Where-Object { $_.ParentPath } | ForEach-Object {
             [pscustomobject]@{ Path = "$($_.ParentPath)".TrimEnd('\') + '\' + $_.Name; Name = "$($_.Name)"; ParentPath = "$($_.ParentPath)"; MailEnabled = [bool]$_.MailEnabled }
         })
@@ -481,9 +485,9 @@ function Import-Folder {
         Set-FolderTree $r.Folders
         $text = $ouBox.Text
         $ouBox.Items.Clear(); $ouBox.Items.AddRange([object[]]@($r.OUs)); $ouBox.Text = $text
-        if ($r.Problem) { Set-Status "The OUs cannot be read, enter the OU by hand: $($r.Problem)" 'Warning' }
-        elseif (-not $r.Folders.Count) { Set-Status 'There are no public folders.' 'Warning' }
-        else { Set-Status "$($r.Folders.Count) public folders. Check the ones to migrate; their subfolders are included." }
+        if ($r.Problem) { Set-Status (Get-ToolText "Die OUs sind nicht lesbar, die OU von Hand eingeben: $($r.Problem)" "The OUs cannot be read, enter the OU by hand: $($r.Problem)") 'Warning' }
+        elseif (-not $r.Folders.Count) { Set-Status (Get-ToolText 'Es gibt keine öffentlichen Ordner.' 'There are no public folders.') 'Warning' }
+        else { Set-Status (Get-ToolText "$($r.Folders.Count) öffentliche Ordner. Die zu migrierenden anhaken; ihre Unterordner sind eingeschlossen." "$($r.Folders.Count) public folders. Check the ones to migrate; their subfolders are included.") }
     }
 }
 #endregion
@@ -510,14 +514,14 @@ function Start-Run {
     $info.StandardOutputEncoding = [Text.Encoding]::UTF8; $info.StandardErrorEncoding = [Text.Encoding]::UTF8
     $info.EnvironmentVariables['PFMIG_STOP_FILE'] = $stopFile
     try { $process = [System.Diagnostics.Process]::Start($info) }
-    catch { $script:queue = @(); Set-Status "The run could not be started: $($_.Exception.Message)" 'Error'; return }
+    catch { $script:queue = @(); Set-Status (Get-ToolText "Der Lauf konnte nicht gestartet werden: $($_.Exception.Message)" "The run could not be started: $($_.Exception.Message)") 'Error'; return }
     $process.StandardInput.Close()
     $script:run = @{
         Process = $process; Call = $call; StopFile = $stopFile; Stopping = $false; Result = $null
         Streams = @(@{ Reader = $process.StandardOutput; Task = $process.StandardOutput.ReadLineAsync() }, @{ Reader = $process.StandardError; Task = $process.StandardError.ReadLineAsync() })
     }
-    $label = if ($call['PublicFolderPath']) { "$($call['PublicFolderPath']) -> $($call['TargetMailboxName'])" } else { 'mail addresses' }
-    Set-Status ("{0} {1} of {2}: {3}" -f $(if ($call['WhatIf']) { 'Preview' } else { 'Run' }), ($script:results.Count + 1), ($script:results.Count + 1 + $script:queue.Count), $label)
+    $label = if ($call['PublicFolderPath']) { "$($call['PublicFolderPath']) -> $($call['TargetMailboxName'])" } else { Get-ToolText 'Mailadressen' 'mail addresses' }
+    Set-Status ((Get-ToolText "{0} {1} von {2}: {3}" "{0} {1} of {2}: {3}") -f $(if ($call['WhatIf']) { Get-ToolText 'Vorschau' 'Preview' } else { Get-ToolText 'Lauf' 'Run' }), ($script:results.Count + 1), ($script:results.Count + 1 + $script:queue.Count), $label)
     Update-Window
 }
 
@@ -555,7 +559,14 @@ function Complete-Run {
 }
 
 function Get-StatusText([string]$Status) {
-    switch ($Status) { 'OK' { 'done' } 'Preview' { 'previewed' } 'Incomplete' { 'incomplete, see log' } 'Stopped' { 'stopped' } 'Cancelled' { 'cancelled' } default { 'failed, see log' } }
+    switch ($Status) {
+        'OK'         { Get-ToolText 'fertig' 'done' }
+        'Preview'    { Get-ToolText 'Vorschau' 'previewed' }
+        'Incomplete' { Get-ToolText 'unvollständig, siehe Protokoll' 'incomplete, see log' }
+        'Stopped'    { Get-ToolText 'gestoppt' 'stopped' }
+        'Cancelled'  { Get-ToolText 'abgebrochen' 'cancelled' }
+        default      { Get-ToolText 'fehlgeschlagen, siehe Protokoll' 'failed, see log' }
+    }
 }
 
 function Show-Summary {
@@ -564,12 +575,12 @@ function Show-Summary {
     $bad = @($script:results | Where-Object { $_.Status -notin 'OK', 'Preview' })
     $preview = [bool]$script:results[0].Call['WhatIf']
     $text = if ($script:results[0].Call['RollbackCutover']) {
-        if ($bad.Count) { "Undo: $(Get-StatusText $bad[0].Status)." } elseif ($preview) { 'Undo previewed, nothing was changed.' } else { 'The public folders have their addresses back.' }
+        if ($bad.Count) { Get-ToolText "Rückgängig: $(Get-StatusText $bad[0].Status)." "Undo: $(Get-StatusText $bad[0].Status)." } elseif ($preview) { Get-ToolText 'Rückgängig als Vorschau, es wurde nichts geändert.' 'Undo previewed, nothing was changed.' } else { Get-ToolText 'Die öffentlichen Ordner haben ihre Adressen zurück.' 'The public folders have their addresses back.' }
     } else {
-        $items = if ($preview) { "Preview, nothing was changed: $($sum.ItemsToCopy) items to copy" } else { "$($sum.ItemsCopied) items copied" }
-        "$items, $($sum.ItemsSkipped) copied earlier, $($sum.ItemsFailed) failed, $($sum.ItemsOversized) over the size limit."
+        $items = if ($preview) { Get-ToolText "Vorschau, es wurde nichts geändert: $($sum.ItemsToCopy) Elemente zu kopieren" "Preview, nothing was changed: $($sum.ItemsToCopy) items to copy" } else { Get-ToolText "$($sum.ItemsCopied) Elemente kopiert" "$($sum.ItemsCopied) items copied" }
+        Get-ToolText "$items, $($sum.ItemsSkipped) früher kopiert, $($sum.ItemsFailed) fehlgeschlagen, $($sum.ItemsOversized) über der Größengrenze." "$items, $($sum.ItemsSkipped) copied earlier, $($sum.ItemsFailed) failed, $($sum.ItemsOversized) over the size limit."
     }
-    if ($bad.Count) { $text += "  Not finished: " + (@($bad | ForEach-Object { "$($_.Call['PublicFolderPath']) $(Get-StatusText $_.Status)".Trim() }) -join '; ') + '.' }
+    if ($bad.Count) { $text += (Get-ToolText "  Nicht abgeschlossen: " "  Not finished: ") + (@($bad | ForEach-Object { "$($_.Call['PublicFolderPath']) $(Get-StatusText $_.Status)".Trim() }) -join '; ') + '.' }
     Add-Log "`r`n$text`r`n"
     Set-Status $text $(if (@($bad | Where-Object { $_.Status -eq 'Failed' }).Count) { 'Error' } elseif ($bad.Count) { 'Warning' } else { 'Good' })
 }
@@ -580,7 +591,7 @@ function Start-Queue([switch]$Preview) {
     $script:queue = @(Get-MigrationCall -Preview:$Preview)
     # The console way offers the same OU the next time
     $ou = $ouBox.Text.Trim()
-    if ($ou -and (Get-Task) -eq 'Copy' -and -not $Preview) { try { Set-Content -LiteralPath (Join-Path $script:root 'PFMig.OU.config') -Value $ou -Encoding UTF8 -ErrorAction Stop } catch { Add-Log "The OU could not be saved: $($_.Exception.Message)`r`n" } }
+    if ($ou -and (Get-Task) -eq 'Copy' -and -not $Preview) { try { Set-Content -LiteralPath (Join-Path $script:root 'PFMig.OU.config') -Value $ou -Encoding UTF8 -ErrorAction Stop } catch { Add-Log (Get-ToolText "Die OU konnte nicht gespeichert werden: $($_.Exception.Message)`r`n" "The OU could not be saved: $($_.Exception.Message)`r`n") } }
     Start-Run
 }
 
@@ -592,13 +603,13 @@ function Stop-Activity {
             $script:run.Stopping = $true
         } else {
             try { [void](New-Item -ItemType File -Path $script:run.StopFile -Force -ErrorAction Stop); $script:run.Stopping = $true }
-            catch { Show-Message "The run cannot be asked to stop: $($_.Exception.Message)" 'Error' }
+            catch { Show-Message (Get-ToolText "Der Lauf kann nicht zum Stoppen aufgefordert werden: $($_.Exception.Message)" "The run cannot be asked to stop: $($_.Exception.Message)") 'Error' }
         }
-        if ($script:run.Stopping) { Set-Status 'Stopping after the current item or folder ...' 'Warning' }
+        if ($script:run.Stopping) { Set-Status (Get-ToolText 'Stoppe nach dem aktuellen Element oder Ordner ...' 'Stopping after the current item or folder ...') 'Warning' }
     } elseif ($script:work) {
         $script:work.Cancelled = $true
         [void]$script:work.Shell.BeginStop($null, $null)
-        Set-Status 'Cancelling the query ...'
+        Set-Status (Get-ToolText 'Breche die Abfrage ab ...' 'Cancelling the query ...')
     }
     Update-Window
 }
@@ -635,56 +646,56 @@ function Get-MailFolder([string]$Path) { @($script:folders.Values | Where-Object
 
 function Show-MigrationPlan($Answer) {
     $script:foundUrl = $Answer.Url; $script:foundFor = $Answer.Key
-    $ewsResult.Text = "uses $($Answer.Url)"; $ewsResult.ForeColor = 'DarkGreen'
+    $ewsResult.Text = Get-ToolText "nutzt $($Answer.Url)" "uses $($Answer.Url)"; $ewsResult.ForeColor = 'DarkGreen'
     $task = Get-Task
     foreach ($source in $Answer.Sources) {
-        foreach ($row in $grid.Rows) { if ("$($row.Cells['source'].Value)" -eq $source.Path) { $row.Cells['state'].Value = $(if ($source.Exists) { 'mailbox exists' } else { 'new mailbox' }) } }
+        foreach ($row in $grid.Rows) { if ("$($row.Cells['source'].Value)" -eq $source.Path) { $row.Cells['state'].Value = $(if ($source.Exists) { Get-ToolText 'Postfach vorhanden' 'mailbox exists' } else { Get-ToolText 'neues Postfach' 'new mailbox' }) } }
     }
     Update-Window
     $new = @($Answer.Sources | Where-Object { -not $_.Exists })
-    if ($task -eq 'Switch' -and $new.Count) { $text = "The mailbox '$($new[0].Mailbox)' does not exist yet. Copy first, then switch the mail flow."; Set-Status $text 'Warning'; Show-Message $text; return }
-    if ($task -eq 'Copy' -and $new.Count -and -not $ouBox.Text.Trim()) { $text = "The mailbox '$($new[0].Mailbox)' is new. Select the OU in which it is created."; Set-Status $text 'Warning'; Show-Message $text; [void]$ouBox.Focus(); return }
+    if ($task -eq 'Switch' -and $new.Count) { $text = Get-ToolText "Das Postfach '$($new[0].Mailbox)' existiert noch nicht. Erst kopieren, dann den Mailfluss umschalten." "The mailbox '$($new[0].Mailbox)' does not exist yet. Copy first, then switch the mail flow."; Set-Status $text 'Warning'; Show-Message $text; return }
+    if ($task -eq 'Copy' -and $new.Count -and -not $ouBox.Text.Trim()) { $text = Get-ToolText "Das Postfach '$($new[0].Mailbox)' ist neu. Die OU wählen, in der es angelegt wird." "The mailbox '$($new[0].Mailbox)' is new. Select the OU in which it is created."; Set-Status $text 'Warning'; Show-Message $text; [void]$ouBox.Focus(); return }
     if ($task -eq 'Preview') { Start-Queue; return }
 
     $lines = foreach ($source in $Answer.Sources) {
-        "$($source.Path)  ->  $($source.Mailbox)  ($(if ($source.Exists) { 'exists, folders are added' } else { 'new shared mailbox' }))"
-        if (@($Answer.Sources | Where-Object { $_.Mailbox -eq $source.Mailbox }).Count -gt 1) { '    ATTENTION    : another folder goes to the same mailbox' }
-        "    Folders      : $($source.Size.Folders)"
+        "$($source.Path)  ->  $($source.Mailbox)  ($(if ($source.Exists) { Get-ToolText 'vorhanden, Ordner werden ergänzt' 'exists, folders are added' } else { Get-ToolText 'neues freigegebenes Postfach' 'new shared mailbox' }))"
+        if (@($Answer.Sources | Where-Object { $_.Mailbox -eq $source.Mailbox }).Count -gt 1) { Get-ToolText '    ACHTUNG      : ein anderer Ordner geht in dasselbe Postfach' '    ATTENTION    : another folder goes to the same mailbox' }
+        Get-ToolText "    Ordner       : $($source.Size.Folders)" "    Folders      : $($source.Size.Folders)"
         Format-MigrationSize $source.Size | ForEach-Object { "    $_" }
         $mail = @(Get-MailFolder $source.Path)
         if ($task -eq 'Switch') {
-            "    Mail flow    : $($mail.Count) mail-enabled folder(s) are disabled, their addresses move to the mailbox"
+            Get-ToolText "    Mailfluss    : $($mail.Count) mailaktive(r) Ordner werden deaktiviert, ihre Adressen wandern ins Postfach" "    Mail flow    : $($mail.Count) mail-enabled folder(s) are disabled, their addresses move to the mailbox"
             $mail | ForEach-Object { "                   $_" }
-        } elseif ($mail.Count) { "    Mail flow    : not changed, $($mail.Count) mail-enabled folder(s) keep receiving" }
+        } elseif ($mail.Count) { Get-ToolText "    Mailfluss    : nicht geändert, $($mail.Count) mailaktive(r) Ordner empfangen weiter" "    Mail flow    : not changed, $($mail.Count) mail-enabled folder(s) keep receiving" }
         ''
     }
-    if ($new.Count) { $lines += "New mailboxes in: $($ouBox.Text.Trim())" }
-    $lines += "Permissions     : $($rightsBox.Text)"
-    if ($task -eq 'Switch') { $lines += 'New items are copied first. The addresses are saved to a file, with it the switch can be undone.' }
-    $lines += @('', 'Command:') + @(Get-MigrationCall | ForEach-Object { Format-MigrationCall $_ })
-    $answerText = Show-Plan -Text ($lines -join "`n") -StartText $(if ($task -eq 'Switch') { 'Switch mail flow' } else { 'Start copying' }) -TypeName $(if ($task -eq 'Switch') { $Answer.Sources[0].Mailbox })
+    if ($new.Count) { $lines += Get-ToolText "Neue Postfächer in: $($ouBox.Text.Trim())" "New mailboxes in: $($ouBox.Text.Trim())" }
+    $lines += Get-ToolText "Rechte           : $($rightsBox.Text)" "Permissions     : $($rightsBox.Text)"
+    if ($task -eq 'Switch') { $lines += Get-ToolText 'Neue Elemente werden zuerst kopiert. Die Adressen werden in eine Datei gespeichert, damit lässt sich das Umschalten rückgängig machen.' 'New items are copied first. The addresses are saved to a file, with it the switch can be undone.' }
+    $lines += @('', (Get-ToolText 'Befehl:' 'Command:')) + @(Get-MigrationCall | ForEach-Object { Format-MigrationCall $_ })
+    $answerText = Show-Plan -Text ($lines -join "`n") -StartText $(if ($task -eq 'Switch') { Get-ToolText 'Mailfluss umschalten' 'Switch mail flow' } else { Get-ToolText 'Kopieren starten' 'Start copying' }) -TypeName $(if ($task -eq 'Switch') { $Answer.Sources[0].Mailbox })
     Invoke-PlanAnswer $answerText
 }
 
 function Show-UndoPlan {
     $file = $undoFile.Text.Trim()
     $rows = @(Import-Csv -LiteralPath $file | Where-Object { $_.FolderPath -and $_.Address })
-    $lines = @("Mail addresses go back to $(@($rows | Group-Object FolderPath).Count) public folder(s):", '')
+    $lines = @((Get-ToolText "Mailadressen gehen an $(@($rows | Group-Object FolderPath).Count) öffentliche(n) Ordner zurück:" "Mail addresses go back to $(@($rows | Group-Object FolderPath).Count) public folder(s):"), '')
     foreach ($group in ($rows | Group-Object FolderPath)) { $lines += "$($group.Name)"; $lines += $group.Group | ForEach-Object { "    $($_.Address)" } }
-    $lines += @('', 'The folders are mail-enabled again and the addresses are taken from the mailbox.', 'Mail that arrived in the mailbox stays there. Send-As rights are not restored.', '', 'Command:')
+    $lines += @('', (Get-ToolText 'Die Ordner werden wieder mailaktiv und die Adressen aus dem Postfach übernommen.' 'The folders are mail-enabled again and the addresses are taken from the mailbox.'), (Get-ToolText 'Mail, die im Postfach angekommen ist, bleibt dort. Send-As-Rechte werden nicht wiederhergestellt.' 'Mail that arrived in the mailbox stays there. Send-As rights are not restored.'), '', (Get-ToolText 'Befehl:' 'Command:'))
     $lines += @(Get-MigrationCall | ForEach-Object { Format-MigrationCall $_ })
-    Invoke-PlanAnswer (Show-Plan -Text ($lines -join "`n") -StartText 'Undo the switch')
+    Invoke-PlanAnswer (Show-Plan -Text ($lines -join "`n") -StartText (Get-ToolText 'Umschalten rückgängig' 'Undo the switch'))
 }
 
 function Invoke-PlanAnswer([string]$Answer) {
     if ($Answer -eq 'Yes') { Start-Queue }
     elseif ($Answer -eq 'Retry') { Start-Queue -Preview }
-    else { Set-Status 'Cancelled, nothing was changed.' }
+    else { Set-Status (Get-ToolText 'Abgebrochen, es wurde nichts geändert.' 'Cancelled, nothing was changed.') }
 }
 
 function Start-EwsCheck {
-    $ewsResult.Text = 'checking ...'; $ewsResult.ForeColor = 'ControlText'
-    Start-Work -Status 'Checking EWS ...' -Data @{ Url = $urlBox.Text.Trim(); Skip = $skipCheck.Checked; Key = Get-EwsKey } -Body {
+    $ewsResult.Text = Get-ToolText 'prüfe ...' 'checking ...'; $ewsResult.ForeColor = 'ControlText'
+    Start-Work -Status (Get-ToolText 'Prüfe EWS ...' 'Checking EWS ...') -Data @{ Url = $urlBox.Text.Trim(); Skip = $skipCheck.Checked; Key = Get-EwsKey } -Body {
         param($d)
         $admin = Get-AdminMailboxSmtp -Identity "$env:USERDOMAIN\$env:USERNAME"
         Load-EWSManagedAPI
@@ -692,30 +703,30 @@ function Start-EwsCheck {
     } -Done {
         param($r)
         $script:foundUrl = $r.Url; $script:foundFor = $r.Key
-        $ewsResult.Text = "answers: $($r.Url)"; $ewsResult.ForeColor = 'DarkGreen'
-        Set-Status "EWS answers at $($r.Url)." 'Good'
+        $ewsResult.Text = Get-ToolText "antwortet: $($r.Url)" "answers: $($r.Url)"; $ewsResult.ForeColor = 'DarkGreen'
+        Set-Status (Get-ToolText "EWS antwortet unter $($r.Url)." "EWS answers at $($r.Url).") 'Good'
         Update-Window
     } -Failed {
         param($m)
-        $ewsResult.Text = 'no answer'; $ewsResult.ForeColor = 'Firebrick'
+        $ewsResult.Text = Get-ToolText 'keine Antwort' 'no answer'; $ewsResult.ForeColor = 'Firebrick'
         Set-Status $m 'Error'
     }
 }
 #endregion
 
 #region Window
-$form = New-Object System.Windows.Forms.Form -Property @{ Text = $script:title; ClientSize = '1100,800'; MinimumSize = '900,680'; StartPosition = 'CenterScreen'; Font = (New-Object System.Drawing.Font('Segoe UI', 9)) }
+$form = New-Object System.Windows.Forms.Form -Property @{ Text = "$script:title  -  $script:BlogUrl"; ClientSize = '1100,800'; MinimumSize = '900,680'; StartPosition = 'CenterScreen'; Font = (New-Object System.Drawing.Font('Segoe UI', 9)) }
 $fixedFont = New-Object System.Drawing.Font('Consolas', 9)
 $tips = New-Object System.Windows.Forms.ToolTip -Property @{ AutoPopDelay = 20000 }
 
-$taskGroup = New-Object System.Windows.Forms.GroupBox -Property @{ Text = 'What do you want to do?'; Location = '12,8'; Size = '1076,52'; Anchor = 'Top,Left,Right' }
+$taskGroup = New-Object System.Windows.Forms.GroupBox -Property @{ Text = (Get-ToolText 'Was möchtest du tun?' 'What do you want to do?'); Location = '12,8'; Size = '1076,52'; Anchor = 'Top,Left,Right' }
 $taskButtons = @()
 $left = 12
 foreach ($item in @(
-        @('Preview a copy run', 'Shows what a copy run would do. Nothing is changed.'),
-        @('Copy', 'Creates the mailbox if needed and copies folders, items and permissions. Repeat it for new items.'),
-        @('Switch mail flow', 'Mail-disables the folders and moves their addresses to the mailbox.'),
-        @('Undo a switch', 'Gives the folders their addresses back, from the file written during the switch.'))) {
+        @((Get-ToolText 'Kopierlauf als Vorschau' 'Preview a copy run'), (Get-ToolText 'Zeigt, was ein Kopierlauf täte. Es wird nichts geändert.' 'Shows what a copy run would do. Nothing is changed.')),
+        @((Get-ToolText 'Kopieren' 'Copy'), (Get-ToolText 'Legt bei Bedarf das Postfach an und kopiert Ordner, Elemente und Rechte. Für neue Elemente wiederholen.' 'Creates the mailbox if needed and copies folders, items and permissions. Repeat it for new items.')),
+        @((Get-ToolText 'Mailfluss umschalten' 'Switch mail flow'), (Get-ToolText 'Deaktiviert die Ordner mailseitig und verschiebt ihre Adressen ins Postfach.' 'Mail-disables the folders and moves their addresses to the mailbox.')),
+        @((Get-ToolText 'Umschalten rückgängig' 'Undo a switch'), (Get-ToolText 'Gibt den Ordnern ihre Adressen zurück, aus der beim Umschalten geschriebenen Datei.' 'Gives the folders their addresses back, from the file written during the switch.')))) {
     $button = New-Object System.Windows.Forms.RadioButton -Property @{ Text = $item[0]; AutoSize = $true; Location = "$left,22" }
     $tips.SetToolTip($button, $item[1])
     $taskGroup.Controls.Add($button)
@@ -726,51 +737,51 @@ $taskButtons[0].Checked = $true
 
 $split = New-Object System.Windows.Forms.SplitContainer -Property @{ Location = '12,68'; Size = '1076,382'; Anchor = 'Top,Left,Right' }
 $split.SplitterDistance = 380
-$treeLabel = New-Object System.Windows.Forms.Label -Property @{ Text = 'Source folders (subfolders are included)'; AutoSize = $true; Location = '0,4' }
-$reloadButton = New-Object System.Windows.Forms.Button -Property @{ Text = 'Reload'; Size = '75,25'; Location = '305,0'; Anchor = 'Top,Right' }
+$treeLabel = New-Object System.Windows.Forms.Label -Property @{ Text = (Get-ToolText 'Quellordner (Unterordner sind eingeschlossen)' 'Source folders (subfolders are included)'); AutoSize = $true; Location = '0,4' }
+$reloadButton = New-Object System.Windows.Forms.Button -Property @{ Text = (Get-ToolText 'Neu laden' 'Reload'); Size = '75,25'; Location = '305,0'; Anchor = 'Top,Right' }
 $tree = New-Object System.Windows.Forms.TreeView -Property @{ CheckBoxes = $true; HideSelection = $false; PathSeparator = '\'; Location = '0,30'; Size = '380,352'; Anchor = 'Top,Bottom,Left,Right' }
 $split.Panel1.Controls.AddRange(@($treeLabel, $reloadButton, $tree))
 
-$gridLabel = New-Object System.Windows.Forms.Label -Property @{ Text = 'Target mailboxes (the name can be changed)'; AutoSize = $true; Location = '4,4' }
+$gridLabel = New-Object System.Windows.Forms.Label -Property @{ Text = (Get-ToolText 'Zielpostfächer (der Name kann geändert werden)' 'Target mailboxes (the name can be changed)'); AutoSize = $true; Location = '4,4' }
 $grid = New-Object System.Windows.Forms.DataGridView -Property @{ Location = '4,30'; Size = '688,152'; Anchor = 'Top,Bottom,Left,Right'; AllowUserToAddRows = $false; AllowUserToDeleteRows = $false; AllowUserToResizeRows = $false; RowHeadersVisible = $false; AutoSizeColumnsMode = 'Fill'; BackgroundColor = 'Window'; SelectionMode = 'CellSelect'; EditMode = 'EditOnEnter'; ColumnHeadersHeightSizeMode = 'DisableResizing' }
-foreach ($c in @(@('source', 'Source folder', 45, $true), @('mailbox', 'Target mailbox', 35, $false), @('state', 'State', 20, $true))) {
+foreach ($c in @(@('source', (Get-ToolText 'Quellordner' 'Source folder'), 45, $true), @('mailbox', (Get-ToolText 'Zielpostfach' 'Target mailbox'), 35, $false), @('state', (Get-ToolText 'Status' 'State'), 20, $true))) {
     $column = New-Object System.Windows.Forms.DataGridViewTextBoxColumn -Property @{ Name = $c[0]; HeaderText = $c[1]; FillWeight = $c[2]; ReadOnly = $c[3]; SortMode = 'NotSortable' }
     [void]$grid.Columns.Add($column)
 }
 function New-Label([string]$Text, [int]$Top) { New-Object System.Windows.Forms.Label -Property @{ Text = $Text; AutoSize = $true; Location = "4,$($Top + 3)"; Anchor = 'Bottom,Left' } }
 $ouBox = New-Object System.Windows.Forms.ComboBox -Property @{ Location = '150,192'; Size = '542,23'; Anchor = 'Bottom,Left,Right'; AutoCompleteMode = 'SuggestAppend'; AutoCompleteSource = 'ListItems' }
-$tips.SetToolTip($ouBox, 'OU in which a new shared mailbox is created. Not used for a mailbox that exists.')
+$tips.SetToolTip($ouBox, (Get-ToolText 'OU, in der ein neues freigegebenes Postfach angelegt wird. Für ein vorhandenes Postfach nicht verwendet.' 'OU in which a new shared mailbox is created. Not used for a mailbox that exists.'))
 $urlBox = New-Object System.Windows.Forms.TextBox -Property @{ Location = '150,224'; Size = '444,23'; Anchor = 'Bottom,Left,Right' }
-$tips.SetToolTip($urlBox, "Empty: found automatically (this server first, then the internal addresses set in Exchange).`nExample: https://ex01.contoso.com/EWS/Exchange.asmx")
-$checkButton = New-Object System.Windows.Forms.Button -Property @{ Text = 'Check'; Size = '90,25'; Location = '602,223'; Anchor = 'Bottom,Right' }
-$ewsResult = New-Object System.Windows.Forms.Label -Property @{ Text = 'empty = found automatically'; AutoEllipsis = $true; Size = '542,18'; Location = '150,250'; Anchor = 'Bottom,Left,Right'; UseMnemonic = $false }
-$skipCheck = New-Object System.Windows.Forms.CheckBox -Property @{ Text = 'Accept an invalid certificate of the Exchange server'; AutoSize = $true; Location = '150,270'; Anchor = 'Bottom,Left' }
+$tips.SetToolTip($urlBox, (Get-ToolText "Leer: automatisch gefunden (zuerst dieser Server, dann die in Exchange hinterlegten internen Adressen).`nBeispiel: https://ex01.contoso.com/EWS/Exchange.asmx" "Empty: found automatically (this server first, then the internal addresses set in Exchange).`nExample: https://ex01.contoso.com/EWS/Exchange.asmx"))
+$checkButton = New-Object System.Windows.Forms.Button -Property @{ Text = (Get-ToolText 'Prüfen' 'Check'); Size = '90,25'; Location = '602,223'; Anchor = 'Bottom,Right' }
+$ewsResult = New-Object System.Windows.Forms.Label -Property @{ Text = (Get-ToolText 'leer = automatisch gefunden' 'empty = found automatically'); AutoEllipsis = $true; Size = '542,18'; Location = '150,250'; Anchor = 'Bottom,Left,Right'; UseMnemonic = $false }
+$skipCheck = New-Object System.Windows.Forms.CheckBox -Property @{ Text = (Get-ToolText 'Ein ungültiges Zertifikat des Exchange-Servers annehmen' 'Accept an invalid certificate of the Exchange server'); AutoSize = $true; Location = '150,270'; Anchor = 'Bottom,Left' }
 $sizeBox = New-Object System.Windows.Forms.NumericUpDown -Property @{ Minimum = 1; Maximum = 2047; Value = $script:defaultMB; Location = '150,300'; Size = '70,23'; Anchor = 'Bottom,Left' }
-$sizeHint = New-Object System.Windows.Forms.Label -Property @{ Text = 'MB. They are listed in the report.'; AutoSize = $true; Location = '226,303'; Anchor = 'Bottom,Left' }
+$sizeHint = New-Object System.Windows.Forms.Label -Property @{ Text = (Get-ToolText 'MB. Sie werden im Bericht aufgeführt.' 'MB. They are listed in the report.'); AutoSize = $true; Location = '226,303'; Anchor = 'Bottom,Left' }
 $rightsBox = New-Object System.Windows.Forms.ComboBox -Property @{ DropDownStyle = 'DropDownList'; Location = '150,332'; Size = '542,23'; Anchor = 'Bottom,Left,Right' }
-[void]$rightsBox.Items.AddRange(@('Full access for users with write rights on every folder, others per folder', 'Per folder for everyone', 'Do not transfer permissions'))
+[void]$rightsBox.Items.AddRange(@((Get-ToolText 'Vollzugriff für Benutzer mit Schreibrecht auf jedem Ordner, andere je Ordner' 'Full access for users with write rights on every folder, others per folder'), (Get-ToolText 'Je Ordner für alle' 'Per folder for everyone'), (Get-ToolText 'Rechte nicht übertragen' 'Do not transfer permissions')))
 $rightsBox.SelectedIndex = 0
-$split.Panel2.Controls.AddRange(@($gridLabel, $grid, (New-Label 'OU for new mailboxes' 192), $ouBox, (New-Label 'EWS address' 224), $urlBox, $checkButton, $ewsResult, $skipCheck, (New-Label 'Skip items over' 300), $sizeBox, $sizeHint, (New-Label 'Permissions' 332), $rightsBox))
+$split.Panel2.Controls.AddRange(@($gridLabel, $grid, (New-Label (Get-ToolText 'OU für neue Postfächer' 'OU for new mailboxes') 192), $ouBox, (New-Label (Get-ToolText 'EWS-Adresse' 'EWS address') 224), $urlBox, $checkButton, $ewsResult, $skipCheck, (New-Label (Get-ToolText 'Elemente überspringen über' 'Skip items over') 300), $sizeBox, $sizeHint, (New-Label (Get-ToolText 'Rechte' 'Permissions') 332), $rightsBox))
 
 $undoPanel = New-Object System.Windows.Forms.Panel -Property @{ Location = '12,68'; Size = '1076,382'; Anchor = 'Top,Left,Right'; Visible = $false }
-$undoText = New-Object System.Windows.Forms.Label -Property @{ Text = 'When the mail flow is switched, the addresses of the folders are saved to PFMig_<date>_addresses.csv in the folder of the scripts. Select the file of the switch to undo.'; Location = '0,8'; Size = '1060,34'; Anchor = 'Top,Left,Right' }
-$undoFileLabel = New-Object System.Windows.Forms.Label -Property @{ Text = 'Address file'; AutoSize = $true; Location = '0,55' }
+$undoText = New-Object System.Windows.Forms.Label -Property @{ Text = (Get-ToolText 'Beim Umschalten des Mailflusses werden die Adressen der Ordner in PFMig_<Datum>_addresses.csv im Ordner der Skripte gespeichert. Die Datei des rückgängig zu machenden Umschaltens wählen.' 'When the mail flow is switched, the addresses of the folders are saved to PFMig_<date>_addresses.csv in the folder of the scripts. Select the file of the switch to undo.'); Location = '0,8'; Size = '1060,34'; Anchor = 'Top,Left,Right' }
+$undoFileLabel = New-Object System.Windows.Forms.Label -Property @{ Text = (Get-ToolText 'Adressdatei' 'Address file'); AutoSize = $true; Location = '0,55' }
 $undoFile = New-Object System.Windows.Forms.TextBox -Property @{ Location = '160,52'; Size = '790,23'; Anchor = 'Top,Left,Right' }
-$browseButton = New-Object System.Windows.Forms.Button -Property @{ Text = 'Browse ...'; Size = '110,25'; Location = '958,51'; Anchor = 'Top,Right' }
-$undoMailboxLabel = New-Object System.Windows.Forms.Label -Property @{ Text = 'Mailbox (optional)'; AutoSize = $true; Location = '0,87' }
+$browseButton = New-Object System.Windows.Forms.Button -Property @{ Text = (Get-ToolText 'Durchsuchen ...' 'Browse ...'); Size = '110,25'; Location = '958,51'; Anchor = 'Top,Right' }
+$undoMailboxLabel = New-Object System.Windows.Forms.Label -Property @{ Text = (Get-ToolText 'Postfach (optional)' 'Mailbox (optional)'); AutoSize = $true; Location = '0,87' }
 $undoMailbox = New-Object System.Windows.Forms.TextBox -Property @{ Location = '160,84'; Size = '330,23' }
-$undoMailboxHint = New-Object System.Windows.Forms.Label -Property @{ Text = 'only needed for files that do not name the mailbox (version 1.1.0)'; AutoSize = $true; Location = '498,87' }
+$undoMailboxHint = New-Object System.Windows.Forms.Label -Property @{ Text = (Get-ToolText 'nur nötig für Dateien, die das Postfach nicht nennen (Version 1.1.0)' 'only needed for files that do not name the mailbox (version 1.1.0)'); AutoSize = $true; Location = '498,87' }
 $undoPanel.Controls.AddRange(@($undoText, $undoFileLabel, $undoFile, $browseButton, $undoMailboxLabel, $undoMailbox, $undoMailboxHint))
 
-$commandLabel = New-Object System.Windows.Forms.Label -Property @{ Text = 'Command'; AutoSize = $true; Location = '12,460' }
+$commandLabel = New-Object System.Windows.Forms.Label -Property @{ Text = (Get-ToolText 'Befehl' 'Command'); AutoSize = $true; Location = '12,460' }
 $commandBox = New-Object System.Windows.Forms.TextBox -Property @{ Multiline = $true; ReadOnly = $true; ScrollBars = 'Both'; WordWrap = $false; Font = $fixedFont; TabStop = $false; Location = '92,458'; Size = '904,52'; Anchor = 'Top,Left,Right' }
-$copyButton = New-Object System.Windows.Forms.Button -Property @{ Text = 'To clipboard'; Size = '84,27'; Location = '1004,458'; Anchor = 'Top,Right' }
-$tips.SetToolTip($copyButton, 'Copies the command to the clipboard')
+$copyButton = New-Object System.Windows.Forms.Button -Property @{ Text = (Get-ToolText 'In die Zwischenablage' 'To clipboard'); Size = '84,27'; Location = '1004,458'; Anchor = 'Top,Right' }
+$tips.SetToolTip($copyButton, (Get-ToolText 'Kopiert den Befehl in die Zwischenablage' 'Copies the command to the clipboard'))
 $startButton = New-Object System.Windows.Forms.Button -Property @{ Size = '180,32'; Location = '12,520' }
 $stopButton = New-Object System.Windows.Forms.Button -Property @{ Size = '110,32'; Location = '200,520' }
-$tips.SetToolTip($stopButton, 'A run ends after the current item. The next run continues there.')
-$reportButton = New-Object System.Windows.Forms.Button -Property @{ Text = 'Open reports'; Size = '110,32'; Location = '318,520' }
-$tips.SetToolTip($reportButton, 'Opens the folder with logs and CSV reports (PFMig_<date>_...)')
+$tips.SetToolTip($stopButton, (Get-ToolText 'Ein Lauf endet nach dem aktuellen Element. Der nächste Lauf setzt dort fort.' 'A run ends after the current item. The next run continues there.'))
+$reportButton = New-Object System.Windows.Forms.Button -Property @{ Text = (Get-ToolText 'Berichte öffnen' 'Open reports'); Size = '110,32'; Location = '318,520' }
+$tips.SetToolTip($reportButton, (Get-ToolText 'Öffnet den Ordner mit Protokollen und CSV-Berichten (PFMig_<Datum>_...)' 'Opens the folder with logs and CSV reports (PFMig_<date>_...)'))
 $progress = New-Object System.Windows.Forms.ProgressBar -Property @{ Style = 'Marquee'; Location = '440,529'; Size = '648,14'; Anchor = 'Top,Left,Right'; Visible = $false }
 $statusLabel = New-Object System.Windows.Forms.Label -Property @{ Location = '12,560'; Size = '1076,34'; Anchor = 'Top,Left,Right'; BorderStyle = 'FixedSingle'; TextAlign = 'MiddleLeft'; Padding = '4,0,4,0'; UseMnemonic = $false; AutoEllipsis = $true }
 $logBox = New-Object System.Windows.Forms.TextBox -Property @{ Multiline = $true; ReadOnly = $true; ScrollBars = 'Both'; WordWrap = $false; MaxLength = 0; Font = $fixedFont; Location = '12,602'; Size = '1076,186'; Anchor = 'Top,Bottom,Left,Right'; BackColor = 'Window' }
@@ -780,7 +791,7 @@ foreach ($button in $taskButtons) { $button.Add_CheckedChanged({ if ($this.Check
 $tree.Add_BeforeCheck({
     # A folder below a checked one is migrated with it and cannot be chosen a second time
     for ($node = $_.Node.Parent; $node -and -not $_.Node.Checked; $node = $node.Parent) {
-        if ($node.Checked) { $_.Cancel = $true; Set-Status "$($_.Node.Name) is included in $($node.Name)."; return }
+        if ($node.Checked) { $_.Cancel = $true; Set-Status (Get-ToolText "$($_.Node.Name) ist in $($node.Name) enthalten." "$($_.Node.Name) is included in $($node.Name)."); return }
     }
 })
 $tree.Add_AfterCheck({
@@ -796,7 +807,7 @@ $tree.Add_AfterCheck({
 })
 $grid.Add_CellValueChanged({ if ($_.RowIndex -ge 0 -and $_.ColumnIndex -eq 1 -and -not $script:updating) { $grid.Rows[$_.RowIndex].Cells['state'].Value = ''; Update-Window } })
 foreach ($box in $ouBox, $urlBox, $undoFile, $undoMailbox) { $box.Add_TextChanged({ Update-Window }) }
-$urlBox.Add_TextChanged({ $ewsResult.Text = if ($urlBox.Text.Trim()) { 'not checked' } else { 'empty = found automatically' }; $ewsResult.ForeColor = 'ControlText' })
+$urlBox.Add_TextChanged({ $ewsResult.Text = if ($urlBox.Text.Trim()) { Get-ToolText 'nicht geprüft' 'not checked' } else { Get-ToolText 'leer = automatisch gefunden' 'empty = found automatically' }; $ewsResult.ForeColor = 'ControlText' })
 $skipCheck.Add_CheckedChanged({ Update-Window })
 $sizeBox.Add_ValueChanged({ Update-Window })
 $rightsBox.Add_SelectedIndexChanged({ Update-Window })
@@ -804,10 +815,10 @@ $reloadButton.Add_Click({ Import-Folder })
 $checkButton.Add_Click({ Start-EwsCheck })
 $startButton.Add_Click({ Start-Task })
 $stopButton.Add_Click({ Stop-Activity })
-$copyButton.Add_Click({ try { [System.Windows.Forms.Clipboard]::SetText($commandBox.Text); Set-Status 'The command is on the clipboard.' } catch { Set-Status "The clipboard is not available: $($_.Exception.Message)" 'Error' } })
+$copyButton.Add_Click({ try { [System.Windows.Forms.Clipboard]::SetText($commandBox.Text); Set-Status (Get-ToolText 'Der Befehl ist in der Zwischenablage.' 'The command is on the clipboard.') } catch { Set-Status (Get-ToolText "Die Zwischenablage ist nicht verfügbar: $($_.Exception.Message)" "The clipboard is not available: $($_.Exception.Message)") 'Error' } })
 $reportButton.Add_Click({ Invoke-Item -LiteralPath $script:root })
 $browseButton.Add_Click({
-    $pick = New-Object System.Windows.Forms.OpenFileDialog -Property @{ Filter = 'Address files|PFMig_*_addresses.csv|CSV files|*.csv'; InitialDirectory = $script:root }
+    $pick = New-Object System.Windows.Forms.OpenFileDialog -Property @{ Filter = (Get-ToolText 'Adressdateien|PFMig_*_addresses.csv|CSV-Dateien|*.csv' 'Address files|PFMig_*_addresses.csv|CSV files|*.csv'); InitialDirectory = $script:root }
     if ($pick.ShowDialog($form) -eq 'OK') { $undoFile.Text = $pick.FileName }
     $pick.Dispose()
 })
@@ -819,11 +830,11 @@ $timer.Add_Tick({
     try {
         if ($script:work -and $script:work.Async.IsCompleted) { Complete-Work }
         elseif ($script:run -and (Receive-Output)) { Complete-Run }
-    } catch { Set-Status "Internal error: $($_.Exception.Message)" 'Error' }
+    } catch { Set-Status (Get-ToolText "Interner Fehler: $($_.Exception.Message)" "Internal error: $($_.Exception.Message)") 'Error' }
     finally { $timer.Start() }
 })
 $form.Add_FormClosing({
-    if ($script:run) { $_.Cancel = $true; Show-Message 'A run is still active. Stop it first and wait until it has ended.' 'Warning' }
+    if ($script:run) { $_.Cancel = $true; Show-Message (Get-ToolText 'Ein Lauf ist noch aktiv. Stoppe ihn zuerst und warte, bis er beendet ist.' 'A run is still active. Stop it first and wait until it has ended.') 'Warning' }
     elseif ($script:work) { $script:work.Cancelled = $true; [void]$script:work.Shell.BeginStop($null, $null) }
 })
 

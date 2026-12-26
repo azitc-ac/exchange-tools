@@ -64,7 +64,8 @@ param(
 )
 
 # Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
-$script:ToolLanguage = 'en'
+# Sprache automatisch nach der Windows-Anzeigesprache (de sonst en)
+$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'de') { 'de' } else { 'en' })
 $script:ToolIsGui    = $false
 # <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
 #                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
@@ -206,11 +207,15 @@ $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $migrationScript = Join-Path $scriptRoot 'Migrate-PublicFolders.ps1'
 
 if (-not (Test-Path $migrationScript)) {
-    Write-Error "Migration script not found: $migrationScript"
+    Write-Error ((Get-ToolText "Migrationsskript nicht gefunden: {0}" "Migration script not found: {0}") -f $migrationScript)
     Wait-ToolWindow
     exit 1
 }
 . (Join-Path $scriptRoot 'PFmig-Functions.ps1')
+
+# Titelzeile der Konsole: Werkzeugname in der gewählten Sprache plus Blog-Adresse.
+$script:BlogUrl = 'https://blog.zarenko.net'
+try { $Host.UI.RawUI.WindowTitle = (Get-ToolText 'Öffentliche Ordner stapelweise migrieren' 'Public folder batch migration') + "  -  $script:BlogUrl" } catch { }
 
 $script:RequiredCmdlets = @('Get-PublicFolder', 'Get-Mailbox', 'Set-ADServerSettings')
 try {
@@ -283,15 +288,15 @@ Initialize-OnPremPrerequisite
 
 # Get all Level-1 folders (direct children of root)
 Set-ADServerSettings -ViewEntireForest:$true
-Write-Host "`nFetching Level-1 public folders..." -ForegroundColor Green
+Write-Host (Get-ToolText "`nLese die öffentlichen Ordner der ersten Ebene..." "`nFetching Level-1 public folders...") -ForegroundColor Green
 $level1Folders = @(Get-PublicFolder -Recurse -ResultSize Unlimited -ErrorAction Stop |
     Where-Object { $_.ParentPath -eq "\" })
 $unknown = @($PublicFolderPath | Where-Object { $_ -and @($level1Folders | ForEach-Object { "\$($_.Name)" }) -notcontains $_ })
-if ($unknown.Count) { throw ("Not a Level-1 public folder: {0}" -f ($unknown -join ', ')) }
+if ($unknown.Count) { throw ((Get-ToolText "Kein öffentlicher Ordner der ersten Ebene: {0}" "Not a Level-1 public folder: {0}") -f ($unknown -join ', ')) }
 if ($PublicFolderPath) { $level1Folders = @($level1Folders | Where-Object { $PublicFolderPath -contains "\$($_.Name)" }) }
 
 if ($level1Folders.Count -eq 0) {
-    Write-Host "No Level-1 folders found."
+    Write-Host (Get-ToolText "Keine Ordner der ersten Ebene gefunden." "No Level-1 folders found.")
     Wait-RunEnd
     exit 0
 }
@@ -307,7 +312,7 @@ if (-not $PSBoundParameters.Count -and (Test-ToolInteractive)) {
             [pscustomobject]@{ Path = "\$($folder.Name)"; Mailbox = $name; MailboxExists = [bool](Get-Mailbox -Identity $name -ErrorAction SilentlyContinue); MailEnabled = [bool]$folder.MailEnabled }
         }
         $ews = $null
-        $chosen = @($rows | Out-GridView -OutputMode Multiple -Title 'Select the folders to migrate (their subfolders are included)')
+        $chosen = @($rows | Out-GridView -OutputMode Multiple -Title (Get-ToolText 'Zu migrierende Ordner wählen (ihre Unterordner sind eingeschlossen)' 'Select the folders to migrate (their subfolders are included)'))
         $call = [ordered]@{}
         if ($chosen.Count) {
             $call['PublicFolderPath'] = [string[]]@($chosen | ForEach-Object { $_.Path })
@@ -319,22 +324,22 @@ if (-not $PSBoundParameters.Count -and (Test-ToolInteractive)) {
         if ($ews) {
             $call['Url'] = $ews.Url
             if ($ews.SkipCertificateCheck) { $call['SkipCertificateCheck'] = $true }
-            Write-Host "`nPlan" -ForegroundColor Cyan
+            Write-Host (Get-ToolText "`nPlan" "`nPlan") -ForegroundColor Cyan
             foreach ($row in $chosen) {
                 $double = @($chosen | Where-Object { $_.Mailbox -eq $row.Mailbox }).Count -gt 1
-                $note = if ($double) { 'same mailbox as another folder' } elseif ($row.MailboxExists) { 'exists, folders are added' } else { 'new' }
+                $note = if ($double) { Get-ToolText 'dasselbe Postfach wie ein anderer Ordner' 'same mailbox as another folder' } elseif ($row.MailboxExists) { Get-ToolText 'vorhanden, Ordner werden ergänzt' 'exists, folders are added' } else { Get-ToolText 'neu' 'new' }
                 Write-Host ("  {0,-40} -> {1}  ({2})" -f $row.Path, $row.Mailbox, $note) -ForegroundColor $(if ($double) { 'Yellow' } else { 'Gray' })
                 $below = @(Get-PublicFolder -Identity $row.Path -Recurse -ResultSize Unlimited -ErrorAction Stop | Where-Object { $_.ParentPath })
                 $size = Get-MigrationSize -Folders $below -AdminMailboxSmtp $admin -Url $ews.Url -SkipCertificateCheck:$ews.SkipCertificateCheck -MaxItemSize $MaxItemSize `
                     -Mailbox (Get-Mailbox -Identity $row.Mailbox -ErrorAction SilentlyContinue)
                 Format-MigrationSize $size | ForEach-Object { Write-Host "      $_" }
             }
-            Write-Host '  Mail flow is not changed.'
+            Write-Host (Get-ToolText '  Der Mailfluss wird nicht geändert.' '  Mail flow is not changed.')
         }
-        if (-not $ews -or ($call.Contains('OUforMBX') -and -not $call['OUforMBX']) -or -not (Read-ToolYesNo -Prompt 'Start copying?')) {
-            Write-Host 'Cancelled, nothing was changed.'
+        if (-not $ews -or ($call.Contains('OUforMBX') -and -not $call['OUforMBX']) -or -not (Read-ToolYesNo -Prompt (Get-ToolText 'Kopieren starten?' 'Start copying?'))) {
+            Write-Host (Get-ToolText 'Abgebrochen, es wurde nichts geändert.' 'Cancelled, nothing was changed.')
         } else {
-            Write-Host ("`nNext time directly:`n  {0}`n" -f (Format-ToolCommand -Script (Split-Path $PSCommandPath -Leaf) -Arguments $call)) -ForegroundColor Cyan
+            Write-Host ((Get-ToolText "`nNächstes Mal direkt:`n  {0}`n" "`nNext time directly:`n  {0}`n") -f (Format-ToolCommand -Script (Split-Path $PSCommandPath -Leaf) -Arguments $call)) -ForegroundColor Cyan
             $toolPrompted = $true
             $global:LASTEXITCODE = 0
             & $PSCommandPath @call
@@ -345,7 +350,7 @@ if (-not $PSBoundParameters.Count -and (Test-ToolInteractive)) {
     exit $batchExit
 }
 
-Write-Host "Found $($level1Folders.Count) Level-1 folder(s)`n" -ForegroundColor Green
+Write-Host ((Get-ToolText "{0} Ordner der ersten Ebene gefunden`n" "Found {0} Level-1 folder(s)`n") -f $level1Folders.Count) -ForegroundColor Green
 
 # Asked once for the whole batch, only when a mailbox has to be created
 if (-not $OUforMBX -and -not $WhatIfPreference) {
@@ -354,7 +359,7 @@ if (-not $OUforMBX -and -not $WhatIfPreference) {
         try { $OUforMBX = Get-TargetOU -ConfigPath (Join-Path $scriptRoot 'PFMig.OU.config') }
         catch { Wait-RunEnd $_.Exception.Message; throw }
         if (-not $OUforMBX) {
-            Write-Host 'Cancelled, nothing was changed.'
+            Write-Host (Get-ToolText 'Abgebrochen, es wurde nichts geändert.' 'Cancelled, nothing was changed.')
             Wait-RunEnd
             exit 1
         }
@@ -362,10 +367,10 @@ if (-not $OUforMBX -and -not $WhatIfPreference) {
 }
 
 # Which folders are mail-enabled, including all subfolders
-Write-Host "Checking mail-enabled status (including subfolders)..." -ForegroundColor Yellow
+Write-Host (Get-ToolText "Prüfe den Mailaktiv-Status (einschließlich Unterordner)..." "Checking mail-enabled status (including subfolders)...") -ForegroundColor Yellow
 $mailEnabledCount = 0
 Write-Host ""
-Write-Host "Folder Hierarchy (mail-enabled status):" -ForegroundColor Cyan
+Write-Host (Get-ToolText "Ordnerhierarchie (Mailaktiv-Status):" "Folder Hierarchy (mail-enabled status):") -ForegroundColor Cyan
 $cutoverCmds = @()
 foreach ($folder in $level1Folders) {
     $sourcePath = "\$($folder.Name)"
@@ -379,14 +384,14 @@ foreach ($folder in $level1Folders) {
             Write-Host ("    ├─ {0,-46} {1}" -f $subPath, $(if ($subfolder.MailEnabled) { "[✓]" } else { "[ ]" })) -ForegroundColor $(if ($subfolder.MailEnabled) { 'Yellow' } else { 'Gray' })
         }
     } catch {
-        Write-Warning ("Subfolders of '{0}' cannot be read: {1}" -f $sourcePath, $_.Exception.Message)
+        Write-Warning ((Get-ToolText "Unterordner von '{0}' sind nicht lesbar: {1}" "Subfolders of '{0}' cannot be read: {1}") -f $sourcePath, $_.Exception.Message)
     }
 }
 Write-Host ""
 if ($mailEnabledCount -gt 0) {
-    Write-Host "Mail-enabled folders detected: $mailEnabledCount" -ForegroundColor Green
-    Write-Host "This batch does not change their mail flow. Switch each mail-enabled folder into the mailbox its top-level" -ForegroundColor Green
-    Write-Host "folder was migrated into - a subfolder goes into the mailbox of its top-level folder, not into its own:" -ForegroundColor Green
+    Write-Host ((Get-ToolText "Mailaktive Ordner erkannt: {0}" "Mail-enabled folders detected: {0}") -f $mailEnabledCount) -ForegroundColor Green
+    Write-Host (Get-ToolText "Dieser Stapel ändert ihren Mailfluss nicht. Jeden mailaktiven Ordner in das Postfach umschalten, in das sein" "This batch does not change their mail flow. Switch each mail-enabled folder into the mailbox its top-level") -ForegroundColor Green
+    Write-Host (Get-ToolText "oberster Ordner migriert wurde - ein Unterordner geht in das Postfach seines obersten Ordners, nicht in sein eigenes:" "folder was migrated into - a subfolder goes into the mailbox of its top-level folder, not into its own:") -ForegroundColor Green
     $cutoverCmds | ForEach-Object { Write-Host $_ -ForegroundColor Green }
     Write-Host ""
 }
@@ -401,10 +406,10 @@ $skippedCount = 0
 foreach ($folder in $level1Folders) {
     $sourcePath = "\$($folder.Name)"
     $targetMailbox = Get-TargetMailboxName -PublicFolderPath $sourcePath
-    $mailInfo = if ($folder.MailEnabled) { " [MAIL-ENABLED]" } else { "" }
+    $mailInfo = if ($folder.MailEnabled) { Get-ToolText " [MAILAKTIV]" " [MAIL-ENABLED]" } else { "" }
 
     Write-Host ("=" * 80) -ForegroundColor Cyan
-    Write-Host ("Batch: {0} → {1}{2}" -f $sourcePath, $targetMailbox, $mailInfo) -ForegroundColor $(if ($folder.MailEnabled) { 'Green' } else { 'Cyan' })
+    Write-Host ((Get-ToolText "Stapel: {0} → {1}{2}" "Batch: {0} → {1}{2}") -f $sourcePath, $targetMailbox, $mailInfo) -ForegroundColor $(if ($folder.MailEnabled) { 'Green' } else { 'Cyan' })
     Write-Host ("=" * 80) -ForegroundColor Cyan
 
     # Build parameters for child script
@@ -426,7 +431,7 @@ foreach ($folder in $level1Folders) {
     } elseif ($WhatIfPreference) {
         $params['WhatIf'] = $true
     } else {
-        Write-Host ("Skipped: {0}`n" -f $sourcePath)
+        Write-Host ((Get-ToolText "Übersprungen: {0}`n" "Skipped: {0}`n") -f $sourcePath)
         $skippedCount++
         continue
     }
@@ -440,12 +445,12 @@ foreach ($folder in $level1Folders) {
         else {
             $incompleteCount++
             $reason = if ($outcome.Status -eq 'Incomplete') {
-                "{0} item(s) failed, {1} oversized, {2} folder(s) with errors" -f $outcome.ItemsFailed, $outcome.ItemsOversized, $outcome.FoldersFailed
-            } else { 'cancelled or no result' }
-            Write-Host ("Incomplete: {0}: {1}" -f $sourcePath, $reason) -ForegroundColor Yellow
+                (Get-ToolText "{0} Element(e) fehlgeschlagen, {1} zu groß, {2} Ordner mit Fehlern" "{0} item(s) failed, {1} oversized, {2} folder(s) with errors") -f $outcome.ItemsFailed, $outcome.ItemsOversized, $outcome.FoldersFailed
+            } else { Get-ToolText 'abgebrochen oder kein Ergebnis' 'cancelled or no result' }
+            Write-Host ((Get-ToolText "Unvollständig: {0}: {1}" "Incomplete: {0}: {1}") -f $sourcePath, $reason) -ForegroundColor Yellow
         }
     } catch {
-        Write-Host ("Error migrating {0}: {1}" -f $sourcePath, $_.Exception.Message) -ForegroundColor Red
+        Write-Host ((Get-ToolText "Fehler beim Migrieren von {0}: {1}" "Error migrating {0}: {1}") -f $sourcePath, $_.Exception.Message) -ForegroundColor Red
         $failCount++
     } finally { $toolPrompted = $promptedBefore }
 
@@ -455,14 +460,14 @@ foreach ($folder in $level1Folders) {
 # Summary
 Write-Host "`n" -ForegroundColor Green
 Write-Host ("=" * 80) -ForegroundColor Green
-Write-Host "Batch Migration Summary" -ForegroundColor Green
+Write-Host (Get-ToolText "Zusammenfassung der Stapelmigration" "Batch Migration Summary") -ForegroundColor Green
 Write-Host ("=" * 80) -ForegroundColor Green
-Write-Host ("  Successful   : {0}" -f $successCount) -ForegroundColor $(if ($successCount -eq $level1Folders.Count) { 'Green' } else { 'Yellow' })
-Write-Host ("  Incomplete   : {0}" -f $incompleteCount) -ForegroundColor $(if ($incompleteCount -gt 0) { 'Yellow' } else { 'Green' })
-Write-Host ("  Failed       : {0}" -f $failCount) -ForegroundColor $(if ($failCount -gt 0) { 'Red' } else { 'Green' })
-if ($skippedCount) { Write-Host ("  Skipped      : {0}" -f $skippedCount) }
-Write-Host ("  Total        : {0}" -f $level1Folders.Count)
-Write-Host ("  Reports      : {0}" -f (Join-Path $scriptRoot 'PFMig_*.csv'))
+Write-Host ((Get-ToolText "  Erfolgreich  : {0}" "  Successful   : {0}") -f $successCount) -ForegroundColor $(if ($successCount -eq $level1Folders.Count) { 'Green' } else { 'Yellow' })
+Write-Host ((Get-ToolText "  Unvollständig: {0}" "  Incomplete   : {0}") -f $incompleteCount) -ForegroundColor $(if ($incompleteCount -gt 0) { 'Yellow' } else { 'Green' })
+Write-Host ((Get-ToolText "  Fehlgeschlag.: {0}" "  Failed       : {0}") -f $failCount) -ForegroundColor $(if ($failCount -gt 0) { 'Red' } else { 'Green' })
+if ($skippedCount) { Write-Host ((Get-ToolText "  Übersprungen : {0}" "  Skipped      : {0}") -f $skippedCount) }
+Write-Host ((Get-ToolText "  Gesamt       : {0}" "  Total        : {0}") -f $level1Folders.Count)
+Write-Host ((Get-ToolText "  Berichte     : {0}" "  Reports      : {0}") -f (Join-Path $scriptRoot 'PFMig_*.csv'))
 Write-Host ""
 
 Wait-RunEnd

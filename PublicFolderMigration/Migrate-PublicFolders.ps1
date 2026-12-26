@@ -91,10 +91,11 @@ param(
 )
 
 # Einzige Stelle fuer die Versionsnummer; Build und Release-Tag lesen sie hier aus.
-$script:Version = '1.3.0'
+$script:Version = '1.4.0'
 
 # Rückfragen und Modulinstallation: Block aus build/Prolog.Start.ps1, gepflegt von build/Sync-Prolog.ps1.
-$script:ToolLanguage = 'en'
+# Sprache automatisch nach der Windows-Anzeigesprache (de sonst en)
+$script:ToolLanguage = $(if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'de') { 'de' } else { 'en' })
 $script:ToolIsGui    = $false
 # <prolog:start v1 - Quelle: build/Prolog.Start.ps1, eingefügt von build/Sync-Prolog.ps1.
 #                    NICHT von Hand ändern - build/Test-Prolog.ps1 meldet jede Abweichung.>
@@ -306,12 +307,12 @@ Initialize-OnPremPrerequisite
 
 function Select-SourceFolder {
     # Path of the public folder chosen from a list, nothing on cancel.
-    if (-not (Test-ToolInteractive)) { throw 'A value is missing: source folder. Without a prompt, pass it as parameter -PublicFolderPath.' }
-    Write-Host 'Reading the public folders ...'
+    if (-not (Test-ToolInteractive)) { throw (Get-ToolText 'Es fehlt eine Angabe: Quellordner. Ohne Rückfrage als Parameter -PublicFolderPath übergeben.' 'A value is missing: source folder. Without a prompt, pass it as parameter -PublicFolderPath.') }
+    Write-Host (Get-ToolText 'Lese die öffentlichen Ordner ...' 'Reading the public folders ...')
     $list = @(Get-PublicFolder -Recurse -ResultSize Unlimited -ErrorAction Stop | Where-Object { $_.ParentPath } |
         Select-Object Name, ParentPath, MailEnabled)
-    if (-not $list.Count) { throw 'There are no public folders.' }
-    $choice = $list | Out-GridView -OutputMode Single -Title 'Select the source folder (its subfolders are included)'
+    if (-not $list.Count) { throw (Get-ToolText 'Es gibt keine öffentlichen Ordner.' 'There are no public folders.') }
+    $choice = $list | Out-GridView -OutputMode Single -Title (Get-ToolText 'Quellordner wählen (seine Unterordner sind eingeschlossen)' 'Select the source folder (its subfolders are included)')
     if ($choice) { return ($choice.ParentPath.TrimEnd('\') + '\' + $choice.Name) }
 }
 
@@ -327,20 +328,20 @@ function Read-MigrationCall {
 
     $task = 0
     if (-not $given.Contains('WhatIf')) {
-        $task = Read-ToolChoice -Prompt 'What do you want to do?' -Options @(
-            'Preview: show what a copy run would do, nothing is changed'
-            'Copy: create the mailbox if needed, copy folders, items and permissions (repeat it for new items)'
-            'Switch mail flow to the mailbox: preview, then the command for it'
-            'Undo a switch of the mail flow: preview, then the command for it')
+        $task = Read-ToolChoice -Prompt (Get-ToolText 'Was möchtest du tun?' 'What do you want to do?') -Options @(
+            (Get-ToolText 'Vorschau: zeigt, was ein Kopierlauf täte, es wird nichts geändert' 'Preview: show what a copy run would do, nothing is changed')
+            (Get-ToolText 'Kopieren: Postfach bei Bedarf anlegen, Ordner, Elemente und Rechte kopieren (für neue Elemente wiederholen)' 'Copy: create the mailbox if needed, copy folders, items and permissions (repeat it for new items)')
+            (Get-ToolText 'Mailfluss auf das Postfach umschalten: Vorschau, dann der Befehl dafür' 'Switch mail flow to the mailbox: preview, then the command for it')
+            (Get-ToolText 'Ein Umschalten des Mailflusses rückgängig machen: Vorschau, dann der Befehl dafür' 'Undo a switch of the mail flow: preview, then the command for it'))
     }
     if ($task -ne 1) { $call['WhatIf'] = $true }
 
     if ($task -eq 3) {
         $newest = Get-ChildItem -LiteralPath $PSScriptRoot -Filter 'PFMig_*_addresses.csv' | Sort-Object Name -Descending | Select-Object -First 1
-        $file = Read-ToolValue -Prompt 'Address file of the switch' -Default "$($newest.FullName)" -Check { param($v) if (-not (Test-Path -LiteralPath $v -PathType Leaf)) { 'This file does not exist.' } }
+        $file = Read-ToolValue -Prompt (Get-ToolText 'Adressdatei des Umschaltens' 'Address file of the switch') -Default "$($newest.FullName)" -Check { param($v) if (-not (Test-Path -LiteralPath $v -PathType Leaf)) { Get-ToolText 'Diese Datei gibt es nicht.' 'This file does not exist.' } }
         $call['RollbackCutover'] = (Resolve-Path -LiteralPath $file).ProviderPath
         if (@(Import-Csv -LiteralPath $file | Where-Object { -not $_.Mailbox }).Count) {
-            $call['TargetMailboxName'] = Read-ToolValue -Prompt 'The file does not name the mailbox. Mailbox that has the addresses now'
+            $call['TargetMailboxName'] = Read-ToolValue -Prompt (Get-ToolText 'Die Datei nennt das Postfach nicht. Postfach, das die Adressen jetzt hat' 'The file does not name the mailbox. Mailbox that has the addresses now')
         }
         return $call
     }
@@ -351,11 +352,11 @@ function Read-MigrationCall {
     $call['PublicFolderPath'] = $path
 
     if (-not $given.Contains('TargetMailboxName')) {
-        $call['TargetMailboxName'] = Read-ToolValue -Prompt 'Name of the target mailbox' -Default (Get-TargetMailboxName $path) `
-            -Check { param($v) if ($v.Length -gt 64) { 'At most 64 characters.' } }
+        $call['TargetMailboxName'] = Read-ToolValue -Prompt (Get-ToolText 'Name des Zielpostfachs' 'Name of the target mailbox') -Default (Get-TargetMailboxName $path) `
+            -Check { param($v) if ($v.Length -gt 64) { Get-ToolText 'Höchstens 64 Zeichen.' 'At most 64 characters.' } }
     }
     $mailbox = Get-Mailbox -Identity $call['TargetMailboxName'] -ErrorAction SilentlyContinue
-    if ($task -eq 2 -and -not $mailbox) { Write-Host 'This mailbox does not exist yet. Run a copy first.' -ForegroundColor Yellow; return }
+    if ($task -eq 2 -and -not $mailbox) { Write-Host (Get-ToolText 'Dieses Postfach gibt es noch nicht. Erst einen Kopierlauf machen.' 'This mailbox does not exist yet. Run a copy first.') -ForegroundColor Yellow; return }
     if ($task -eq 1 -and -not $mailbox -and -not $given.Contains('OUforMBX')) {
         $call['OUforMBX'] = Get-TargetOU -ConfigPath (Join-Path $PSScriptRoot 'PFMig.OU.config')
         if (-not $call['OUforMBX']) { return }
@@ -372,21 +373,25 @@ function Read-MigrationCall {
 
     # Plan
     $folders = @(Get-PublicFolder $path -Recurse -ResultSize Unlimited -ErrorAction Stop | Where-Object { $_.ParentPath })
-    Write-Host "`nPlan" -ForegroundColor Cyan
-    Write-Host ("  Source      : {0} ({1} folders, mail-enabled: {2})" -f $path, $folders.Count, @($folders | Where-Object { $_.MailEnabled }).Count)
-    if ($mailbox) { Write-Host ("  Target      : {0} already exists, the folders are added to it" -f $call['TargetMailboxName']) -ForegroundColor Yellow }
-    else { Write-Host ("  Target      : {0}, new shared mailbox {1}" -f $call['TargetMailboxName'], $(if ($call['OUforMBX']) { "in $($call['OUforMBX'])" })) }
-    if ($DoNotCopyItems) { Write-Host '  Items       : not copied, folders only' }
+    Write-Host (Get-ToolText "`nPlan" "`nPlan") -ForegroundColor Cyan
+    Write-Host ((Get-ToolText "  Quelle      : {0} ({1} Ordner, mailaktiviert: {2})" "  Source      : {0} ({1} folders, mail-enabled: {2})") -f $path, $folders.Count, @($folders | Where-Object { $_.MailEnabled }).Count)
+    if ($mailbox) { Write-Host ((Get-ToolText "  Ziel        : {0} ist schon da, die Ordner werden ergänzt" "  Target      : {0} already exists, the folders are added to it") -f $call['TargetMailboxName']) -ForegroundColor Yellow }
+    else { Write-Host ((Get-ToolText "  Ziel        : {0}, neues freigegebenes Postfach {1}" "  Target      : {0}, new shared mailbox {1}") -f $call['TargetMailboxName'], $(if ($call['OUforMBX']) { (Get-ToolText 'in ' 'in ') + $call['OUforMBX'] })) }
+    if ($DoNotCopyItems) { Write-Host (Get-ToolText '  Elemente    : nicht kopiert, nur Ordner' '  Items       : not copied, folders only') }
     else {
-        Write-Host '  Reading the item sizes ...'
+        Write-Host (Get-ToolText '  Lese die Größen der Elemente ...' '  Reading the item sizes ...')
         $size = Get-MigrationSize -Folders $folders -AdminMailboxSmtp $admin -Url $call['Url'] -SkipCertificateCheck:([bool]$call['SkipCertificateCheck']) -MaxItemSize $MaxItemSize -Mailbox $mailbox
-        Format-MigrationSize $size | ForEach-Object { Write-Host "  $($_ -replace '^(.{12}) ', '$1')" -ForegroundColor $(if ($_ -match 'could not be|INCOMPLETE|: [1-9]\d* item\(s\) over|, [1-9]\d* item\(s\) are larger') { 'Yellow' } else { 'Gray' }) }
+        Format-MigrationSize $size | ForEach-Object { Write-Host "  $($_ -replace '^(.{12}) ', '$1')" -ForegroundColor $(if ($_ -match 'could not be|nicht ermittel|INCOMPLETE|UNVOLLST|: [1-9]\d* item\(s\) over|: [1-9]\d* Element\(e\) über|, [1-9]\d* item\(s\) are larger|, [1-9]\d* Element\(e\) sind größer') { 'Yellow' } else { 'Gray' }) }
     }
-    Write-Host ("  Permissions : {0}" -f $(if ($CopyOnly) { 'not transferred' } else { "transferred ($PermissionMode)" }))
-    Write-Host  "  Mail flow   : not changed, mail-enabled folders keep receiving"
-    if ($task -eq 1 -and -not (Read-ToolYesNo -Prompt 'Start copying?')) { return }
+    Write-Host ((Get-ToolText "  Rechte      : {0}" "  Permissions : {0}") -f $(if ($CopyOnly) { Get-ToolText 'nicht übertragen' 'not transferred' } else { (Get-ToolText 'übertragen' 'transferred') + " ($PermissionMode)" }))
+    Write-Host  (Get-ToolText "  Mailfluss   : unverändert, mailaktivierte Ordner empfangen weiter" "  Mail flow   : not changed, mail-enabled folders keep receiving")
+    if ($task -eq 1 -and -not (Read-ToolYesNo -Prompt (Get-ToolText 'Kopieren starten?' 'Start copying?'))) { return }
     return $call
 }
+
+# Titelzeile der Konsole: Werkzeugname in der gewählten Sprache plus Blog-Adresse.
+$script:BlogUrl = 'https://blog.zarenko.net'
+try { $Host.UI.RawUI.WindowTitle = (Get-ToolText 'Öffentliche Ordner migrieren' 'Public folder migration') + "  -  $script:BlogUrl" } catch { }
 
 # Without a source folder everything is asked for. The run itself is a normal call with parameters.
 if (-not $PublicFolderPath -and -not $RollbackCutover -and -not $CutoverMailflow -and (Test-ToolInteractive)) {
@@ -394,15 +399,15 @@ if (-not $PublicFolderPath -and -not $RollbackCutover -and -not $CutoverMailflow
     try {
         try { $call = Read-MigrationCall -Bound $PSBoundParameters } finally { Restore-CertificateValidation }
         if (-not $call) {
-            Write-Host 'Cancelled, nothing was changed.'
+            Write-Host (Get-ToolText 'Abgebrochen, es wurde nichts geändert.' 'Cancelled, nothing was changed.')
             if ($PassThru) { [pscustomobject]@{ Status = 'Cancelled' } }
             return
         }
         $command = Format-ToolCommand -Script (Split-Path $PSCommandPath -Leaf) -Arguments $call
-        Write-Host "`nNext time directly:`n  $command`n" -ForegroundColor Cyan
+        Write-Host ((Get-ToolText "`nNächstes Mal direkt:`n  {0}`n" "`nNext time directly:`n  {0}`n") -f $command) -ForegroundColor Cyan
         $toolPrompted = $true
         & $PSCommandPath @call
-        if ($call['WhatIf']) { Write-Host "`nThis was a preview. To really do it:`n  $($command -replace ' -WhatIf(?= |$)', '')" -ForegroundColor Cyan }
+        if ($call['WhatIf']) { Write-Host ((Get-ToolText "`nDas war eine Vorschau. Um es wirklich zu tun:`n  {0}" "`nThis was a preview. To really do it:`n  {0}") -f ($command -replace ' -WhatIf(?= |$)', '')) -ForegroundColor Cyan }
     } catch { $runError = $_.Exception.Message; throw }
     finally { $toolPrompted = $false; Wait-RunEnd $runError }
     return
@@ -423,12 +428,12 @@ $csvEncoding = if ($PSVersionTable.PSVersion.Major -ge 6) { 'utf8BOM' } else { '
 $runError = ''
 $adminFullAccessAdded = $false
 try {
-    Write-Host ("`nPublic Folder Migration  -  {0:yyyy-MM-dd HH:mm}" -f $start) -ForegroundColor Green
+    Write-Host ((Get-ToolText "`nMigration öffentlicher Ordner  -  {0:yyyy-MM-dd HH:mm}" "`nPublic Folder Migration  -  {0:yyyy-MM-dd HH:mm}") -f $start) -ForegroundColor Green
 
     Set-ADServerSettings -ViewEntireForest:$true
 
     if ($RollbackCutover) {
-        Write-Host ("Restoring mail addresses from {0}" -f $RollbackCutover)
+        Write-Host ((Get-ToolText "Stelle die Mailadressen aus {0} wieder her" "Restoring mail addresses from {0}") -f $RollbackCutover)
         Undo-MailflowCutover -BackupPath $RollbackCutover -MailboxName $TargetMailboxName
         if ($PassThru) { [pscustomobject]@{ Status = $(if ($WhatIfPreference) { 'Preview' } else { 'OK' }) } }
         return
@@ -441,7 +446,7 @@ try {
 
     if (-not $PublicFolderPath) {
         $PublicFolderPath = Select-SourceFolder
-        if (-not $PublicFolderPath) { Write-Host "Cancelled."; if ($PassThru) { [pscustomobject]@{ Status = 'Cancelled' } }; return }
+        if (-not $PublicFolderPath) { Write-Host (Get-ToolText 'Abgebrochen.' 'Cancelled.'); if ($PassThru) { [pscustomobject]@{ Status = 'Cancelled' } }; return }
         Write-Verbose ("Source PF path: {0}" -f $PublicFolderPath)
     }
 
@@ -459,8 +464,10 @@ try {
         $impAssign = Get-ManagementRoleAssignment -Role ApplicationImpersonation -GetEffectiveUsers -ErrorAction Stop |
                      Where-Object { $_.EffectiveUserName -eq $adminUser.Name -or $_.EffectiveUserName -eq $adminSam }
         if (-not $impAssign) {
-            Write-Warning (("Could not confirm ApplicationImpersonation role for [{0}]. " -f $adminSam) +
-                "If target access fails: New-ManagementRoleAssignment -Name 'PFMig-Impersonation' -Role ApplicationImpersonation -User '$adminSam' (RBAC cache ~15 min).")
+            Write-Warning (((Get-ToolText "Die Rolle ApplicationImpersonation für [{0}] ließ sich nicht bestätigen. " "Could not confirm ApplicationImpersonation role for [{0}]. ") -f $adminSam) +
+                (Get-ToolText "Falls der Zugriff auf das Ziel scheitert: " "If target access fails: ") +
+                "New-ManagementRoleAssignment -Name 'PFMig-Impersonation' -Role ApplicationImpersonation -User '$adminSam'" +
+                (Get-ToolText " (RBAC-Cache ~15 Min.)." " (RBAC cache ~15 min)."))
         } else {
             Write-Verbose ("ApplicationImpersonation role confirmed for [{0}]." -f $adminSam)
         }
@@ -479,10 +486,15 @@ try {
         # Mailfluss in eine neue, leere Mailbox statt in die des obersten Ordners, in den der
         # Unterordner migriert wurde. Ohne ausdrueckliches -TargetMailboxName wird daher abgebrochen.
         if ($CutoverMailflow -and -not $PSBoundParameters.ContainsKey('TargetMailboxName') -and $PublicFolderPath.TrimStart('\').Contains('\')) {
-            throw ("Cutover for the subfolder '{0}' into the mailbox '{1}', which does not exist. " -f $PublicFolderPath, $TargetMailboxName +
+            throw (Get-ToolText `
+                   ("Cutover für den Unterordner '{0}' in das Postfach '{1}', das es nicht gibt. " -f $PublicFolderPath, $TargetMailboxName +
+                   "Ein Unterordner wird in das Postfach seines obersten Ordners migriert, dort also den Mailfluss umschalten: " +
+                   "-TargetMailboxName dieses Postfachs angeben (für '\A\B' ist das die Mailbox von '\A') und -CutoverMailflow erneut ausführen. " +
+                   "Es wurde kein Postfach angelegt und kein Mailfluss geändert.") `
+                   ("Cutover for the subfolder '{0}' into the mailbox '{1}', which does not exist. " -f $PublicFolderPath, $TargetMailboxName +
                    "A subfolder is migrated into the mailbox of its top-level folder, so switch its mail flow there: " +
                    "pass -TargetMailboxName of that mailbox (for '\A\B' that is the mailbox of '\A') and run -CutoverMailflow again. " +
-                   "No mailbox was created and no mail flow was changed.")
+                   "No mailbox was created and no mail flow was changed."))
         }
         $mailboxJustCreated = $true
         if (-not $OUforMBX -and $WhatIfPreference) {
@@ -493,7 +505,7 @@ try {
             # (see Get-TargetOU). Selection is persisted to this config file.
             $ouConfig = Join-Path $PSScriptRoot 'PFMig.OU.config'
             $ouDn = Get-TargetOU -ConfigPath $ouConfig
-            if (-not $ouDn) { Write-Host "Cancelled."; if ($PassThru) { [pscustomobject]@{ Status = 'Cancelled' } }; return }
+            if (-not $ouDn) { Write-Host (Get-ToolText 'Abgebrochen.' 'Cancelled.'); if ($PassThru) { [pscustomobject]@{ Status = 'Cancelled' } }; return }
         }
         else {
             $ouDn = $OUforMBX
@@ -502,17 +514,17 @@ try {
             #New-Mailbox -Name $TargetMailboxName -OrganizationalUnit $ouDn -Shared -Database "DB01" | Out-Null
             New-Mailbox -Name $TargetMailboxName -OrganizationalUnit $ouDn -Shared -ErrorAction Stop | Out-Null
         } else {
-            Write-Host ("The target mailbox '{0}' does not exist and is not created now. What a run would copy to it:" -f $TargetMailboxName) -ForegroundColor Yellow
+            Write-Host ((Get-ToolText "Das Zielpostfach '{0}' gibt es nicht und wird jetzt nicht angelegt. Was ein Lauf hinein kopieren würde:" "The target mailbox '{0}' does not exist and is not created now. What a run would copy to it:") -f $TargetMailboxName) -ForegroundColor Yellow
             if (-not $DoNotCopyItems) {
                 foreach ($f in $folders) {
                     if (Test-StopRequest) { break }
                     $size = Get-MigrationSize -Folders $f -AdminMailboxSmtp $adminMbxSmtp -Url $Url -SkipCertificateCheck:$SkipCertificateCheck -MaxItemSize $MaxItemSize
                     Write-Host ("  {0,-40} {1}" -f ($f.ParentPath.TrimEnd('\') + '\' + $f.Name), $(
-                        if ($size.NotRead.Count) { "could not be read: $($size.NotRead[0])" }
-                        else { "{0} items, {1}, {2} of them over the limit" -f $size.Items, (Format-ByteSize $size.Bytes), $size.Over }))
+                        if ($size.NotRead.Count) { (Get-ToolText "nicht lesbar: {0}" "could not be read: {0}") -f $size.NotRead[0] }
+                        else { (Get-ToolText "{0} Elemente, {1}, davon {2} über der Grenze" "{0} items, {1}, {2} of them over the limit") -f $size.Items, (Format-ByteSize $size.Bytes), $size.Over }))
                 }
             }
-            Write-Host 'Permissions can only be previewed once the mailbox exists.'
+            Write-Host (Get-ToolText 'Rechte lassen sich erst in der Vorschau zeigen, wenn das Postfach existiert.' 'Permissions can only be previewed once the mailbox exists.')
             if ($PassThru) { [pscustomobject]@{ Status = 'Preview' } }
             return
         }
@@ -541,12 +553,12 @@ try {
         $targetSmtp = Resolve-MailboxSmtp -Mailbox $mbx
     }
     if ([string]::IsNullOrWhiteSpace($targetSmtp)) {
-        throw ("Could not determine SMTP address for target mailbox '{0}'." -f $TargetMailboxName)
+        throw ((Get-ToolText "Die SMTP-Adresse des Zielpostfachs '{0}' ließ sich nicht ermitteln." "Could not determine SMTP address for target mailbox '{0}'.") -f $TargetMailboxName)
     }
 
     Write-Host ""
-    Write-Host ("Source : {0}" -f $PublicFolderPath)
-    Write-Host ("Target : {0}  ({1})" -f $TargetMailboxName, $targetSmtp)
+    Write-Host ((Get-ToolText "Quelle : {0}" "Source : {0}") -f $PublicFolderPath)
+    Write-Host ((Get-ToolText "Ziel   : {0}  ({1})" "Target : {0}  ({1})") -f $TargetMailboxName, $targetSmtp)
 
     # Two separate EWS instances
     # $service      → PF access (with PF routing headers set)
@@ -567,7 +579,7 @@ try {
         if ($AutodiscoverUrl) {
             Write-Verbose ("Autodiscover URL derived: {0}" -f $AutodiscoverUrl)
         } else {
-            Write-Warning "No Autodiscover URL derivable - PF routing headers will be attempted via SCP lookup."
+            Write-Warning (Get-ToolText "Keine Autodiscover-URL ableitbar - die PF-Routing-Header werden über eine SCP-Suche versucht." "No Autodiscover URL derivable - PF routing headers will be attempted via SCP lookup.")
         }
     } else {
         Write-Verbose ("Autodiscover-URL (Parameter): {0}" -f $AutodiscoverUrl)
@@ -582,7 +594,7 @@ try {
     Test-EwsMailboxAccess -Service $targetService -MailboxSmtp $targetSmtp -Context 'Target mailbox' -MaxAttempts $accessAttempts | Out-Null
 
     Write-Host ""
-    Write-Host ("Migrating {0} folders..." -f $folders.Count)
+    Write-Host ((Get-ToolText "Migriere {0} Ordner..." "Migrating {0} folders...") -f $folders.Count)
     $folderIndex = 0
 
     # Cutover: every address is written here before its folder is mail-disabled
@@ -603,12 +615,12 @@ try {
         try { $folderPerms[$path] = @(Get-PublicFolderClientPermission -Identity $path -ErrorAction Stop) }
         catch {
             $permsComplete = $false; $folderPerms[$path] = @()
-            Write-Warning ("Permissions of '{0}' cannot be read and are not transferred: {1}" -f $path, $_.Exception.Message)
+            Write-Warning ((Get-ToolText "Die Rechte von '{0}' sind nicht lesbar und werden nicht übertragen: {1}" "Permissions of '{0}' cannot be read and are not transferred: {1}") -f $path, $_.Exception.Message)
         }
     }
     if ($PermissionMode -eq 'FullMailbox') {
         if ($permsComplete) { $fullAccessUsers = @(Get-FullAccessUser @($folderPerms.Values)) }
-        else { Write-Warning 'FullAccess is not granted to anyone because the permissions are incomplete. Folder permissions are used instead.' }
+        else { Write-Warning (Get-ToolText 'FullAccess wird niemandem gewährt, weil die Rechte unvollständig sind. Stattdessen werden Ordnerrechte verwendet.' 'FullAccess is not granted to anyone because the permissions are incomplete. Folder permissions are used instead.') }
         foreach ($who in $fullAccessUsers) {
             if ($CopyOnly) { Write-Verbose "CopyOnly: would grant FullAccess to '$who'"; continue }
             if ($PSCmdlet.ShouldProcess(("Mailbox '{0}'" -f $TargetMailboxName),("Grant FullAccess to '{0}'" -f $who))) {
@@ -692,11 +704,11 @@ try {
             # Quiet status line per folder. Color only on problem.
             $problem = ($pfiResult.ItemsFailed -gt 0) -or ($pfiResult.Status -notin @('OK','FolderOnly','Stopped'))
             $mark    = if ($problem) { '!' } else { 'ok' }
-            $line = ("  [{0}/{1}] {2,-40} copied {3}, skipped {4}, failed {5}  {6}" -f `
+            $line = ((Get-ToolText "  [{0}/{1}] {2,-40} kopiert {3}, übersprungen {4}, fehlgeschlagen {5}  {6}" "  [{0}/{1}] {2,-40} copied {3}, skipped {4}, failed {5}  {6}") -f `
                         $folderIndex, $folders.Count, $fullPath, `
                         $pfiResult.ItemsCopied, $pfiResult.ItemsSkipped, $pfiResult.ItemsFailed, $mark)
             if ($WhatIfPreference) {
-                $line = "  [{0}/{1}] {2,-40} would copy {3} items ({4}), already copied {5}, over the limit {6}  {7}" -f `
+                $line = (Get-ToolText "  [{0}/{1}] {2,-40} würde {3} Elemente kopieren ({4}), schon kopiert {5}, über der Grenze {6}  {7}" "  [{0}/{1}] {2,-40} would copy {3} items ({4}), already copied {5}, over the limit {6}  {7}") -f `
                             $folderIndex, $folders.Count, $fullPath, $pfiResult.ItemsToCopy, (Format-ByteSize $pfiResult.BytesToCopy), `
                             $pfiResult.ItemsSkipped, $pfiResult.ItemsOversized, $mark
             }
@@ -847,44 +859,44 @@ try {
             Format-Table -AutoSize | Out-String))
     }
 
-    Write-Host "`nSummary"
-    Write-Host ("  Folders processed  : {0}" -f $migrationResults.Count)
+    Write-Host (Get-ToolText "`nZusammenfassung" "`nSummary")
+    Write-Host ((Get-ToolText "  Ordner bearbeitet  : {0}" "  Folders processed  : {0}") -f $migrationResults.Count)
     if ($allCreated.Count -gt 0) {
-        Write-Host ("  New folders        : {0}" -f $allCreated.Count)
+        Write-Host ((Get-ToolText "  Neue Ordner        : {0}" "  New folders        : {0}") -f $allCreated.Count)
         foreach ($c in $allCreated) { Write-Host ("      + {0}" -f $c) }
     } else {
-        Write-Host  "  New folders        : 0 (all already existed)"
+        Write-Host  (Get-ToolText "  Neue Ordner        : 0 (alle waren schon da)" "  New folders        : 0 (all already existed)")
     }
-    if ($WhatIfPreference) { Write-Host ("  Items to copy      : {0} ({1}), already copied {2}, over the limit {3}" -f $sumToCopy, (Format-ByteSize $sumBytes), $sumSkipped, $sumOversized) }
-    else { Write-Host ("  Items copied       : {0}  (skipped {1}, failed {2}, oversized {3})" -f $sumCopied, $sumSkipped, $sumFailed, $sumOversized) `
+    if ($WhatIfPreference) { Write-Host ((Get-ToolText "  Zu kopieren        : {0} ({1}), schon kopiert {2}, über der Grenze {3}" "  Items to copy      : {0} ({1}), already copied {2}, over the limit {3}") -f $sumToCopy, (Format-ByteSize $sumBytes), $sumSkipped, $sumOversized) }
+    else { Write-Host ((Get-ToolText "  Kopiert            : {0}  (übersprungen {1}, fehlgeschlagen {2}, zu groß {3})" "  Items copied       : {0}  (skipped {1}, failed {2}, oversized {3})") -f $sumCopied, $sumSkipped, $sumFailed, $sumOversized) `
         -ForegroundColor $(if ($sumFailed -gt 0 -or $sumOversized -gt 0) { 'Yellow' } else { 'Green' }) }
 
     if ($sumFailed -gt 0) {
-        Write-Host ("  WARNING            : {0} item(s) failed to copy (EWS errors)" -f $sumFailed) -ForegroundColor Red
-        Write-Host ("                       Details saved to: PFMig_{0:yyyyMMdd_HHmmss}_failed.csv. The next run tries them again." -f $start) -ForegroundColor Red
+        Write-Host ((Get-ToolText "  WARNUNG            : {0} Element(e) konnten nicht kopiert werden (EWS-Fehler)" "  WARNING            : {0} item(s) failed to copy (EWS errors)") -f $sumFailed) -ForegroundColor Red
+        Write-Host ((Get-ToolText "                       Details gespeichert in: PFMig_{0:yyyyMMdd_HHmmss}_failed.csv. Der nächste Lauf versucht sie erneut." "                       Details saved to: PFMig_{0:yyyyMMdd_HHmmss}_failed.csv. The next run tries them again.") -f $start) -ForegroundColor Red
     }
 
     if ($sumOversized -gt 0) {
-        Write-Host ("  WARNING            : {0} item(s) exceeding MaxItemSize ({1} MB) were skipped" -f $sumOversized, ($MaxItemSize / 1MB)) -ForegroundColor Yellow
-        Write-Host ("                       To include them, run again with a higher limit, e.g. -MaxItemSize {0}MB" -f ([math]::Ceiling($MaxItemSize / 1MB) * 2))
-        Write-Host ("                       Details saved to: PFMig_{0:yyyyMMdd_HHmmss}_oversized.csv" -f $start) -ForegroundColor Yellow
+        Write-Host ((Get-ToolText "  WARNUNG            : {0} Element(e) über MaxItemSize ({1} MB) wurden übersprungen" "  WARNING            : {0} item(s) exceeding MaxItemSize ({1} MB) were skipped") -f $sumOversized, ($MaxItemSize / 1MB)) -ForegroundColor Yellow
+        Write-Host ((Get-ToolText "                       Um sie einzuschließen, mit höherer Grenze erneut starten, z.B. -MaxItemSize {0}MB" "                       To include them, run again with a higher limit, e.g. -MaxItemSize {0}MB") -f ([math]::Ceiling($MaxItemSize / 1MB) * 2))
+        Write-Host ((Get-ToolText "                       Details gespeichert in: PFMig_{0:yyyyMMdd_HHmmss}_oversized.csv" "                       Details saved to: PFMig_{0:yyyyMMdd_HHmmss}_oversized.csv") -f $start) -ForegroundColor Yellow
     }
 
     if ($stopped) {
-        Write-Host ("  STOPPED            : after {0} of {1} folders. Run it again to continue; copied items are not copied twice." -f $migrationResults.Count, $folders.Count) -ForegroundColor Yellow
+        Write-Host ((Get-ToolText "  GESTOPPT           : nach {0} von {1} Ordnern. Erneut starten, um fortzusetzen; kopierte Elemente werden nicht doppelt kopiert." "  STOPPED            : after {0} of {1} folders. Run it again to continue; copied items are not copied twice.") -f $migrationResults.Count, $folders.Count) -ForegroundColor Yellow
     } elseif ($WhatIfPreference) {
-        Write-Host "  Note               : preview only, nothing was changed."
+        Write-Host (Get-ToolText "  Hinweis            : nur Vorschau, es wurde nichts geändert." "  Note               : preview only, nothing was changed.")
     } elseif ($DoNotCopyItems) {
-        Write-Host "  Note               : -DoNotCopyItems active (folder structure only)."
+        Write-Host (Get-ToolText "  Hinweis            : -DoNotCopyItems aktiv (nur Ordnerstruktur)." "  Note               : -DoNotCopyItems active (folder structure only).")
     } elseif ($sumCopied -eq 0 -and $sumSkipped -eq 0 -and $sumOversized -eq 0) {
-        Write-Host "  WARNING            : NOTHING copied (0 items). Check source access/permissions, or source folder empty." -ForegroundColor Red
+        Write-Host (Get-ToolText "  WARNUNG            : NICHTS kopiert (0 Elemente). Zugriff/Rechte auf die Quelle prüfen, oder der Quellordner ist leer." "  WARNING            : NOTHING copied (0 items). Check source access/permissions, or source folder empty.") -ForegroundColor Red
     } elseif ($sumCopied -eq 0 -and $sumSkipped -gt 0) {
-        Write-Host "  Note               : 0 newly copied - all items already exist per copy log."
+        Write-Host (Get-ToolText "  Hinweis            : 0 neu kopiert - laut Kopierliste gibt es schon alle Elemente." "  Note               : 0 newly copied - all items already exist per copy log.")
     }
 
     $failedFolders = @($migrationResults | Where-Object { $_.Status -notin @('OK','FolderOnly','PartiallyFailed','Stopped') })
     if ($failedFolders.Count -gt 0) {
-        Write-Host ("  Folders with errors: {0}" -f $failedFolders.Count) -ForegroundColor Red
+        Write-Host ((Get-ToolText "  Ordner mit Fehlern : {0}" "  Folders with errors: {0}") -f $failedFolders.Count) -ForegroundColor Red
         foreach ($ff in $failedFolders) {
             Write-Host ("      ! {0}  [{1}] {2}" -f $ff.SourcePath, $ff.Status, $ff.Error) -ForegroundColor Red
         }
@@ -908,9 +920,9 @@ try {
             $reportRows |
                 Select-Object SourcePath, TargetPath, FolderCreated, ItemsCopied, ItemsSkipped, ItemsFailed, Status, Error |
                 Export-Csv -Path $reportCsv -NoTypeInformation -Encoding $csvEncoding -ErrorAction Stop
-            Write-Host ("  Report             : {0}" -f $reportCsv)
+            Write-Host ((Get-ToolText "  Bericht            : {0}" "  Report             : {0}") -f $reportCsv)
         } catch {
-            Write-Warning ("Could not write report '{0}': {1}" -f $reportCsv, $_.Exception.Message)
+            Write-Warning ((Get-ToolText "Bericht '{0}' konnte nicht geschrieben werden: {1}" "Could not write report '{0}': {1}") -f $reportCsv, $_.Exception.Message)
         }
     }
 
@@ -921,9 +933,9 @@ try {
             $allFailedItems |
                 Select-Object Subject, Size, ErrorMessage, UID |
                 Export-Csv -Path $failedCsv -NoTypeInformation -Encoding $csvEncoding -ErrorAction Stop
-            Write-Host ("  Failed items       : {0}" -f $failedCsv) -ForegroundColor Red
+            Write-Host ((Get-ToolText "  Fehlgeschlagen     : {0}" "  Failed items       : {0}") -f $failedCsv) -ForegroundColor Red
         } catch {
-            Write-Warning ("Could not write failed report '{0}': {1}" -f $failedCsv, $_.Exception.Message)
+            Write-Warning ((Get-ToolText "Fehlerbericht '{0}' konnte nicht geschrieben werden: {1}" "Could not write failed report '{0}': {1}") -f $failedCsv, $_.Exception.Message)
         }
     }
 
@@ -934,25 +946,25 @@ try {
             $allOversizedItems |
                 Select-Object Subject, Size, MaxAllowed, UID |
                 Export-Csv -Path $oversizedCsv -NoTypeInformation -Encoding $csvEncoding -ErrorAction Stop
-            Write-Host ("  Oversized items    : {0}" -f $oversizedCsv) -ForegroundColor Yellow
+            Write-Host ((Get-ToolText "  Zu groß            : {0}" "  Oversized items    : {0}") -f $oversizedCsv) -ForegroundColor Yellow
         } catch {
-            Write-Warning ("Could not write oversized report '{0}': {1}" -f $oversizedCsv, $_.Exception.Message)
+            Write-Warning ((Get-ToolText "Bericht über zu große Elemente '{0}' konnte nicht geschrieben werden: {1}" "Could not write oversized report '{0}': {1}") -f $oversizedCsv, $_.Exception.Message)
         }
     }
     # =======================================================================
 
     $end = Get-Date
     $dur = $end - $start
-    Write-Host ("  Duration           : {0:00}:{1:00}:{2:00}" -f $dur.Hours,$dur.Minutes,$dur.Seconds)
-    Write-Host "Done." -ForegroundColor Green
+    Write-Host ((Get-ToolText "  Dauer              : {0:00}:{1:00}:{2:00}" "  Duration           : {0:00}:{1:00}:{2:00}") -f $dur.Hours,$dur.Minutes,$dur.Seconds)
+    Write-Host (Get-ToolText "Fertig." "Done.") -ForegroundColor Green
     if ($mailFolders -and -not $WhatIfPreference -and -not $stopped) {
-        Write-Host "`nNext step" -ForegroundColor Cyan
+        Write-Host (Get-ToolText "`nNächster Schritt" "`nNext step") -ForegroundColor Cyan
         if ($CutoverMailflow) {
-            Write-Host "  New mail now arrives in the mailbox. To undo that:"
+            Write-Host (Get-ToolText "  Neue Mail kommt jetzt im Postfach an. Um das rückgängig zu machen:" "  New mail now arrives in the mailbox. To undo that:")
             Write-Host ("  .\Migrate-PublicFolders.ps1 -RollbackCutover '{0}'" -f $addressBackup)
         } else {
-            Write-Host ("  {0} folder(s) are still mail-enabled, new mail still arrives there." -f $mailFolders)
-            Write-Host "  Repeat this run to pick up new items. When you are ready to switch, run it with -CutoverMailflow:"
+            Write-Host ((Get-ToolText "  {0} Ordner sind noch mailaktiviert, neue Mail kommt weiter dort an." "  {0} folder(s) are still mail-enabled, new mail still arrives there.") -f $mailFolders)
+            Write-Host (Get-ToolText "  Diesen Lauf wiederholen, um neue Elemente mitzunehmen. Wenn du umschalten willst, mit -CutoverMailflow ausführen:" "  Repeat this run to pick up new items. When you are ready to switch, run it with -CutoverMailflow:")
             Write-Host ("  .\Migrate-PublicFolders.ps1 -PublicFolderPath '{0}' -TargetMailboxName '{1}' -CutoverMailflow" -f ($PublicFolderPath -replace "'", "''"), ($TargetMailboxName -replace "'", "''"))
         }
     }
@@ -972,9 +984,13 @@ try {
 catch {
     # The first EWS call - wherever it happens - surfaces a certificate problem.
     if (-not $SkipCertificateCheck -and (Test-CertificateFailure $_)) {
-        $hint = "The server certificate of the Exchange server is not trusted ({0}). " +
+        $hint = Get-ToolText `
+                ("Dem Serverzertifikat des Exchange-Servers wird nicht vertraut ({0}). " +
+                "Bei einem selbstsignierten Zertifikat, oder wenn das Zertifikat den Servernamen nicht enthält, erneut mit -SkipCertificateCheck ausführen " +
+                "(gilt nur für den Exchange-Host).") `
+                ("The server certificate of the Exchange server is not trusted ({0}). " +
                 "For a self-signed certificate, or if the certificate does not contain the server name, run again with -SkipCertificateCheck " +
-                "(accepted for the Exchange host only)."
+                "(accepted for the Exchange host only).")
         $runError = $hint -f $_.Exception.Message
         throw $runError
     }
@@ -990,7 +1006,7 @@ finally {
             Remove-MailboxPermission -Identity $TargetMailboxName -User $adminSam -AccessRights FullAccess -Confirm:$false -ErrorAction Stop | Out-Null
             Write-Verbose ("Temporary admin FullAccess for [{0}] removed from '{1}'." -f $adminSam, $TargetMailboxName)
         } catch {
-            Write-Warning ("Could not remove temporary admin FullAccess for [{0}] from '{1}': {2}. Remove it by hand." -f $adminSam, $TargetMailboxName, $_.Exception.Message)
+            Write-Warning ((Get-ToolText "Der temporäre Admin-Vollzugriff für [{0}] auf '{1}' ließ sich nicht entfernen: {2}. Bitte von Hand entfernen." "Could not remove temporary admin FullAccess for [{0}] from '{1}': {2}. Remove it by hand.") -f $adminSam, $TargetMailboxName, $_.Exception.Message)
         }
     }
     Restore-CertificateValidation
